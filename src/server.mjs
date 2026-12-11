@@ -43,13 +43,14 @@ const definitions={
   })],
 };
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
+const errorReply=error=>{
+  const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
+    ? error.message : '本地任务操作失败，请检查配置与存储。';
+  return wrap({error:message},true);
+};
 const safeReply=call=>{
   try { return wrap(call()); }
-  catch (error) {
-    const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
-      ? error.message : '本地任务操作失败，请检查配置与存储。';
-    return wrap({error:message},true);
-  }
+  catch (error) { return errorReply(error); }
 };
 function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references,options}) {
   return {
@@ -63,7 +64,7 @@ function normalize(kind,{request_id,session,prompt,text,model,thinking_level,ref
   };
 }
 
-export function buildServer(queue,config={}) {
+export function buildServer(queue,config={},closeBrowser=external=>queue().closeBrowser(external)) {
   const server=new McpServer({name:'studio-relay-mcp',version:'0.2.0'});
   for (const [kind,[description,inputSchema]] of Object.entries(definitions)) {
     server.registerTool(kind,{description:description+' 返回任务编号，用 job_status 查看结果。',inputSchema,outputSchema:jobOutput},
@@ -82,6 +83,14 @@ export function buildServer(queue,config={}) {
     const chosen=expectedModel({...r,...(model?{modelId:model}:{})},tool);
     return {tool,model:chosen.id,calibrated:r.calibrated===true,options:listOptions(r,chosen.id)};
   }));
+  server.registerTool('browser_close',{
+    description:'没有排队或运行中的任务时关闭 Chrome。任务状态和登录配置会保留。外部启动的 Chrome 仅在明确传 close_external: true 时关闭整个实例。',
+    inputSchema:z.strictObject({close_external:z.boolean().optional()}),
+    annotations:{destructiveHint:true,idempotentHint:true,openWorldHint:false},
+  },async ({close_external})=>{
+    try { return wrap(await closeBrowser(close_external===true)); }
+    catch (error) { return errorReply(error); }
+  });
   return server;
 }
 
@@ -100,7 +109,10 @@ export function serve(dataRoot,config,open) {
       try { await super.close(); } finally { await state?.close(); }
     }
   }
-  const handle=serveStdio(()=>buildServer(queue,config),{
+  const handle=serveStdio(()=>buildServer(queue,config,external=>{
+    if (stopping) throw new Error('MCP 正在关闭。');
+    return state?.closeBrowser(external) ?? {status:'already_closed'};
+  }),{
     legacy:'reject',transport:new LocalTransport(),
     onerror:error=>console.error('MCP transport:',error.name),
   });

@@ -19,6 +19,13 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 连续校准多个工具时，可以让这个独立 Chrome 保持打开。每次检查只关闭自己打开的标签。
 
+## 连续跑任务，最后关一次 Chrome
+
+- 同一个 MCP 进程会复用独立 Chrome；每轮任务结束不会退出 Chrome。由项目启动的 Chrome 随 MCP 退出而关闭。
+- 如果客户端每次调用都重新启动 MCP，用上面的独立 Chrome + `chromeEndpoint`。MCP 退出时会断开连接，独立 Chrome 本身仍保持打开，不需要反复登录。
+- 所有任务结束后，在仍连接 Chrome 的 MCP 实例里调用 `browser_close({})`。它不退出 MCP、不删除登录配置或任务数据；下一轮会按需启动或连接 Chrome。还在排队、生成、下载时会拒绝关闭。
+- 对于 `chromeEndpoint`，只有确认连接的是**项目专用 Chrome 实例**，才调用 `browser_close({ "close_external": true })`。它会关闭该实例的所有窗口，不能指向日常浏览器。如果 MCP 已退出或没有连接，可以直接在那扇独立 Chrome 中退出。遇到 `uncertain` 先核对网页再关，不要重发。
+
 ## 校准对话和生图
 
 1. 运行 `STUDIO_INSPECT=1 npm run setup`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Neon；单次调用的 `model` 优先于 `studio.json` 的 `modelId`。

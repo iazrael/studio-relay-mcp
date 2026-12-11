@@ -24,6 +24,7 @@
 | `lyria` | Lyria 3.5，可显式选 Lyria 3 Clip Preview | 音乐文件 |
 | `job_status` | 不调用模型 | 查询进度、文字或本地文件路径 |
 | `list_options` | 不调用模型 | 查看本机为该网页校准的可选参数 |
+| `browser_close` | 不调用模型 | 全部任务结束后关闭独立 Chrome |
 
 ## 快速开始：先生成一句语音
 
@@ -70,6 +71,8 @@ STUDIO_CHECK=1 npm run setup -- tts
 ```
 
 让客户端调用 **`tts`**：`{"request_id":"hello-tts-01","text":"你好，欢迎来到江南。"}`。然后用 **`job_status`** 查询 `{"request_id":"hello-tts-01"}`。看到 `complete` 后，打开 `result.path` 返回的本地音频试听。这才算第一次跑通。
+
+先用同一个 MCP 客户端连续跑任务，任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
 
 ## 使用边界
 

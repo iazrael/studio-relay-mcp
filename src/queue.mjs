@@ -24,6 +24,7 @@ export class JobQueue {
     this.schedule();
   }
   submit(kind,args) {
+    if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
     const job=this.db.submit(kind,args,()=>resolveJobPlan(this.config,kind,args));
     this.schedule();
     return view(job);
@@ -34,7 +35,7 @@ export class JobQueue {
     return view(job);
   }
   schedule() {
-    if (this.closing || this.worker) return;
+    if (this.closing || this.worker || !this.db.next()) return;
     this.worker=new Promise(resolve=>setImmediate(resolve))
       .then(()=>this.pump())
       .catch(error=>console.error('队列故障：'+error.name))
@@ -65,11 +66,22 @@ export class JobQueue {
       }
     }
   }
+  closeBrowser(closeExternal=false) {
+    if (this.closing) throw new Error('MCP 正在关闭。');
+    if (this.browserClosing) return this.browserClosing;
+    if (this.worker || this.db.next()) throw new Error('还有任务在排队或运行，等完成后再关闭 Chrome。');
+    this.browserClosing=this.studio.closeBrowser(closeExternal)
+      .finally(()=>{this.browserClosing=undefined;});
+    return this.browserClosing;
+  }
   close() {
     if (this.shutdown) return this.shutdown;
     this.closing=true;
     this.shutdown=(async()=>{
-      try { await this.studio.close(); }
+      try {
+        await this.browserClosing?.catch(()=>{});
+        await this.studio.close();
+      }
       finally {
         await this.worker;
         try { this.db.close(); } finally { this.unlock(); }
