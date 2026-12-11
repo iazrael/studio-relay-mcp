@@ -59,7 +59,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status']);
+  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status','list_options']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
@@ -288,4 +288,36 @@ test('旧协议 initialize 被拒绝，而且 discovery 不占用工作目录', 
     p.stdin.end();
     p.kill();
   }
+});
+
+
+test('MCP 网页选项单次覆盖、无效值不提交，透明输出必须有真实 alpha', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'options');
+  const c=await start(home,{FIXTURE_OPTIONS:'1'});
+  const listing=await c.tool('list_options',{tool:'draw'});
+  assert.deepEqual(listing.structuredContent.options.map(x=>x.key),['aspect_ratio','background']);
+  const unknown=await c.tool('draw',{request_id:'unknown',prompt:'never submit',options:{nonexistent:true}});
+  assert.equal(unknown.isError,true);
+  assert.match(unknown.structuredContent.error,/没有校准网页选项/);
+  const image={request_id:'clear',prompt:'a red silhouette',options:{background:'Transparent',aspect_ratio:'9:16'}};
+  await c.tool('draw',image);
+  assert.equal((await wait(c,'clear','complete')).effective.options.background,'Transparent');
+  assert.equal((await c.tool('draw',{...image,options:{aspect_ratio:'9:16',background:'Transparent'}})).structuredContent.status,'complete');
+  await c.tool('draw',{request_id:'fake',prompt:'FORCE_OPAQUE',options:{background:'Transparent'}});
+  assert.match((await wait(c,'fake','uncertain')).error,/透出区域/);
+  await c.tool('draw',{request_id:'bad-ratio',prompt:'no click',options:{aspect_ratio:'2:13'}});
+  assert.match((await wait(c,'bad-ratio','blocked')).error,/aspect_ratio/);
+  await c.tool('draw',{request_id:'default',prompt:'ordinary asset'});
+  assert.equal((await wait(c,'default','complete')).effective.options.background,'Opaque');
+  await c.tool('tts',{request_id:'voice',text:'one line',options:{voice:'Lumi'}});
+  assert.equal((await wait(c,'voice','complete')).effective.options.voice,'Lumi');
+  await c.tool('discuss',{request_id:'system',session:'chat',prompt:'some idea',options:{system_instructions:'Keep it concise.'}});
+  await wait(c,'system','complete');
+  const results=await clicks(home);
+  assert.deepEqual(results.map(x=>x.input),['a red silhouette','FORCE_OPAQUE','ordinary asset','one line','some idea']);
+  assert.equal(results[0].applied.ratio,'9:16');
+  assert.equal(results[2].applied.background,'Opaque');
+  assert.equal(results[3].applied.voice,'Lumi');
+  assert.equal(results[4].applied.system,'Keep it concise.');
+  assert.ok(!(await readdir(join(home,'outputs'))).some(x=>x.startsWith('fake')));
 });

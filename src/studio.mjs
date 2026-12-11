@@ -5,6 +5,8 @@ import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels } from './config.mjs';
 import { audioFormat } from './audio.mjs';
+import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { requireTransparentPng } from './png-alpha.mjs';
 
 const TIME = 7000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
@@ -155,7 +157,7 @@ async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
   }
 }
 
-async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal) {
+async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent) {
   const button=await one(result,r.download);
   if (!audio) {
     const image=visible(result,'img');
@@ -178,6 +180,7 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal
       try { readSync(fd,prefix,0,prefix.length,0); format=imageExt(prefix); }
       finally { closeSync(fd); }
     }
+    if (transparent) await requireTransparentPng(await readFile(tmp));
     const path=join(dir,id+'.'+format);
     // Never overwrite an older artifact, including when the user changed databases.
     try { await link(tmp,path); }
@@ -270,6 +273,9 @@ export class Studio {
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
     await openEditor(page,r,job.kind);
+    const optionValues=plan.options ?? {};
+    const bindings=Object.keys(optionValues).length ? optionBindings(r,model.id) : {};
+    await applyOptions(page,bindings,optionValues);
     const users=audio ? null : visible(page,r.users);
     const results=visible(page,r.results);
     const beforeUser=users ? await users.count() : 0;
@@ -307,6 +313,7 @@ export class Studio {
     if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('网页输入与请求不一致。');
     const button=await one(page,r.run);
     await button.click({trial:true,timeout:TIME});
+    await verifyOptions(page,bindings,optionValues);
     await checkPage(page,r);
     await verifyModel(page,r,job.kind);
     if (saved && page.url()!==saved) throw new Error('提交前会话发生跳转。');
@@ -362,7 +369,7 @@ export class Studio {
             }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal)});
+              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,job.kind==='draw' && String(optionValues.background).trim().toLowerCase()==='transparent')});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');

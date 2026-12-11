@@ -4,7 +4,7 @@ import { Studio } from './studio.mjs';
 
 const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载产物'};
 
-const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat});
+const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 const view=job=>({
   job_id:job.id,kind:job.kind,status:job.state,
   effective:publicPlan(JSON.parse(job.plan)),

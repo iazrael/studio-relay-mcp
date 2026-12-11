@@ -2,7 +2,10 @@
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { PNG } from 'pngjs';
 import { png, wav, taggedMp3 } from './fixture.mjs';
+
+export const imageFixture=alpha=>PNG.sync.write({width:2,height:1,data:Buffer.from([255,0,0,255,0,0,0,alpha])});
 
 export async function launchDouble(root) {
   const file=join(root,'fixture-turns.json');
@@ -18,6 +21,8 @@ export async function launchDouble(root) {
   function newPage() {
     if (!connected) throw new Error('Browser has disconnected');
     let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded;
+    const withOptions=process.env.FIXTURE_OPTIONS==='1';
+    let background='Opaque', ratio='1:1', voice='Mako', query='', system='';
     const item=(value)=>({text:value});
     class Locator {
       constructor(read) { this.read=read; }
@@ -28,8 +33,8 @@ export async function launchDouble(root) {
       async waitFor() { if (!this.count()) throw new Error('missing locator'); }
       innerText() { return this.read()[0].text; }
       allInnerTexts() { return this.read().map(r=>r.text); }
-      evaluate(fn) { return fn({value:draft}); }
-      fill(value) { draft=value; }
+      evaluate(fn,arg) { return fn(this.read()[0]?.node?.() ?? {value:draft},arg); }
+      fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value; }
       setInputFiles(files) { refs=files.map(f=>f.name); }
       click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
       locator(selector) {
@@ -45,6 +50,7 @@ export async function launchDouble(root) {
               }
               const bytes=r.input==='BAD_AUDIO' ? Buffer.from(png,'base64')
                 : r.input==='TRUNCATED_MP3' ? Buffer.from('ffe318c4','hex')
+                : withOptions && drawing ? imageFixture(background==='Transparent' && r.input!=='FORCE_OPAQUE'?0:255)
                 : audio==='lyria' ? taggedMp3()
                 : Buffer.from(audio==='tts'?wav:png,'base64');
               return writeFile(path,bytes);
@@ -57,7 +63,8 @@ export async function launchDouble(root) {
     }
     async function submit() {
       const input=draft, names=refs.slice();
-      await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names})+'\n');
+      const applied=withOptions?{background,ratio,voice,system}:undefined;
+      await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names,...(applied?{applied}:{})})+'\n');
       if (closed) return;
       if (input==='DISCONNECT_AFTER_CLICK') { close(); throw new Error('Browser has disconnected'); }
       if (!drawing && !audio && new URL(url).pathname.endsWith('/new_chat')) url=url.replace(/new_chat(?=\?|$)/,'s-'+randomUUID().replaceAll('-',''));
@@ -81,22 +88,38 @@ export async function launchDouble(root) {
         url=target; drawing=url.includes('/images/');
         audio=url.includes('/generate-speech')?'tts':url.includes('/new_music')?'lyria':null;
         editor=false; thinking='Low'; menu=false; refs=[]; draft=''; busy=false;
+        background='Opaque'; ratio='1:1'; voice='Mako'; query=''; system='';
         users=(threads[url]||[]).map(r=>r[0]);
         results=(threads[url]||[]).map(r=>({text:r[1],done:true}));
       },
       locator(selector) {
         return new Locator(()=>({
           '#model':[item(process.env.FIXTURE_WRONG_MODEL==='1'?'Wrong Model':audio==='tts'?'Gemini 3.8 Flash TTS':audio==='lyria'?((process.env.FIXTURE_CLIP_PAGE==='1' || new URL(url).searchParams.get('model')==='lyria-3-clip-preview')?'Lyria 3 Clip Preview':'Lyria 3.5'):drawing?'Nano Banana 3':new URL(url).searchParams.get('model')==='gemini-4-carbon'?'Gemini 4 Carbon':'Gemini 4 Neon')],
-          '#thinking':[{text:thinking,click:()=>{menu=true;}}],
+          '#thinking':[{text:thinking,click:()=>{menu='thinking';}}],
+          '#background':[{node:()=>({innerText:background}),click:()=>{menu='background';}}],
+          '#ratio':[{node:()=>({innerText:ratio}),click:()=>{menu='ratio';}}],
+          '#voice':[{node:()=>({innerText:voice}),click:()=>{menu='voice';}}],
+          '#voice-query':menu==='voice'?[{fill:value=>{query=value;}}]:[],
+          '#system':[{node:()=>({value:system}),fill:value=>{system=value;}}],
+
           '#prompt':!audio || editor ? [item(draft)] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{click:submit}], '.user':users.map(item),
           '.result':results, '#busy':busy?[item('busy')]:[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);
       },
       getByRole(role,{name}) {
-        return new Locator(()=>role==='option' && menu ? ['Low','Medium','High','XHigh'].filter(x=>name.test(x)).map(x=>({
-          text:x,click:()=>{thinking=x;menu=false},
-        })) : []);
+        return new Locator(()=>{
+          if (role!=='option' || !menu) return [];
+          const data={thinking:['Low','Medium','High','XHigh'],background:['Auto','Opaque','Transparent'],
+            ratio:['1:1','9:16','3:2'],voice:['Mako','Lumi','Ludo'].filter(x=>x.toLowerCase().includes(query.toLowerCase()))};
+          return data[menu].filter(x=>name.test(x)).map(x=>({text:x,click:()=>{
+            if (menu==='thinking') thinking=x;
+            if (menu==='background') background=x;
+            if (menu==='ratio') ratio=x;
+            if (menu==='voice') voice=x;
+            menu=false; query='';
+          }}));
+        });
       },
       waitForEvent(event) { if (event!=='download') throw new Error('unsupported event'); return new Promise(resolve=>{downloaded=resolve;}); },
       close() { closed=true; pages.delete(page); }

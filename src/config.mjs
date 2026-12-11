@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { resolveOptions } from './options.mjs';
 
 export const root = resolve(process.env.STUDIO_HOME || '.studio');
 export const configPath = resolve(process.env.STUDIO_CONFIG || 'studio.json');
@@ -83,9 +84,16 @@ export function recipe(config, kind, args={}, plan) {
 // Validate at submission and snapshot execution choices, not browser credentials.
 export function resolveJobPlan(config, kind, args) {
   const r=recipe(config,kind,args);
+  const model=expectedModel(r,kind);
+  const options=resolveOptions(r,model.id,args.options);
+  if (kind==='draw' && String(options.background).trim().toLowerCase()==='transparent' &&
+      options.output_format!==undefined && !['png','auto'].includes(String(options.output_format).trim().toLowerCase())) {
+    throw new Error('透明背景验收要求 PNG，请选择 PNG，或让网页自动选择输出格式。');
+  }
   return {
-    modelId:expectedModel(r,kind).id,
+    modelId:model.id,
     thinkingLevel:r.thinkingLevel ?? null,
+    options,
     newUrl:r.newUrl,
     timeoutMs:generationTimeout(config,r,kind),
     downloadTimeoutMs:config.downloadTimeoutMs ?? 90000,

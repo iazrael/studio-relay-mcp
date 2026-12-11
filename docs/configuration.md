@@ -39,6 +39,8 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 ## 模型和思考等级
 
+对各模型的附加控件（如音色、画幅和系统指令），见 [网页选项与校准](web-options.md)。
+
 - 对话例子：`{"request_id":"plan-01","session":"game-art","prompt":"做一份分镜","model":"gemini-4-neon","thinking_level":"medium"}`。也可选 `gemini-4-carbon`（账号须有权限）；续聊请沿用原模型，要切换模型请使用新会话名。
 - 音乐例子：`{"request_id":"music-clip-01","prompt":"轻柔的 30 秒钢琴配乐","model":"lyria-3-clip-preview"}`。省略 `model` 则默认 `lyria-3.5`（除非本地配置显式固定了其他模型）。
 - 生图和语音也接受可选 `model`，但当前分别只封装了 `gemini-nano-banana-3` 和 `gemini-3.8-flash-tts`。以 MCP 工具的参数枚举为准。

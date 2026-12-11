@@ -10,4 +10,12 @@ if (process.env.FIXTURE_NEON==='1') {
 if (process.env.FIXTURE_FAST_DOWNLOAD==='1') config.downloadTimeoutMs=150;
 if (process.env.FIXTURE_THINKING==='1') config.discuss.thinking='#thinking';
 if (process.env.FIXTURE_CLIP_PROFILE==='1') config.lyria.modelId='lyria-3-clip-preview';
+if (process.env.FIXTURE_OPTIONS==='1') {
+  config.draw.options={
+    background:{type:'select',control:'#background',default:'Opaque'},
+    aspect_ratio:{type:'select',control:'#ratio',default:'1:1'},
+  };
+  config.tts.options={voice:{type:'picker',control:'#voice',read:'#voice',search:'#voice-query'}};
+  config.discuss.options={system_instructions:{type:'text',control:'#system',default:''}};
+}
 serve(process.env.STUDIO_HOME,config,process.env.TEST_BROWSER==='1'?launchFixture:launchDouble);

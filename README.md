@@ -23,6 +23,7 @@
 | `tts` | Gemini 3.8 Flash TTS | 单人朗读音频 |
 | `lyria` | Lyria 3.5，可显式选 Lyria 3 Clip Preview | 音乐文件 |
 | `job_status` | 不调用模型 | 查询进度、文字或本地文件路径 |
+| `list_options` | 不调用模型 | 查看本机为该网页校准的可选参数 |
 
 ## 快速开始：先生成一句语音
 
@@ -76,7 +77,7 @@ STUDIO_CHECK=1 npm run setup -- tts
 - 只使用专用 Chrome 配置。不要分享或提交 `.studio/`、登录资料或私有配置。提示词和参考图会送到 Google AI Studio，不是离线生成。
 - 如果任务返回 `uncertain`，生成按钮可能已经点过。先用原编号查询并检查网页，**不要换编号重发**。
 
-更多内容见 [高级配置、模型参数、任务状态与测试](docs/configuration.md)。遇到问题可 [提 Issue](https://github.com/iazrael/studio-relay-mcp/issues)，附 macOS、Chrome、MCP 客户端版本及失败阶段；不要贴 Cookie、登录资料或私密输入。
+可按任务指定音色、画幅、分辨率、透明背景或对话设置，参见 [网页选项与校准](docs/web-options.md)。更多内容见 [高级配置、模型参数、任务状态与测试](docs/configuration.md)。遇到问题可 [提 Issue](https://github.com/iazrael/studio-relay-mcp/issues)，附 macOS、Chrome、MCP 客户端版本及失败阶段；不要贴 Cookie、登录资料或私密输入。
 
 ## 许可证
 

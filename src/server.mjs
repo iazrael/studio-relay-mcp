@@ -3,20 +3,24 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
-import { root, readConfig, modelIds, thinkingLevels } from './config.mjs';
+import { root, readConfig, modelIds, thinkingLevels, expectedModel } from './config.mjs';
 import { JobQueue } from './queue.mjs';
+import { listOptions } from './options.mjs';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
 const prompt=z.string().min(1).max(30000).refine(s=>Boolean(s.trim()),'输入不能为空。');
 const model=kind=>z.enum(modelIds(kind)).optional();
 const refs=z.array(z.string().min(1).max(200).refine(s=>![/[\/\\\0]/,/^\./].some(re=>re.test(s))))
   .max(4).refine(names=>new Set(names).size===names.length).default([]);
+const optionScalar=z.union([z.string().max(30000),z.number().finite(),z.boolean()]);
+const optionsField=z.record(z.string().regex(/^[a-z][a-z0-9_]{0,47}$/),optionScalar).refine(x=>Object.keys(x).length<=32).optional();
 const effective=z.object({
   modelId:z.string(),
   thinkingLevel:z.string().nullable(),
   timeoutMs:z.number().int(),
   downloadTimeoutMs:z.number().int(),
   temporaryChat:z.boolean(),
+  options:z.record(z.string(),optionScalar),
 });
 const jobOutput=z.object({
   job_id:id, kind:z.enum(['discuss','draw','tts','lyria']),
@@ -26,16 +30,16 @@ const jobOutput=z.object({
 
 const definitions={
   discuss:['默认 Neon。切换模型或临时对话请使用新会话名。',z.strictObject({
-    request_id:id,session:id,prompt,model:model('discuss'),thinking_level:z.enum(thinkingLevels).optional(),
+    request_id:id,session:id,prompt,model:model('discuss'),thinking_level:z.enum(thinkingLevels).optional(),options:optionsField,
   })],
   draw:['在 AI Studio 网页生成并下载图片。参考图仅接受 inputs 目录下的文件名。',z.strictObject({
-    request_id:id,prompt,model:model('draw'),references:refs,
+    request_id:id,prompt,model:model('draw'),references:refs,options:optionsField,
   })],
   tts:['在 AI Studio 网页生成单人朗读音频。',z.strictObject({
-    request_id:id,text:prompt,model:model('tts'),
+    request_id:id,text:prompt,model:model('tts'),options:optionsField,
   })],
   lyria:['在 AI Studio 网页生成并下载音乐，默认 Lyria 3.5。',z.strictObject({
-    request_id:id,prompt,model:model('lyria'),
+    request_id:id,prompt,model:model('lyria'),options:optionsField,
   })],
 };
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
@@ -47,7 +51,7 @@ const safeReply=call=>{
     return wrap({error:message},true);
   }
 };
-function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references}) {
+function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references,options}) {
   return {
     request_id,
     ...(kind==='discuss'?{session}:{}),
@@ -55,10 +59,11 @@ function normalize(kind,{request_id,session,prompt,text,model,thinking_level,ref
     ...(kind==='draw'?{references}:{}),
     ...(model===undefined?{}:{model}),
     ...(thinking_level===undefined?{}:{thinking_level}),
+    ...(options && Object.keys(options).length?{options:Object.fromEntries(Object.entries(options).sort(([a],[b])=>a.localeCompare(b,'en')))}:{}),
   };
 }
 
-export function buildServer(queue) {
+export function buildServer(queue,config={}) {
   const server=new McpServer({name:'studio-relay-mcp',version:'0.2.0'});
   for (const [kind,[description,inputSchema]] of Object.entries(definitions)) {
     server.registerTool(kind,{description:description+' 返回任务编号，用 job_status 查看结果。',inputSchema,outputSchema:jobOutput},
@@ -68,6 +73,15 @@ export function buildServer(queue) {
     description:'查询任务和本地产物。uncertain 表示可能已点击，不要重复生成。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
   },({request_id})=>safeReply(()=>queue().status(request_id)));
+  server.registerTool('list_options',{
+    description:'查看本地已校准的网页选项名称、类型和默认值。不猜测账号当前可用的实际选项。',
+    inputSchema:z.strictObject({tool:z.enum(['discuss','draw','tts','lyria']),model:z.string().max(100).optional()}),
+    annotations:{readOnlyHint:true},
+  },({tool,model})=>safeReply(()=>{
+    const r=config[tool] ?? {};
+    const chosen=expectedModel({...r,...(model?{modelId:model}:{})},tool);
+    return {tool,model:chosen.id,calibrated:r.calibrated===true,options:listOptions(r,chosen.id)};
+  }));
   return server;
 }
 
@@ -86,7 +100,7 @@ export function serve(dataRoot,config,open) {
       try { await super.close(); } finally { await state?.close(); }
     }
   }
-  const handle=serveStdio(()=>buildServer(queue),{
+  const handle=serveStdio(()=>buildServer(queue,config),{
     legacy:'reject',transport:new LocalTransport(),
     onerror:error=>console.error('MCP transport:',error.name),
   });
