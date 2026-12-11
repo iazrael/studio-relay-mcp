@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { acquire, Store } from './store.mjs';
-import { root, readConfig } from './config.mjs';
+import { root, readConfig, isAudio } from './config.mjs';
 import { Studio } from './studio.mjs';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/;
@@ -12,6 +12,8 @@ const schema=(properties,required)=>({type:'object',properties,required,addition
 const definitions=[
   {name:'discuss',description:'用 AI Studio 中已配置的 Gemini 模型提问；立即返回任务编号。临时对话每次使用新的 session。',inputSchema:schema({request_id:idField,session:idField,prompt:promptField},['request_id','session','prompt'])},
   {name:'draw',description:'在 AI Studio 网页用 Nano Banana 3 生成并下载图片；立即返回任务编号。',inputSchema:schema({request_id:idField,prompt:promptField,references:{type:'array',maxItems:4,items:{type:'string',maxLength:200},description:'可选；.studio/inputs 中的图片文件名。'}},['request_id','prompt'])},
+  {name:'tts',description:'用 Gemini 3.8 Flash TTS 将单人朗读稿转成音频；立即返回任务编号。',inputSchema:schema({request_id:idField,text:promptField},['request_id','text'])},
+  {name:'lyria',description:'用 Lyria 3 Clip Preview 将描述转成短音乐并下载；立即返回任务编号。',inputSchema:schema({request_id:idField,prompt:promptField},['request_id','prompt'])},
   {name:'job_status',description:'按 request_id 查询任务和产物。uncertain 表示点击可能已发生，不要重发。',annotations:{readOnlyHint:true},inputSchema:schema({request_id:idField},['request_id'])}
 ];
 function validate(name, raw) {
@@ -21,12 +23,14 @@ function validate(name, raw) {
   const request_id=raw.request_id;
   if (typeof request_id!=='string'||!ID.test(request_id)) throw new Error('request_id 格式不正确。');
   if (name==='job_status') return {request_id};
-  const prompt=raw.prompt;
-  if (typeof prompt!=='string'||!prompt.trim()||prompt.length>30000) throw new Error('prompt 不能为空或超过 30000 字符。');
+  const field=name==='tts'?'text':'prompt';
+  const prompt=raw[field];
+  if (typeof prompt!=='string'||!prompt.trim()||prompt.length>30000) throw new Error(field+' 不能为空或超过 30000 字符。');
   if (name==='discuss') {
     if (typeof raw.session!=='string'||!ID.test(raw.session)) throw new Error('session 格式不正确。');
     return {request_id,session:raw.session,prompt};
   }
+  if (isAudio(name)) return {request_id,prompt};
   const references=raw.references===undefined ? [] : raw.references;
   if (!Array.isArray(references)||references.length>4||references.some(v=>typeof v!=='string'||!v||v.length>200||v.includes('/')||v.includes('\\')||v.includes('\0')||v.startsWith('.'))||new Set(references).size!==references.length) throw new Error('references 只接受最多 4 个不同的图片文件名。');
   return {request_id,prompt,references};
@@ -35,7 +39,7 @@ const view = (job) => ({job_id:job.id,kind:job.kind,status:job.state,
   ...(job.error ? {error:job.error} : {}),...(job.result ? {result:JSON.parse(job.result)} : {})});
 const wrap = (data,isError=false) => ({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
 const protocols = new Set(['2024-11-05','2025-03-26','2025-06-18','2025-11-25']);
-const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载原图'};
+const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载产物'};
 
 export function serve(dataRoot,config,open) {
   const unlock=acquire(dataRoot);

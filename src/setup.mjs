@@ -20,7 +20,7 @@ try {
   }
   if (process.env.STUDIO_CHECK==='1') {
     const kind=process.argv[2];
-    if (!['discuss','draw'].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss（或 draw）');
+    if (!['discuss','draw','tts','lyria'].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss|draw|tts|lyria');
     const r=recipe(config,kind);
     await page.goto(studioUrl(r.newUrl).href,{waitUntil:'domcontentloaded'});
     await preflight(page,r,kind);

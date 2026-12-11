@@ -13,10 +13,14 @@ export function readConfig() { return JSON.parse(readFileSync(configPath,'utf8')
 const models = {
   'gemini-4-carbon':'Gemini 4 Carbon',
   'gemini-4-neon':'Gemini 4 Neon',
-  'gemini-nano-banana-3':'Nano Banana 3'
+  'gemini-nano-banana-3':'Nano Banana 3',
+  'gemini-3.8-flash-tts':'Gemini 3.8 Flash TTS',
+  'lyria-3-clip-preview':'Lyria 3 Clip Preview'
 };
+const defaults={discuss:'gemini-4-carbon',draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3-clip-preview'};
+export const isAudio=(kind)=>kind==='tts'||kind==='lyria';
 export function expectedModel(recipe,kind) {
-  const id=kind==='draw' ? 'gemini-nano-banana-3' : (recipe?.modelId ?? 'gemini-4-carbon');
+  const id=kind==='discuss' ? (recipe?.modelId ?? defaults.discuss) : defaults[kind];
   if (kind==='discuss' && id!=='gemini-4-carbon' && id!=='gemini-4-neon') throw new Error('不支持此对话模型。');
   return {id,label:models[id]};
 }
@@ -31,10 +35,10 @@ export function recipe(config, kind) {
   const r = config[kind];
   if (!r || r.calibrated !== true) throw new Error('此页面尚未校准；请看 README。');
   studioUrl(r.newUrl);
-  for (const k of ['model','prompt','run','users','results','done']) {
+  for (const k of ['model','prompt','run','results','done',...(isAudio(kind)?['opener']:['users'])]) {
     if (typeof r[k] !== 'string' || !r[k].trim()) throw new Error('未配置页面定位：'+k);
   }
-  if (kind === 'draw' && !r.download) throw new Error('未配置结果内的下载按钮。');
+  if (kind!=='discuss' && !r.download) throw new Error('未配置结果内的下载按钮。');
   expectedModel(r,kind);
   if (r.temporaryChat!==undefined && typeof r.temporaryChat!=='boolean') throw new Error('temporaryChat 必须是布尔值。');
   if (kind === 'discuss' && (typeof r.sessionPath !== 'string' || !r.sessionPath.startsWith('^') || !r.sessionPath.endsWith('$'))) throw new Error('对话页面需要限定保存地址的正则。');

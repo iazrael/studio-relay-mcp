@@ -3,15 +3,59 @@ import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN6cAAAAASUVORK5CYII=';
+const wav='UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';
+const mp3='SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAyAAAAAAAAAAAAAAD/4xjEAAAAA0gAAAAATEFNRTQuMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4xjEOwAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4xjEdgAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/4xjEsQAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
 const ui={
   calibrated:true,model:'#model',prompt:'#prompt',run:'#run',users:'.user',
   results:'.result',done:'.done',output:'.output',busy:'#busy',blocker:'#wall'
 };
 const origin='https://aistudio.google.com';
+const audio={...ui,opener:'#open',download:'a.download'};
 export const config={timeoutMs:9000,
   discuss:{...ui,newUrl:origin+'/prompts/new_chat',sessionPath:'^/prompts/s-[a-z0-9]+$'},
-  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',fileInput:'#files',attachments:'.attachment'}
+  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',fileInput:'#files',attachments:'.attachment'},
+  tts:{...audio,newUrl:origin+'/generate-speech'},
+  lyria:{...audio,newUrl:origin+'/new_music'}
 };
+function audioHtml(kind) {
+  const speech=kind==='tts';
+  const name=speech?'Gemini 3.8 Flash TTS':'Lyria 3 Clip Preview';
+  // AI Studio's MP3 files can have several kilobytes of ID3 metadata before the first frame.
+  const tagged=Buffer.concat([
+    Buffer.from([73,68,51,3,0,0,0,0,64,0]),
+    Buffer.alloc(8192),
+    Buffer.from(mp3,'base64').subarray(44)
+  ]);
+  const media=speech?'audio/wav;base64,'+wav:'audio/mpeg;base64,'+tagged.toString('base64');
+  return `<!doctype html><meta charset="utf-8">
+<div id="model">${name}</div>
+<button id="open">Open editor</button>
+<section id="editor" hidden>
+  <textarea id="prompt"></textarea><button id="run">Generate</button>
+</section>
+<div id="busy" hidden>Generating</div><div id="outputs"></div>
+<script>
+const q=selector=>document.querySelector(selector);
+q('#open').onclick=()=>{q('#editor').hidden=false; q('#open').hidden=true;};
+q('#run').onclick=async()=>{
+  const input=q('#prompt').value;
+  q('#busy').hidden=false;
+  await window.recordClick({input,names:[]});
+  const box=document.createElement('div');
+  box.className='result';
+  const player=document.createElement('audio');
+  player.src='data:${media}';
+  const link=document.createElement('a');
+  link.className='done download';
+  link.textContent='Download';
+  link.href=input==='BAD_AUDIO'?'data:image/png;base64,${png}':player.src;
+  link.download=${JSON.stringify(speech?'result.wav':'result.mp3')};
+  box.append(player,link);
+  q('#outputs').append(box);
+  q('#busy').hidden=true;
+};
+</script>`;
+}
 function html(draw,wrong,neon) { return `<!doctype html>
 <meta charset="utf-8"><title>Local UI fixture</title>
 <style>
@@ -106,8 +150,9 @@ export async function launchFixture(root) {
   await context.route(origin+'/**',async route=>{
     const url=new URL(route.request().url());
     if (!route.request().isNavigationRequest()) return route.abort();
+    const kind=url.pathname==='/generate-speech'?'tts':url.pathname==='/new_music'?'lyria':null;
     await route.fulfill({status:200,contentType:'text/html; charset=utf-8',
-      body:html(url.pathname.startsWith('/images'),process.env.FIXTURE_WRONG_MODEL==='1',process.env.FIXTURE_NEON==='1')});
+      body:kind?audioHtml(kind):html(url.pathname.startsWith('/images'),process.env.FIXTURE_WRONG_MODEL==='1',process.env.FIXTURE_NEON==='1')});
   });
   return context;
 }

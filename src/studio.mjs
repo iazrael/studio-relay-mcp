@@ -3,7 +3,7 @@ import { mkdir, realpath, stat, readFile, rename, rm } from 'node:fs/promises';
 import { openSync, readSync, closeSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expectedModel, localChrome, studioUrl, recipe } from './config.mjs';
+import { expectedModel, isAudio, localChrome, studioUrl, recipe } from './config.mjs';
 
 const TIME = 7000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
@@ -105,6 +105,19 @@ function imageExt(b) {
   if (b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP' && b.length>20) return 'webp';
   throw new Error('文件不是可识别的 PNG、JPEG 或 WebP。');
 }
+function audioExt(fd,b,bytes) {
+  if (b.length>=44 && b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WAVE' && b.readUInt32LE(4)+8<=bytes) return 'wav';
+  let frame=0;
+  if (b.length>=10 && b.toString('ascii',0,3)==='ID3' && b.subarray(6,10).every(byte=>byte<128)) {
+    frame=10+(b[6]<<21)+(b[7]<<14)+(b[8]<<7)+b[9];
+    if (b[3]===4 && (b[5]&16)) frame+=10;
+  }
+  const header=Buffer.alloc(4);
+  if (frame+header.length<=bytes && readSync(fd,header,0,header.length,frame)===header.length &&
+      header[0]===255 && (header[1]&230)===226 && (header[1]&24)!==8 &&
+      (header[2]&240)!==0 && (header[2]&240)!==240 && (header[2]&12)!==12) return 'mp3';
+  throw new Error('文件不是可识别的 WAV 或 MP3。');
+}
 async function uploadFiles(root,refs) {
   if (!refs.length) return [];
   const dir = await realpath(join(root,'inputs'));
@@ -121,10 +134,12 @@ async function uploadFiles(root,refs) {
     return { name, buffer, mimeType:'image/'+(ext==='jpg'?'jpeg':ext) };
   }));
 }
-async function downloadImage(page,result,r,root,id) {
+async function downloadResult(page,result,r,root,id,audio) {
   const button=await one(result,r.download);
-  const image=visible(result,'img');
-  if (await image.count()===1) await image.hover({timeout:TIME});
+  if (!audio) {
+    const image=visible(result,'img');
+    if (await image.count()===1) await image.hover({timeout:TIME});
+  }
   const [download] = await Promise.all([page.waitForEvent('download',{timeout:25000}),button.click({timeout:TIME})]);
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
@@ -133,21 +148,34 @@ async function downloadImage(page,result,r,root,id) {
     await download.saveAs(tmp);
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
-    const fd=openSync(tmp,'r'); const prefix=Buffer.alloc(Math.min(32,bytes));
-    try { readSync(fd,prefix,0,prefix.length,0); } finally { closeSync(fd); }
-    const format=imageExt(prefix);
+    const fd=openSync(tmp,'r'); const prefix=Buffer.alloc(Math.min(audio?44:32,bytes));
+    let format;
+    try {
+      readSync(fd,prefix,0,prefix.length,0);
+      format=audio?audioExt(fd,prefix,bytes):imageExt(prefix);
+    } finally { closeSync(fd); }
     const path=join(dir,id+'.'+format);
     await rename(tmp,path);
     return {path,bytes,format};
   } finally { await rm(tmp,{force:true}); }
 }
 
+async function openEditor(page,r,kind) {
+  if (isAudio(kind) && !await visible(page,r.prompt).count()) {
+    const opener=await one(page,r.opener);
+    await opener.click({timeout:TIME});
+    await checkPage(page,r);
+    await verifyModel(page,r,kind);
+  }
+}
+
 export async function preflight(page,r,kind) {
   await checkPage(page,r);
   await verifyModel(page,r,kind);
+  await openEditor(page,r,kind);
   for (const key of ['prompt','run']) await one(page,r[key]);
   if (r.thinkingLevel) await one(page,r.thinking);
-  if (await visible(page,r.users).count() || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
+  if ((!isAudio(kind) && await visible(page,r.users).count()) || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
 }
 
 export class Studio {
@@ -161,7 +189,8 @@ export class Studio {
     const r=recipe(this.config,job.kind);
     const model=expectedModel(r,job.kind);
     const isChat=job.kind==='discuss';
-    const key=isChat ? 'chat:'+args.session : 'draw';
+    const audio=isAudio(job.kind);
+    const key=isChat ? 'chat:'+args.session : job.kind;
     let saved=isChat && db.session(args.session);
     if (isChat && db.hasUncertainSession(args.session,job.id)) throw new Error('该会话存在未确认提交；先在网页核对，后续请用新会话名。');
     if (isChat && db.hasTemporarySession(args.session)) {
@@ -186,13 +215,16 @@ export class Studio {
     if (saved && page.url()!==saved) throw new Error('页面跳转到了不同会话。');
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
-    const users=visible(page,r.users), results=visible(page,r.results);
-    const beforeUser=await users.count(), beforeResult=await results.count();
+    await openEditor(page,r,job.kind);
+    const users=audio ? null : visible(page,r.users);
+    const results=visible(page,r.results);
+    const beforeUser=users ? await users.count() : 0;
+    const beforeResult=await results.count();
     if (saved ? (beforeUser<1 || beforeUser!==beforeResult) : (beforeUser!==0 || beforeResult!==0)) {
       throw new Error('页面历史数量不符合预期，避免串会话或重复提交。');
     }
     let expectedFiles=[];
-    if (!isChat && args.references.length) {
+    if (job.kind==='draw' && args.references.length) {
       const files=await uploadFiles(this.root,args.references);
       if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
       if (await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
@@ -229,8 +261,9 @@ export class Studio {
       const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
       if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('提交前附件被改动。');
     }
-    if (await users.count()!==beforeUser || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
+    if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
     if (r.thinkingLevel && norm(await text(await one(page,r.thinking)))!==r.thinkingLevel) throw new Error('提交前思考级别发生变化。');
+    const audioPage=audio ? page.url() : undefined;
     const complete=(result)=>{
       if (this.context.reclaimPage) {
         this.context.reclaimPage(page);
@@ -248,11 +281,12 @@ export class Studio {
     const deadline=Date.now()+(this.config.timeoutMs || 240000);
     while (Date.now()<deadline) {
       await checkPage(page,r,true);
-      if (saved && page.url()!==saved) throw new Error('生成期间发生了会话跳转。');
-      const uc=await users.count(), rc=await results.count();
-      if (uc>beforeUser+1 || rc>beforeResult+1) throw new Error('网页新增了多条消息；无法安全确定归属。');
+      if ((saved || audioPage) && page.url()!==(saved || audioPage)) throw new Error('生成期间发生了会话跳转。');
+      const uc=users ? await users.count() : beforeUser+1;
+      const rc=await results.count();
+      if (uc>beforeUser+1 || rc>beforeResult+1) throw new Error('网页新增了多条消息或结果；无法安全确定归属。');
       if (uc===beforeUser+1) {
-        if (norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
+        if (users && norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
         if (rc===beforeResult+1) {
           const result=results.nth(beforeResult);
           if (r.resultError) {
@@ -267,9 +301,14 @@ export class Studio {
           // done 必须选中本条回复结束后才出现的元素（例如底部的复制按钮）。
           if (await visible(result,r.done).count()===1 && (!r.busy || await visible(page,r.busy).count()===0)) {
             await verifyModel(page,r,job.kind);
+            if (audio) {
+              if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('音频编辑器内容与本次请求不一致。');
+              const player=result.locator('audio');
+              if (await player.count()!==1) throw new Error('本轮音频播放器不唯一。');
+            }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,...await downloadImage(page,result,r,this.root,job.id)});
+              return complete({model:model.label,...await downloadResult(page,result,r,this.root,job.id,audio)});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');

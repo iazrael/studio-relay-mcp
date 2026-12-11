@@ -29,5 +29,29 @@
     "attachments": "",
     "busy": "",
     "blocker": ""
+  },
+  "tts": {
+    "calibrated": false,
+    "newUrl": "https://aistudio.google.com/generate-speech?model=gemini-3.8-flash-tts",
+    "model": "ms-model-selector button span.title",
+    "opener": "mat-card:has-text(\"Create new dialog\")",
+    "prompt": "textarea[aria-label=\"Speech block text\"]",
+    "run": "button.ctrl-enter-submits",
+    "results": "ms-audio-footer ms-music-player",
+    "done": "button[aria-label=\"Download\"]",
+    "download": "button[aria-label=\"Download\"]",
+    "blocker": "mat-dialog-container"
+  },
+  "lyria": {
+    "calibrated": false,
+    "newUrl": "https://aistudio.google.com/new_music?model=lyria-3-clip-preview",
+    "model": "ms-model-selector button span.title",
+    "opener": "button.empty-state__title-button",
+    "prompt": "textarea[aria-label=\"Prompt input\"]",
+    "run": "button.ctrl-enter-submits",
+    "results": "ms-audio-footer ms-music-player",
+    "done": "button[aria-label=\"Download\"]",
+    "download": "button[aria-label=\"Download\"]",
+    "blocker": "mat-dialog-container"
   }
 }

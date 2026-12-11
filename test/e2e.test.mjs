@@ -71,7 +71,9 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.call('tools/list');
-  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','job_status']);
+  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status']);
+  assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
+  assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
   await ask(client,'a1','alpha','a-first');
   assert.equal((await ask(client,'a1','alpha','different')).isError,true);
@@ -143,4 +145,24 @@ test('Neon High 排除思考节点，返回临时回复并拒绝误续聊', {ski
   await ask(c,'n5','saved-neon','saved continuation');
   assert.equal((await wait(c,'n5','complete')).result.text,'preview 2: SAVED_NEON | saved continuation');
   assert.deepEqual((await clicks(home)).map(c=>c.input),['portrait','PERMISSION_DENIED','SAVED_NEON','saved continuation']);
+});
+
+test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', {skip:process.env.TEST_BROWSER!=='1'}, async()=>{
+  const request={request_id:'speech1',text:'你好，欢迎来到江南。'};
+  await client.tool('tts',request);
+  await client.tool('tts',request);
+  await client.tool('lyria',{request_id:'music1',prompt:'soft rain percussion'});
+  const {result:speech}=await wait(client,'speech1','complete');
+  const {result:music}=await wait(client,'music1','complete');
+  assert.equal(speech.model,'Gemini 3.8 Flash TTS');
+  assert.equal(speech.format,'wav');
+  assert.equal(music.model,'Lyria 3 Clip Preview');
+  assert.equal(music.format,'mp3');
+  assert.equal((await readFile(speech.path)).toString('ascii',8,12),'WAVE');
+  const downloaded=await readFile(music.path);
+  assert.equal(downloaded.toString('ascii',0,3),'ID3');
+  assert.equal(downloaded[8202],255);
+  await client.tool('tts',{request_id:'speech2',text:'BAD_AUDIO'});
+  assert.match((await wait(client,'speech2','uncertain')).error,/下载产物：文件不是可识别的 WAV 或 MP3/);
+  assert.deepEqual((await clicks()).slice(-3).map(row=>row.input),[request.text,'soft rain percussion','BAD_AUDIO']);
 });
