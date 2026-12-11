@@ -53,6 +53,25 @@ export async function launch(root,config={}) {
       onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
       preservePage(page) { pages.delete(page); },
       reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
+      async closeExternal() {
+        const session=await browser.newBrowserCDPSession();
+        const stop=new AbortController();
+        let onDisconnect;
+        try {
+          const disconnected=new Promise(resolve=>{
+            onDisconnect=resolve;
+            if (browser.isConnected()) browser.once('disconnected',onDisconnect);
+            else resolve();
+          });
+          await Promise.race([
+            Promise.all([session.send('Browser.close'),disconnected]),
+            sleep(TIME,undefined,{signal:stop.signal}).then(()=>{ throw new Error('未能确认独立 Chrome 已退出，请检查窗口。'); }),
+          ]);
+        } finally {
+          stop.abort();
+          if (onDisconnect) browser.off('disconnected',onDisconnect);
+        }
+      },
       async close() {
         try {
           for (const page of pages) await page.close();
@@ -239,6 +258,21 @@ export class Studio {
       throw new Error('Chrome 连接已断开；下一项任务会尝试重新连接。');
     }
     return context;
+  }
+  async closeBrowser(closeExternal=false) {
+    const context=this.context;
+    if (!context) return {status:'already_closed'};
+    if (context.closeExternal && !closeExternal) {
+      throw new Error('当前 Chrome 由外部启动。仅当它是本项目的独立窗口时，才传 close_external: true 关闭整个实例。');
+    }
+    try {
+      if (context.closeExternal) await context.closeExternal();
+      else await context.close();
+    } catch (error) {
+      throw new Error('未能确认 Chrome 已退出，请检查窗口。',{cause:error});
+    }
+    this.forget(context);
+    return {status:'closed'};
   }
   async close() {
     this.closed=true;

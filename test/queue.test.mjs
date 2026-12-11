@@ -83,3 +83,54 @@ test('点击后 Chrome 断线，下一单重连',async()=>{
     assert.equal((await awaitTerminal(q,'after')).status,'complete');
   } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
 });
+
+test('Chrome 在任务之间保持打开；忙时拒绝关闭，显式关闭后可按需再开',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-relay-keep-open-'));
+  let opens=0,closes=0;
+  const q=new JobQueue(home,config,async(...args)=>{
+    opens++;
+    const context=await launchDouble(...args);
+    const close=context.close.bind(context);
+    context.close=async()=>{ closes++; await close(); };
+    return context;
+  });
+  try {
+    assert.deepEqual(await q.closeBrowser(),{status:'already_closed'});
+    const submit=id=>q.submit('discuss',{request_id:id,session:'stay-open',prompt:id});
+    submit('keep-a');
+    assert.throws(()=>q.closeBrowser(),/排队或运行/);
+    assert.equal((await awaitTerminal(q,'keep-a')).status,'complete');
+    submit('keep-b');
+    assert.equal((await awaitTerminal(q,'keep-b')).status,'complete');
+    assert.equal(opens,1);
+    assert.equal(closes,0);
+    assert.deepEqual(await q.closeBrowser(),{status:'closed'});
+    assert.equal(closes,1);
+    assert.deepEqual(await q.closeBrowser(),{status:'already_closed'});
+    assert.equal(q.status('keep-b').status,'complete');
+    submit('keep-c');
+    assert.equal((await awaitTerminal(q,'keep-c')).status,'complete');
+    assert.equal(opens,2);
+  } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
+});
+
+test('外部 Chrome 不会被默认关闭；明确选择才关闭整个实例',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-relay-external-'));
+  let external=0,normal=0;
+  const q=new JobQueue(home,config,async(...args)=>{
+    const context=await launchDouble(...args);
+    const close=context.close.bind(context);
+    context.closeExternal=async()=>{ external++; await close(); };
+    context.close=async()=>{ normal++; await close(); };
+    return context;
+  });
+  try {
+    q.submit('discuss',{request_id:'external',session:'external',prompt:'external'});
+    assert.equal((await awaitTerminal(q,'external')).status,'complete');
+    await assert.rejects(q.closeBrowser(),/close_external/);
+    assert.equal(external,0);
+    await q.closeBrowser(true);
+    assert.equal(external,1);
+    assert.equal(normal,0);
+  } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
+});

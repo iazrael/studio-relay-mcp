@@ -59,7 +59,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status','list_options']);
+  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status','list_options','browser_close']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
@@ -320,4 +320,17 @@ test('MCP 网页选项单次覆盖、无效值不提交，透明输出必须有�
   assert.equal(results[3].applied.voice,'Lumi');
   assert.equal(results[4].applied.system,'Keep it concise.');
   assert.ok(!(await readdir(join(home,'outputs'))).some(x=>x.startsWith('fake')));
+});
+
+test('MCP 可只关闭 Chrome 并继续查询和提交', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=await mkdtemp(join(root,'close-tool-'));
+  const c=await start(home);
+  assert.equal((await c.tool('browser_close',{})).structuredContent.status,'already_closed');
+  await ask(c,'close-a','close-session','first');
+  await wait(c,'close-a','complete');
+  assert.equal((await c.tool('browser_close',{})).structuredContent.status,'closed');
+  assert.equal((await c.tool('browser_close',{})).structuredContent.status,'already_closed');
+  assert.equal((await status(c,'close-a')).status,'complete');
+  await ask(c,'close-b','close-session','after close');
+  assert.equal((await wait(c,'close-b','complete')).result.text,'preview 2: first | after close');
 });
