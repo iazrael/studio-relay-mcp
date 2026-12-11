@@ -1,13 +1,22 @@
 {
-  "name": "ai-studio-web-mcp",
-  "version": "0.1.0",
+  "name": "studio-relay-mcp",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22.18"},
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "setup": "node src/setup.mjs",
-    "test": "node --test test/e2e.test.mjs"
+    "test": "node --test test/*.test.mjs"
   },
-  "dependencies": {"playwright": "1.57.0"}
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.5.0",
+    "playwright": "1.57.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0"
+  }
 }

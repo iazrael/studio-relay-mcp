@@ -1,7 +1,8 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { mkdtemp, readFile, readdir, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,36 +17,20 @@ const entry=fileURLToPath(new URL('./start.mjs',import.meta.url));
 let root, client;
 const clients=[];
 async function start(home,extra={}) {
-  let serial=0;
-  const pending=new Map();
-  const child=spawn(process.execPath,[entry],{stdio:['pipe','pipe','pipe'],env:{...process.env,STUDIO_HOME:home,...extra}});
-  let stderr='';
-  child.stderr.on('data',b=>{stderr+=b;});
-  const lines=createInterface({input:child.stdout});
-  lines.on('line',line=>{
-    const m=JSON.parse(line);
-    pending.get(m.id)?.(m);
+  const mcp=new Client({name:'studio-relay-test',version:'1.0.0'},{
+    versionNegotiation:{mode:{pin:'2026-07-28'}},
   });
-  const ended=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
-  async function call(method,params) {
-    const id=++serial;
-    const result=await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pending.delete(id);reject(new Error(method+' timed out: '+stderr));},15000);
-      pending.set(id,m=>{clearTimeout(timer);pending.delete(id);resolve(m);});
-      child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
-    });
-    assert.equal(result.error,undefined);
-    return result.result;
-  }
-  async function close() {
-    if (child.exitCode===null&&child.signalCode===null) child.kill('SIGTERM');
-    const result=await ended; assert.equal(result.code,0,stderr);
-  }
-  const c={close,call,tool:(name,args)=>call('tools/call',{name,arguments:args})};
+  const transport=new StdioClientTransport({
+    command:process.execPath,args:[entry],env:{...process.env,STUDIO_HOME:home,...extra},stderr:'pipe',
+  });
+  const c={
+    close:()=>mcp.close(), list:()=>mcp.listTools(),
+    tool:(name,args)=>mcp.callTool({name,arguments:args}),
+  };
   clients.push(c);
-  const init=await call('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'test',version:'1'}});
-  assert.equal(init.serverInfo.name,'ai-studio-web-mcp');
-  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
+  await mcp.connect(transport);
+  assert.equal(mcp.getProtocolEra(),'modern');
+  assert.equal(mcp.getServerVersion().name,'studio-relay-mcp');
   return c;
 }
 const status=async (c,id)=>(await c.tool('job_status',{request_id:id})).structuredContent;
@@ -73,7 +58,7 @@ after(async()=>{
 });
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
-  const {tools}=await client.call('tools/list');
+  const {tools}=await client.list();
   assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
@@ -275,7 +260,32 @@ test('单次选择旧 Lyria 不改变下一次默认，模型和参数按工具�
 test('未校准思考控件时，显式等级不提交', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
   const home=join(root,'thinking-not-calibrated');
   const c=await start(home);
-  await c.tool('discuss',{request_id:'need-calibration',session:'w',prompt:'never send',thinking_level:'high'});
-  assert.match((await wait(c,'need-calibration','blocked')).error,/校准思考等级控件/);
+  const result=await c.tool('discuss',{request_id:'need-calibration',session:'w',prompt:'never send',thinking_level:'high'});
+  assert.equal(result.isError,true);
+  assert.match(result.structuredContent.error,/校准思考等级控件/);
   assert.deepEqual(await clicks(home),[]);
+});
+
+
+test('旧协议 initialize 被拒绝，而且 discovery 不占用工作目录', async()=>{
+  const home=join(root,'modern-only');
+  const c=await start(home);
+  await c.list();
+  await assert.rejects(readdir(home),{code:'ENOENT'});
+  const p=spawn(process.execPath,[entry],{stdio:['pipe','pipe','ignore'],env:{...process.env,STUDIO_HOME:home}});
+  try {
+    p.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{
+      protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'legacy',version:'1'},
+    }})+'\n');
+    let text='';
+    for await (const chunk of p.stdout) {
+      text+=chunk;
+      if (text.includes('\n')) break;
+    }
+    const reply=JSON.parse(text.trim());
+    assert.equal(reply.error.code,-32022);
+  } finally {
+    p.stdin.end();
+    p.kill();
+  }
 });

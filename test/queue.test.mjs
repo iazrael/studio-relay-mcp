@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { JobQueue } from '../src/queue.mjs';
+import { resolveJobPlan } from '../src/config.mjs';
+import { Store } from '../src/store.mjs';
+import { config } from './fixture.mjs';
+import { launchDouble } from './double.mjs';
+
+test('重启后排队任务使用入队时模型与思考等级；新任务使用新配置',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-relay-queue-'));
+  let queue;
+  try {
+    const old={...config,discuss:{...config.discuss,modelId:'gemini-4-carbon',thinking:'#thinking',thinkingLevel:'medium'}};
+    const next={...config,discuss:{...config.discuss,modelId:'gemini-4-neon',thinking:'#thinking',thinkingLevel:'high'}};
+    const input={request_id:'old',session:'old-session',prompt:'use pinned options after restart'};
+    const store=new Store(home);
+    try { store.submit('discuss',input,()=>resolveJobPlan(old,'discuss',input)); }
+    finally { store.close(); }
+    queue=new JobQueue(home,next,launchDouble);
+    const replay=queue.submit('discuss',input);
+    assert.equal(replay.effective.modelId,'gemini-4-carbon');
+    assert.equal(replay.effective.thinkingLevel,'medium');
+    const fresh=queue.submit('discuss',{request_id:'new',session:'new-session',prompt:'use new defaults'});
+    assert.equal(fresh.effective.modelId,'gemini-4-neon');
+    for (let i=0;i<100 && queue.status('new').status!=='complete';i++) await sleep(30);
+    const a=queue.status('old'),b=queue.status('new');
+    assert.equal(a.status,'complete',a.error);
+    assert.equal(a.result.modelId,'gemini-4-carbon');
+    assert.equal(a.result.thinkingLevel,'Medium');
+    assert.equal(b.status,'complete',b.error);
+    assert.equal(b.result.modelId,'gemini-4-neon');
+    assert.equal(b.result.thinkingLevel,'High');
+  } finally { await queue?.close(); await rm(home,{recursive:true,force:true}); }
+});
+
+test('同编号重复查询不重新解析配置，变化的调用参数仍拒绝',()=>{
+  const root=mkdtemp(join(tmpdir(),'studio-relay-plan-'));
+  return root.then(async home=>{
+    const store=new Store(home);
+    const input={request_id:'same',prompt:'keep'};
+    try {
+      const original=store.submit('lyria',input,()=>({modelId:'lyria-3.5'}));
+      assert.equal(store.submit('lyria',input,()=>assert.fail('used new defaults')).plan,original.plan);
+      assert.throws(()=>store.submit('lyria',{...input,model:'lyria-3-clip-preview'},()=>assert.fail('used new plan')),/不同参数/);
+    } finally { store.close(); await rm(home,{recursive:true,force:true}); }
+  });
+});
+
+async function awaitTerminal(queue,id) {
+  for (let i=0;i<140;i++) {
+    const status=queue.status(id);
+    if (['complete','blocked','uncertain'].includes(status.status)) return status;
+    await sleep(25);
+  }
+  assert.fail('task did not settle: '+id);
+}
+
+test('坏产物和下载超时不会阻塞本地队列，也不重发',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-relay-transfer-'));
+  const q=new JobQueue(home,{...config,downloadTimeoutMs:150},launchDouble);
+  try {
+    q.submit('lyria',{request_id:'damaged',prompt:'TRUNCATED_MP3'});
+    q.submit('tts',{request_id:'stalled',prompt:'STALL_DOWNLOAD'});
+    q.submit('tts',{request_id:'after',prompt:'valid'});
+    assert.match((await awaitTerminal(q,'damaged')).error,/音频数据不完整/);
+    assert.match((await awaitTerminal(q,'stalled')).error,/下载传输超时/);
+    assert.equal((await awaitTerminal(q,'after')).status,'complete');
+    assert.equal(q.submit('tts',{request_id:'stalled',prompt:'STALL_DOWNLOAD'}).status,'uncertain');
+  } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
+});
+
+test('点击后 Chrome 断线，下一单重连',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-relay-browser-'));
+  const q=new JobQueue(home,config,launchDouble);
+  try {
+    q.submit('lyria',{request_id:'disconnected',prompt:'DISCONNECT_AFTER_CLICK'});
+    q.submit('lyria',{request_id:'after',prompt:'next generation'});
+    assert.equal((await awaitTerminal(q,'disconnected')).status,'uncertain');
+    assert.equal((await awaitTerminal(q,'after')).status,'complete');
+  } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
+});

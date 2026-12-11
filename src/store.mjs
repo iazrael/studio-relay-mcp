@@ -17,10 +17,10 @@ export function acquire(root) {
 }
 export class Store {
   constructor(root) {
-    this.db = new DatabaseSync(join(root, 'jobs.sqlite'));
+    this.db = new DatabaseSync(join(root, 'relay.sqlite'));
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS jobs(
-        id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL,
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL, plan TEXT NOT NULL,
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(
         name TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE);
@@ -28,7 +28,8 @@ export class Store {
       UPDATE jobs SET state='uncertain', error='上次中断发生在点击边界之后；不要重发，请在网页核对。' WHERE state='submitted';`);
   }
   get(id) { return this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id); }
-  submit(kind, args) {
+  close() { this.db.close(); }
+  submit(kind, args, preparePlan) {
     const id = args.request_id;
     const body = JSON.stringify(args);
     const prev = this.get(id);
@@ -36,7 +37,8 @@ export class Store {
       if (prev.kind !== kind || prev.args !== body) throw new Error('此 request_id 已用于不同参数。');
       return prev;
     }
-    this.db.prepare("INSERT INTO jobs VALUES(?,?,?,'queued',NULL,NULL,?)").run(id,kind,body,new Date().toISOString());
+    const plan=JSON.stringify(preparePlan());
+    this.db.prepare("INSERT INTO jobs VALUES(?,?,?,?,'queued',NULL,NULL,?)").run(id,kind,body,plan,new Date().toISOString());
     return this.get(id);
   }
   next() { return this.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1").get(); }
