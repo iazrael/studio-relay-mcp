@@ -2,12 +2,13 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtemp, readFile, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { png } from './fixture.mjs';
+import { png, wav, taggedMp3 } from './fixture.mjs';
+import { audioFormat } from '../src/audio.mjs';
 
 const entry=fileURLToPath(new URL('./start.mjs',import.meta.url));
 let root, client;
@@ -147,7 +148,7 @@ test('Neon High 排除思考节点，返回临时回复并拒绝误续聊', {ski
   assert.deepEqual((await clicks(home)).map(c=>c.input),['portrait','PERMISSION_DENIED','SAVED_NEON','saved continuation']);
 });
 
-test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', {skip:process.env.TEST_BROWSER!=='1'}, async()=>{
+test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', async()=>{
   const request={request_id:'speech1',text:'你好，欢迎来到江南。'};
   await client.tool('tts',request);
   await client.tool('tts',request);
@@ -165,4 +166,43 @@ test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', {skip:pro
   await client.tool('tts',{request_id:'speech2',text:'BAD_AUDIO'});
   assert.match((await wait(client,'speech2','uncertain')).error,/下载产物：文件不是可识别的 WAV 或 MP3/);
   assert.deepEqual((await clicks()).slice(-3).map(row=>row.input),[request.text,'soft rain percussion','BAD_AUDIO']);
+});
+
+test('坏音频不完成，下载超时清理半成品且不堵下一单', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'audio-recovery');
+  const c=await start(home,{FIXTURE_FAST_DOWNLOAD:'1'});
+  await c.tool('lyria',{request_id:'truncated',prompt:'TRUNCATED_MP3'});
+  assert.match((await wait(c,'truncated','uncertain')).error,/音频数据不完整/);
+  const stalled={request_id:'stalled',text:'STALL_DOWNLOAD'};
+  await c.tool('tts',stalled);
+  await c.tool('tts',{request_id:'next-speech',text:'next speech'});
+  assert.match((await wait(c,'stalled','uncertain')).error,/下载传输超时/);
+  assert.equal((await c.tool('tts',stalled)).structuredContent.status,'uncertain');
+  assert.equal((await wait(c,'next-speech','complete')).result.format,'wav');
+  assert.equal((await readFile(join(home,'cancellations.log'),'utf8')).trim(),'STALL_DOWNLOAD');
+  assert.deepEqual(await readdir(join(home,'outputs')),['next-speech.wav']);
+  assert.deepEqual((await clicks(home)).map(row=>row.input),['TRUNCATED_MP3','STALL_DOWNLOAD','next speech']);
+});
+
+test('Chrome 在点击后断开，原请求不重发，下一单重新连接', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'chrome-recovery');
+  const c=await start(home);
+  const request={request_id:'disconnected',prompt:'DISCONNECT_AFTER_CLICK'};
+  await c.tool('lyria',request);
+  assert.match((await wait(c,'disconnected','uncertain')).error,/等待生成/);
+  assert.equal((await c.tool('lyria',request)).structuredContent.status,'uncertain');
+  await c.tool('lyria',{request_id:'new-music',prompt:'music after reconnect'});
+  assert.equal((await wait(c,'new-music','complete')).result.format,'mp3');
+  assert.deepEqual((await clicks(home)).map(row=>row.input),['DISCONNECT_AFTER_CLICK','music after reconnect']);
+});
+
+test('音频结构校验：接受完整数据，拒绝尾帧截断与空 WAV', ()=>{
+  const speech=Buffer.from(wav,'base64'), music=taggedMp3();
+  assert.equal(audioFormat(speech),'wav');
+  assert.equal(audioFormat(music),'mp3');
+  assert.throws(()=>audioFormat(speech.subarray(0, speech.length-1)),/音频数据不完整/);
+  assert.throws(()=>audioFormat(music.subarray(0, music.length-1)),/音频数据不完整/);
+  const empty=Buffer.from(speech.subarray(0,44));
+  empty.writeUInt32LE(36,4); empty.writeUInt32LE(0,40);
+  assert.throws(()=>audioFormat(empty),/音频数据不完整/);
 });

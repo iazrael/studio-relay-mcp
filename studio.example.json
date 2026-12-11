@@ -1,5 +1,6 @@
 {
   "timeoutMs": 240000,
+  "downloadTimeoutMs": 90000,
   "discuss": {
     "calibrated": false,
     "newUrl": "https://aistudio.google.com/prompts/new_chat",

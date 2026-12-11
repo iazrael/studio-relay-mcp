@@ -7,4 +7,5 @@ if (process.env.FIXTURE_NEON==='1') {
     results:'.result:not(.thought)',resultError:'.model-error',blocker:'#wall, mat-dialog-container'
   });
 }
+if (process.env.FIXTURE_FAST_DOWNLOAD==='1') config.downloadTimeoutMs=150;
 serve(process.env.STUDIO_HOME,config,process.env.TEST_BROWSER==='1'?launchFixture:launchDouble);

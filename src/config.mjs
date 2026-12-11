@@ -33,6 +33,7 @@ export function localChrome(value) {
 }
 export function recipe(config, kind) {
   const r = config[kind];
+  if (config.downloadTimeoutMs!==undefined && (!Number.isInteger(config.downloadTimeoutMs) || config.downloadTimeoutMs<1 || config.downloadTimeoutMs>2_147_483_647)) throw new Error('downloadTimeoutMs 必须是有效的正整数毫秒数。');
   if (!r || r.calibrated !== true) throw new Error('此页面尚未校准；请看 README。');
   studioUrl(r.newUrl);
   for (const k of ['model','prompt','run','results','done',...(isAudio(kind)?['opener']:['users'])]) {

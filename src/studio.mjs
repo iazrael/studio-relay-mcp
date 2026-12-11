@@ -1,11 +1,13 @@
 import { chromium } from 'playwright';
-import { mkdir, realpath, stat, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, realpath, stat, readFile, rename, rm, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe } from './config.mjs';
+import { audioFormat } from './audio.mjs';
 
 const TIME = 7000;
+const DOWNLOAD_TIME = 90000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
 const one = async (scope, selector) => {
@@ -46,6 +48,8 @@ export async function launch(root,config={}) {
         page.once('close',()=>pages.delete(page));
         return page;
       },
+      isConnected:()=>browser.isConnected(),
+      onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
       preservePage(page) { pages.delete(page); },
       reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
       async close() {
@@ -105,19 +109,6 @@ function imageExt(b) {
   if (b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP' && b.length>20) return 'webp';
   throw new Error('文件不是可识别的 PNG、JPEG 或 WebP。');
 }
-function audioExt(fd,b,bytes) {
-  if (b.length>=44 && b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WAVE' && b.readUInt32LE(4)+8<=bytes) return 'wav';
-  let frame=0;
-  if (b.length>=10 && b.toString('ascii',0,3)==='ID3' && b.subarray(6,10).every(byte=>byte<128)) {
-    frame=10+(b[6]<<21)+(b[7]<<14)+(b[8]<<7)+b[9];
-    if (b[3]===4 && (b[5]&16)) frame+=10;
-  }
-  const header=Buffer.alloc(4);
-  if (frame+header.length<=bytes && readSync(fd,header,0,header.length,frame)===header.length &&
-      header[0]===255 && (header[1]&230)===226 && (header[1]&24)!==8 &&
-      (header[2]&240)!==0 && (header[2]&240)!==240 && (header[2]&12)!==12) return 'mp3';
-  throw new Error('文件不是可识别的 WAV 或 MP3。');
-}
 async function uploadFiles(root,refs) {
   if (!refs.length) return [];
   const dir = await realpath(join(root,'inputs'));
@@ -134,7 +125,25 @@ async function uploadFiles(root,refs) {
     return { name, buffer, mimeType:'image/'+(ext==='jpg'?'jpeg':ext) };
   }));
 }
-async function downloadResult(page,result,r,root,id,audio) {
+// A download event means the transfer started, not that saveAs completed.
+async function saveBeforeDeadline(download,tmp,scratch,timeout) {
+  let timer, expired=false;
+  const saved=Promise.resolve().then(()=>download.saveAs(tmp)).finally(async()=>{
+    if (expired) await rm(scratch,{recursive:true,force:true});
+  });
+  try {
+    await Promise.race([saved,new Promise((_,reject)=>{
+      timer=setTimeout(()=>{
+        expired=true;
+        // A broken browser connection may never acknowledge cancellation.
+        void Promise.resolve().then(()=>download.cancel()).catch(()=>{});
+        reject(new Error('下载传输超时；请在网页核对，不要自动重生成。'));
+      },timeout);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
+async function downloadResult(page,result,r,root,id,audio,transferTimeout) {
   const button=await one(result,r.download);
   if (!audio) {
     const image=visible(result,'img');
@@ -143,21 +152,24 @@ async function downloadResult(page,result,r,root,id,audio) {
   const [download] = await Promise.all([page.waitForEvent('download',{timeout:25000}),button.click({timeout:TIME})]);
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
-  const tmp=join(dir,id+'.partial');
+  const scratch=await mkdtemp(join(dir,'.partial-'));
+  const tmp=join(scratch,'artifact');
   try {
-    await download.saveAs(tmp);
+    await saveBeforeDeadline(download,tmp,scratch,transferTimeout);
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
-    const fd=openSync(tmp,'r'); const prefix=Buffer.alloc(Math.min(audio?44:32,bytes));
     let format;
-    try {
-      readSync(fd,prefix,0,prefix.length,0);
-      format=audio?audioExt(fd,prefix,bytes):imageExt(prefix);
-    } finally { closeSync(fd); }
+    if (audio) {
+      format=audioFormat(await readFile(tmp));
+    } else {
+      const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
+      try { readSync(fd,prefix,0,prefix.length,0); format=imageExt(prefix); }
+      finally { closeSync(fd); }
+    }
     const path=join(dir,id+'.'+format);
     await rename(tmp,path);
     return {path,bytes,format};
-  } finally { await rm(tmp,{force:true}); }
+  } finally { await rm(scratch,{recursive:true,force:true}); }
 }
 
 async function openEditor(page,r,kind) {
@@ -183,6 +195,26 @@ export class Studio {
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
   }
+  forget(context) {
+    if (this.context!==context) return;
+    this.context=undefined;
+    this.pages.clear();
+  }
+  async browserContext() {
+    const previous=this.context;
+    if (previous?.isConnected?.()===false) this.forget(previous);
+    if (this.context) return this.context;
+    const context=await this.open(this.root,this.config);
+    this.context=context;
+    const disconnected=()=>this.forget(context);
+    if (context.onDisconnect) context.onDisconnect(disconnected);
+    else context.once?.('close',disconnected);
+    if (context.isConnected?.()===false) {
+      disconnected();
+      throw new Error('Chrome 连接已断开；下一项任务会尝试重新连接。');
+    }
+    return context;
+  }
   async close() { if (this.context) await this.context.close(); }
   async run(job,args,db,markSubmitted,stage) {
     stage('preflight');
@@ -198,7 +230,7 @@ export class Studio {
     }
     if (saved) saved=sessionUrl(saved,r);
     stage('browser');
-    if (!this.context) this.context=await this.open(this.root,this.config);
+    const context=await this.browserContext();
     let page=this.pages.get(key);
     if (!page || page.isClosed()) {
       // 限制内存：关闭最旧的已保存会话标签，不丢站点会话。
@@ -206,7 +238,7 @@ export class Studio {
         const [old, oldPage]=this.pages.entries().next().value;
         await oldPage.close(); this.pages.delete(old);
       }
-      page=await this.context.newPage(); this.pages.set(key,page);
+      page=await context.newPage(); this.pages.set(key,page);
     }
     await page.bringToFront();
     if (!saved || page.url()!==saved) await page.goto(saved || r.newUrl,{waitUntil:'domcontentloaded',timeout:20000});
@@ -265,15 +297,15 @@ export class Studio {
     if (r.thinkingLevel && norm(await text(await one(page,r.thinking)))!==r.thinkingLevel) throw new Error('提交前思考级别发生变化。');
     const audioPage=audio ? page.url() : undefined;
     const complete=(result)=>{
-      if (this.context.reclaimPage) {
-        this.context.reclaimPage(page);
+      if (this.context===context && context.reclaimPage) {
+        context.reclaimPage(page);
         this.pages.set(key,page);
       }
       return result;
     };
     markSubmitted(); // 先同步写入磁盘；此后任何断线或错误都不重发。
-    if (this.context.preservePage) {
-      this.context.preservePage(page);
+    if (context.preservePage) {
+      context.preservePage(page);
       this.pages.delete(key);
     }
     stage('generate');
@@ -308,7 +340,7 @@ export class Studio {
             }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,...await downloadResult(page,result,r,this.root,job.id,audio)});
+              return complete({model:model.label,...await downloadResult(page,result,r,this.root,job.id,audio,this.config.downloadTimeoutMs ?? DOWNLOAD_TIME)});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');
