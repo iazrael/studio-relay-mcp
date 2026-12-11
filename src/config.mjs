@@ -47,12 +47,13 @@ export function localChrome(value) {
   if (!url || Number(value.match(/:(\d+)\/?$/)[1])>65535) throw new Error('Chrome 调试端口无效。');
   return url.href;
 }
-export function recipe(config, kind, args={}) {
+export function recipe(config, kind, args={}, plan) {
   const settings=config[kind];
   if (!settings || settings.calibrated!==true) throw new Error('此页面尚未校准；请看 README。');
-  const r={...settings,...(args.model ? {modelId:args.model} : {})};
+  const r={...settings,...(plan ? {modelId:plan.modelId} : args.model ? {modelId:args.model} : {})};
   if (kind==='discuss') {
-    const value=args.thinking_level ?? r.thinkingLevel ?? (r.thinking?'high':undefined);
+    const value=plan ? plan.thinkingLevel ?? undefined : args.thinking_level ?? r.thinkingLevel ?? (r.thinking?'high':undefined);
+    delete r.thinkingLevel;
     if (value!==undefined) {
       if (typeof value!=='string' || !thinkingLevels.includes(value.toLowerCase())) throw new Error('不支持该思考等级。');
       if (typeof r.thinking!=='string' || !r.thinking.trim()) throw new Error('请先校准思考等级控件，再指定思考等级。');
@@ -75,5 +76,19 @@ export function recipe(config, kind, args={}) {
     // Apply defaults to older configs too; explicit pins and per-call choices win.
     url.searchParams.set('model',model.id);
   }
-  return {...r,newUrl:url.href};
+  return {...r,newUrl:plan?.newUrl ?? url.href};
+}
+
+
+// Validate at submission and snapshot execution choices, not browser credentials.
+export function resolveJobPlan(config, kind, args) {
+  const r=recipe(config,kind,args);
+  return {
+    modelId:expectedModel(r,kind).id,
+    thinkingLevel:r.thinkingLevel ?? null,
+    newUrl:r.newUrl,
+    timeoutMs:generationTimeout(config,r,kind),
+    downloadTimeoutMs:config.downloadTimeoutMs ?? 90000,
+    temporaryChat:r.temporaryChat===true,
+  };
 }

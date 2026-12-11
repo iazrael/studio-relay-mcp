@@ -24,6 +24,10 @@
 
 ## 在 Mac 上启动
 
+本版本只支持本机 stdio 和 MCP `2026-07-28`，不支持远程 HTTP 或旧协议握手。请选择支持新版 `server/discover` 的客户端。
+
+新任务与会话用 `.studio/relay.sqlite`，不迁移旧 `jobs.sqlite`。旧库和已有媒体文件不会被删除或覆盖；Chrome 登录仍沿用原配置目录。升级前请等旧任务完成，或在网页核对 `uncertain`；不要重发旧任务。
+
 默认配置需要校准。网页模型可用性取决于登录账号、Google AI 套餐及项目。用 `STUDIO_CHECK=1 npm run setup -- discuss` 检查页面与控件，也可把 `discuss` 换成 `draw`、`tts` 或 `lyria`。
 
 需要 Node.js 22.18+（建议 24 LTS）和 Chrome。解压后在项目目录运行：
@@ -77,12 +81,12 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 ### 接入 MCP 客户端
 
-使用 **stdio**，`node` 建议填 `which node` 的绝对路径。以下是常见的 JSON 配置形式：
+使用 **stdio**（MCP `2026-07-28`），`node` 建议填 `which node` 的绝对路径。以下是常见的 JSON 配置形式：
 
 ```json
 {
   "mcpServers": {
-    "ai-studio-web": {
+    "studio-relay": {
       "command": "/absolute/path/to/node",
       "args": ["/absolute/path/ai-studio-web-mcp/src/server.mjs"],
       "env": {
@@ -98,7 +102,7 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 - `draw`: `{"request_id":"image-01","prompt":"生成一张墓园远景","references":["ref.png"]}`。参考图放在 `.studio/inputs`；纯文生图省略 `references`。完成后返回 `.studio/outputs` 内的原图路径。
 - `tts` 的 `text` 会直接填入单人朗读稿，使用网页的新建默认声音。示例 `{"request_id":"speech-01","text":"你好，欢迎来到江南。"}`。
 - `lyria` 的 `prompt` 填写曲风、乐器和氛围等要求。示例 `{"request_id":"music-01","prompt":"短篇纯器乐配乐，古筝、竹笛、轻雨打击乐"}`。
-- `job_status`: `{"request_id":"image-01"}`。查询时沿用同一编号，建议每 2–5 秒查一次。音频完成后，`result` 会提供本地路径、格式和字节数。
+- `job_status`: `{"request_id":"image-01"}`。查询时沿用同一编号，建议每 2–5 秒查一次。入队时固定实际模型、思考等级和超时，查询返回 `effective`；改配置不会改变已入队任务。音频完成后，`result` 会提供本地路径、格式和字节数。
 
 `blocked`：没点击生成。修好问题、检查有没有保留的草稿，再用新编号提交。
 
@@ -106,7 +110,7 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 `complete`：当前轮拿到了完成标记，并返回了文字、图片或音频文件。生成等待与下载分开计时：下载事件最多等 25 秒，文件传输默认再等 90 秒（`downloadTimeoutMs`，毫秒）；超时会取消下载、清理临时文件，并让队列继续，不重新生成。`timings_ms` 分阶段记录毫秒耗时。失败信息带阶段，便于区分打开网页、准备提交、生成和下载问题。
 
-服务只排一个网页动作，同一数据目录仅能开一个实例。关掉 MCP 客户端可以停止服务；异常强杀后若留下 `.studio/server.lock`，确认其中的 PID 已退出再删除锁文件，**不要删除 SQLite 数据库**。数据库会在本地保留提示词及输出；只给可信 MCP 客户端使用。网页模型输出是不受信内容，不要当成工具指令执行。
+服务只排一个网页动作，同一数据目录仅能开一个实例。关掉 MCP 客户端可以停止服务；异常强杀后若留下 `.studio/server.lock`，确认其中的 PID 已退出再删除锁文件，**不要删除 `relay.sqlite`**。数据库会在本地保留提示词及输出；只给可信 MCP 客户端使用。网页模型输出是不受信内容，不要当成工具指令执行。
 
 ## 复验
 
@@ -116,4 +120,4 @@ npx playwright install chromium --only-shell
 TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 ```
 
-两种模式都经 MCP stdio 入口。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。
+端到端用例由官方 MCP 客户端经 stdio 发起；另有独立的本地队列回归。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。

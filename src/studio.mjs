@@ -1,13 +1,12 @@
 import { chromium } from 'playwright';
-import { mkdir, realpath, stat, readFile, rename, rm, mkdtemp } from 'node:fs/promises';
+import { mkdir, realpath, stat, readFile, link, rm, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expectedModel, isAudio, localChrome, studioUrl, recipe, generationTimeout, thinkingLabels } from './config.mjs';
+import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 
 const TIME = 7000;
-const DOWNLOAD_TIME = 90000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
 const one = async (scope, selector) => {
@@ -132,24 +131,31 @@ async function uploadFiles(root,refs) {
   }));
 }
 // A download event means the transfer started, not that saveAs completed.
-async function saveBeforeDeadline(download,tmp,scratch,timeout) {
-  let timer, expired=false;
+async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
+  let timer, expired=false, onAbort;
   const saved=Promise.resolve().then(()=>download.saveAs(tmp)).finally(async()=>{
     if (expired) await rm(scratch,{recursive:true,force:true});
   });
   try {
     await Promise.race([saved,new Promise((_,reject)=>{
-      timer=setTimeout(()=>{
+      const abandon=message=>{
         expired=true;
         // A broken browser connection may never acknowledge cancellation.
         void Promise.resolve().then(()=>download.cancel()).catch(()=>{});
-        reject(new Error('下载传输超时；请在网页核对，不要自动重生成。'));
-      },timeout);
+        reject(new Error(message));
+      };
+      timer=setTimeout(()=>abandon('下载传输超时；请在网页核对，不要自动重生成。'),timeout);
+      onAbort=()=>abandon('MCP 已关闭；请在网页核对，不要自动重生成。');
+      signal.addEventListener('abort',onAbort,{once:true});
+      if (signal.aborted) onAbort();
     })]);
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort',onAbort);
+  }
 }
 
-async function downloadResult(page,result,r,root,id,audio,transferTimeout) {
+async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal) {
   const button=await one(result,r.download);
   if (!audio) {
     const image=visible(result,'img');
@@ -161,7 +167,7 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout) {
   const scratch=await mkdtemp(join(dir,'.partial-'));
   const tmp=join(scratch,'artifact');
   try {
-    await saveBeforeDeadline(download,tmp,scratch,transferTimeout);
+    await saveBeforeDeadline(download,tmp,scratch,transferTimeout,signal);
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
     let format;
@@ -173,7 +179,9 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout) {
       finally { closeSync(fd); }
     }
     const path=join(dir,id+'.'+format);
-    await rename(tmp,path);
+    // Never overwrite an older artifact, including when the user changed databases.
+    try { await link(tmp,path); }
+    catch (error) { if (error.code!=='EEXIST') throw error; throw new Error('产物路径已存在，未覆盖原文件。'); }
     return {path,bytes,format};
   } finally { await rm(scratch,{recursive:true,force:true}); }
 }
@@ -200,6 +208,8 @@ export class Studio {
   constructor(root,config,open=launch) {
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
+    this.closed=false;
+    this.stop=new AbortController();
   }
   forget(context) {
     if (this.context!==context) return;
@@ -207,10 +217,12 @@ export class Studio {
     this.pages.clear();
   }
   async browserContext() {
+    if (this.closed) throw new Error('MCP 正在关闭。');
     const previous=this.context;
     if (previous?.isConnected?.()===false) this.forget(previous);
     if (this.context) return this.context;
     const context=await this.open(this.root,this.config);
+    if (this.closed) { await context.close(); throw new Error('MCP 正在关闭。'); }
     this.context=context;
     const disconnected=()=>this.forget(context);
     if (context.onDisconnect) context.onDisconnect(disconnected);
@@ -221,10 +233,14 @@ export class Studio {
     }
     return context;
   }
-  async close() { if (this.context) await this.context.close(); }
-  async run(job,args,db,markSubmitted,stage) {
+  async close() {
+    this.closed=true;
+    this.stop.abort();
+    if (this.context) await this.context.close();
+  }
+  async run(job,args,plan,db,markSubmitted,stage) {
     stage('preflight');
-    const r=recipe(this.config,job.kind,args);
+    const r={...recipe(this.config,job.kind,args,plan),temporaryChat:plan.temporaryChat};
     const model=expectedModel(r,job.kind);
     const isChat=job.kind==='discuss';
     const audio=isAudio(job.kind);
@@ -316,7 +332,7 @@ export class Studio {
     }
     stage('generate');
     await button.click({timeout:TIME});
-    const deadline=Date.now()+generationTimeout(this.config,r,job.kind);
+    const deadline=Date.now()+plan.timeoutMs;
     while (Date.now()<deadline) {
       await checkPage(page,r,true);
       if ((saved || audioPage) && page.url()!==(saved || audioPage)) throw new Error('生成期间发生了会话跳转。');
@@ -346,7 +362,7 @@ export class Studio {
             }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,this.config.downloadTimeoutMs ?? DOWNLOAD_TIME)});
+              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal)});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');
@@ -361,7 +377,7 @@ export class Studio {
           }
         }
       }
-      await sleep(250);
+      await sleep(250,undefined,{signal:this.stop.signal});
     }
     throw new Error('点击后超时：请在网页核对，不要自动重发。');
   }
