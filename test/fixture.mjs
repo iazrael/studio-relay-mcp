@@ -26,9 +26,9 @@ export function taggedMp3() {
     Buffer.from(mp3,'base64')
   ]);
 }
-function audioHtml(kind) {
+function audioHtml(kind,modelId) {
   const speech=kind==='tts';
-  const name=speech?'Gemini 3.8 Flash TTS':'Lyria 3 Clip Preview';
+  const name=speech?'Gemini 3.8 Flash TTS':modelId==='lyria-3-clip-preview'?'Lyria 3 Clip Preview':'Lyria 3.5';
   const media=speech?'audio/wav;base64,'+wav:'audio/mpeg;base64,'+taggedMp3().toString('base64');
   return `<!doctype html><meta charset="utf-8">
 <div id="model">${name}</div>
@@ -59,15 +59,15 @@ q('#run').onclick=async()=>{
 };
 </script>`;
 }
-function html(draw,wrong,neon) { return `<!doctype html>
+function html(draw,wrong,neon,modelId) { return `<!doctype html>
 <meta charset="utf-8"><title>Local UI fixture</title>
 <style>
   .image-result { width: 240px; margin-left: 260px; }
   .image-result .download { pointer-events: none; }
   .image-result:hover .download { pointer-events: auto; }
 </style>
-<div id="model">${wrong?'Wrong Model':draw?'Nano Banana 3':neon?'Gemini 4 Neon':'Gemini 4 Carbon'}</div>
-${neon&&!draw?'<button id="thinking">Low</button><button role="option" hidden>High</button>':''}
+<div id="model">${wrong?'Wrong Model':draw?'Nano Banana 3':modelId==='gemini-4-carbon'?'Gemini 4 Carbon':'Gemini 4 Neon'}</div>
+${neon&&!draw?'<button id="thinking">Low</button><button role="option" hidden>High</button><button role="option" hidden>Medium</button><button role="option" hidden>Low</button><button role="option" hidden>XHigh</button>':''}
 <div id="history"></div><textarea id="prompt"></textarea>
 ${draw?'<input type="file" id="files" multiple><div id="attached"></div>':''}
 <button id="run">Run</button><div id="busy" hidden>Generating</div>
@@ -79,10 +79,10 @@ const q=s=>document.querySelector(s),el=(tag,cls,value)=>{
 };
 const history=q('#history'), busy=q('#busy'), run=q('#run'), prompt=q('#prompt');
 const files=q('#files');
-const thinking=q('#thinking'), high=q('[role=option]');
+const thinking=q('#thinking'), options=[...document.querySelectorAll('[role=option]')];
 if (thinking) {
-  thinking.onclick=()=>{ high.hidden=false; };
-  high.onclick=()=>{ thinking.textContent='High'; high.hidden=true; };
+  thinking.onclick=()=>{ options.forEach(o=>o.hidden=false); };
+  for (const option of options) option.onclick=()=>{ thinking.textContent=option.textContent; options.forEach(o=>o.hidden=true); };
 }
 if (files) files.onchange=()=>q('#attached').replaceChildren(...Array.from(files.files).map(f=>el('span','attachment',f.name)));
 let turns=JSON.parse(localStorage.getItem(location.pathname)||'[]');
@@ -101,10 +101,9 @@ for (const pair of turns) {
 run.onclick=async ()=>{
   const input=prompt.value, names=files?Array.from(files.files).map(f=>f.name):[];
   if (!input) return;
-  if (thinking&&thinking.textContent!=='High') throw new Error('expected High');
   await window.recordClick({input,names});
   prompt.value='';
-  if (!draw && (!neon || input==='SAVED_NEON') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-',''));
+  if (!draw && (!neon || input==='SAVED_NEON') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-','')+location.search);
   history.append(el('div','user',input));
   busy.hidden=false; run.disabled=true;
   const {box,body}=resultView('partial');
@@ -155,7 +154,7 @@ export async function launchFixture(root) {
     if (!route.request().isNavigationRequest()) return route.abort();
     const kind=url.pathname==='/generate-speech'?'tts':url.pathname==='/new_music'?'lyria':null;
     await route.fulfill({status:200,contentType:'text/html; charset=utf-8',
-      body:kind?audioHtml(kind):html(url.pathname.startsWith('/images'),process.env.FIXTURE_WRONG_MODEL==='1',process.env.FIXTURE_NEON==='1')});
+      body:kind?audioHtml(kind,url.searchParams.get('model')):html(url.pathname.startsWith('/images'),process.env.FIXTURE_WRONG_MODEL==='1',process.env.FIXTURE_NEON==='1',url.searchParams.get('model'))});
   });
   return context;
 }

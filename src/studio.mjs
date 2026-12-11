@@ -3,7 +3,7 @@ import { mkdir, realpath, stat, readFile, rename, rm, mkdtemp } from 'node:fs/pr
 import { openSync, readSync, closeSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expectedModel, isAudio, localChrome, studioUrl, recipe } from './config.mjs';
+import { expectedModel, isAudio, localChrome, studioUrl, recipe, generationTimeout, thinkingLabels } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 
 const TIME = 7000;
@@ -87,15 +87,21 @@ export async function verifyModel(page,r,kind) {
     throw new Error('网页未显示指定模型，已停止。');
   }
 }
+const thinkingMatches=(label,level)=>thinkingLabels[level].some(name=>name.toLowerCase()===norm(label).toLowerCase());
+
 async function setThinking(page,r) {
   if (!r.thinkingLevel) return;
   const control=await one(page,r.thinking);
-  if (norm(await text(control))!==r.thinkingLevel) {
+  if (!thinkingMatches(await text(control),r.thinkingLevel)) {
     await control.click({timeout:TIME});
-    const option=await one(page,'role=option[name="High"s]');
-    await option.click({timeout:TIME});
+    const pattern=new RegExp('^(?:'+thinkingLabels[r.thinkingLevel].join('|')+')$','i');
+    const options=page.getByRole('option',{name:pattern}).filter({visible:true});
+    try { await options.first().waitFor({state:'visible',timeout:TIME}); }
+    catch { throw new Error('当前网页模型没有显示指定思考等级：'+r.thinkingLevel+'。'); }
+    if (await options.count()!==1) throw new Error('网页思考等级选项不唯一。');
+    await options.click({timeout:TIME});
   }
-  if (norm(await text(control))!==r.thinkingLevel) throw new Error('网页未显示 High 思考级别。');
+  if (!thinkingMatches(await text(control),r.thinkingLevel)) throw new Error('网页未显示指定思考等级。');
 }
 function sessionUrl(value,r) {
   const url=studioUrl(value);
@@ -186,7 +192,7 @@ export async function preflight(page,r,kind) {
   await verifyModel(page,r,kind);
   await openEditor(page,r,kind);
   for (const key of ['prompt','run']) await one(page,r[key]);
-  if (r.thinkingLevel) await one(page,r.thinking);
+  await setThinking(page,r);
   if ((!isAudio(kind) && await visible(page,r.users).count()) || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
 }
 
@@ -218,7 +224,7 @@ export class Studio {
   async close() { if (this.context) await this.context.close(); }
   async run(job,args,db,markSubmitted,stage) {
     stage('preflight');
-    const r=recipe(this.config,job.kind);
+    const r=recipe(this.config,job.kind,args);
     const model=expectedModel(r,job.kind);
     const isChat=job.kind==='discuss';
     const audio=isAudio(job.kind);
@@ -294,7 +300,7 @@ export class Studio {
       if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('提交前附件被改动。');
     }
     if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
-    if (r.thinkingLevel && norm(await text(await one(page,r.thinking)))!==r.thinkingLevel) throw new Error('提交前思考级别发生变化。');
+    if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
     const audioPage=audio ? page.url() : undefined;
     const complete=(result)=>{
       if (this.context===context && context.reclaimPage) {
@@ -310,7 +316,7 @@ export class Studio {
     }
     stage('generate');
     await button.click({timeout:TIME});
-    const deadline=Date.now()+(this.config.timeoutMs || 240000);
+    const deadline=Date.now()+generationTimeout(this.config,r,job.kind);
     while (Date.now()<deadline) {
       await checkPage(page,r,true);
       if ((saved || audioPage) && page.url()!==(saved || audioPage)) throw new Error('生成期间发生了会话跳转。');
@@ -340,18 +346,18 @@ export class Studio {
             }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,...await downloadResult(page,result,r,this.root,job.id,audio,this.config.downloadTimeoutMs ?? DOWNLOAD_TIME)});
+              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,this.config.downloadTimeoutMs ?? DOWNLOAD_TIME)});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');
-            const thinking=r.thinkingLevel ? {thinkingLevel:r.thinkingLevel} : {};
+            const thinking=r.thinkingLevel ? {thinkingLevel:thinkingLabels[r.thinkingLevel][0]} : {};
             if (!saved && r.temporaryChat && studioUrl(page.url()).pathname===studioUrl(r.newUrl).pathname) {
-              return complete({model:model.label,session:args.session,text:value,resumable:false,...thinking});
+              return complete({model:model.label,modelId:model.id,session:args.session,text:value,resumable:false,...thinking});
             }
             const url=sessionUrl(page.url(),r);
             if (saved && url!==saved) throw new Error('保存地址与原会话不同。');
             db.saveSession(args.session,url);
-            return complete({model:model.label,session:args.session,text:value,resumable:true,...thinking});
+            return complete({model:model.label,modelId:model.id,session:args.session,text:value,resumable:true,...thinking});
           }
         }
       }

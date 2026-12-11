@@ -17,7 +17,7 @@ export async function launchDouble(root) {
   }
   function newPage() {
     if (!connected) throw new Error('Browser has disconnected');
-    let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, downloaded;
+    let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded;
     const item=(value)=>({text:value});
     class Locator {
       constructor(read) { this.read=read; }
@@ -60,7 +60,7 @@ export async function launchDouble(root) {
       await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names})+'\n');
       if (closed) return;
       if (input==='DISCONNECT_AFTER_CLICK') { close(); throw new Error('Browser has disconnected'); }
-      if (!drawing && !audio && url.endsWith('/new_chat')) url=url.replace(/new_chat$/,'s-'+randomUUID().replaceAll('-',''));
+      if (!drawing && !audio && new URL(url).pathname.endsWith('/new_chat')) url=url.replace(/new_chat(?=\?|$)/,'s-'+randomUUID().replaceAll('-',''));
       if (!audio) draft='';
       busy=true; users.push(input);
       const row={text:'partial',done:false,input}; results.push(row);
@@ -80,17 +80,23 @@ export async function launchDouble(root) {
       goto(target) {
         url=target; drawing=url.includes('/images/');
         audio=url.includes('/generate-speech')?'tts':url.includes('/new_music')?'lyria':null;
-        editor=false; refs=[]; draft=''; busy=false;
+        editor=false; thinking='Low'; menu=false; refs=[]; draft=''; busy=false;
         users=(threads[url]||[]).map(r=>r[0]);
         results=(threads[url]||[]).map(r=>({text:r[1],done:true}));
       },
       locator(selector) {
         return new Locator(()=>({
-          '#model':[item(process.env.FIXTURE_WRONG_MODEL==='1'?'Wrong Model':audio==='tts'?'Gemini 3.8 Flash TTS':audio==='lyria'?'Lyria 3 Clip Preview':drawing?'Nano Banana 3':'Gemini 4 Carbon')],
+          '#model':[item(process.env.FIXTURE_WRONG_MODEL==='1'?'Wrong Model':audio==='tts'?'Gemini 3.8 Flash TTS':audio==='lyria'?((process.env.FIXTURE_CLIP_PAGE==='1' || new URL(url).searchParams.get('model')==='lyria-3-clip-preview')?'Lyria 3 Clip Preview':'Lyria 3.5'):drawing?'Nano Banana 3':new URL(url).searchParams.get('model')==='gemini-4-carbon'?'Gemini 4 Carbon':'Gemini 4 Neon')],
+          '#thinking':[{text:thinking,click:()=>{menu=true;}}],
           '#prompt':!audio || editor ? [item(draft)] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{click:submit}], '.user':users.map(item),
           '.result':results, '#busy':busy?[item('busy')]:[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);
+      },
+      getByRole(role,{name}) {
+        return new Locator(()=>role==='option' && menu ? ['Low','Medium','High','XHigh'].filter(x=>name.test(x)).map(x=>({
+          text:x,click:()=>{thinking=x;menu=false},
+        })) : []);
       },
       waitForEvent(event) { if (event!=='download') throw new Error('unsupported event'); return new Promise(resolve=>{downloaded=resolve;}); },
       close() { closed=true; pages.delete(page); }

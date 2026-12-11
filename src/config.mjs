@@ -10,19 +10,35 @@ export const studioUrl = (value) => {
   return url;
 };
 export function readConfig() { return JSON.parse(readFileSync(configPath,'utf8')); }
-const models = {
-  'gemini-4-carbon':'Gemini 4 Carbon',
-  'gemini-4-neon':'Gemini 4 Neon',
-  'gemini-nano-banana-3':'Nano Banana 3',
-  'gemini-3.8-flash-tts':'Gemini 3.8 Flash TTS',
-  'lyria-3-clip-preview':'Lyria 3 Clip Preview'
+const modelProfiles = {
+  discuss: {
+    'gemini-4-carbon':'Gemini 4 Carbon',
+    'gemini-4-neon':'Gemini 4 Neon',
+  },
+  draw: {'gemini-nano-banana-3':'Nano Banana 3'},
+  tts: {'gemini-3.8-flash-tts':'Gemini 3.8 Flash TTS'},
+  lyria: {
+    'lyria-3.5':'Lyria 3.5',
+    'lyria-3-clip-preview':'Lyria 3 Clip Preview',
+  },
 };
-const defaults={discuss:'gemini-4-carbon',draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3-clip-preview'};
+const defaults={discuss:'gemini-4-neon',draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3.5'};
+export const modelIds=kind=>Object.keys(modelProfiles[kind] ?? {});
+export const thinkingLevels=['low','medium','high','xhigh'];
+export const thinkingLabels={
+  low:['Low'],medium:['Medium'],high:['High'],xhigh:['XHigh','X-High','Extra High']
+};
 export const isAudio=(kind)=>kind==='tts'||kind==='lyria';
 export function expectedModel(recipe,kind) {
-  const id=kind==='discuss' ? (recipe?.modelId ?? defaults.discuss) : defaults[kind];
-  if (kind==='discuss' && id!=='gemini-4-carbon' && id!=='gemini-4-neon') throw new Error('不支持此对话模型。');
-  return {id,label:models[id]};
+  const id=recipe?.modelId ?? defaults[kind];
+  const profiles=modelProfiles[kind];
+  if (typeof id!=='string' || !profiles || !Object.hasOwn(profiles,id)) throw new Error('不支持此工具配置的模型。');
+  return {id,label:profiles[id]};
+}
+export function generationTimeout(config,r,kind) {
+  const normal=config.timeoutMs ?? 240000;
+  // The full-song model can take longer than the old 30-second clip.
+  return r.timeoutMs ?? (kind==='lyria' && expectedModel(r,kind).id==='lyria-3.5' ? Math.max(normal,480000) : normal);
 }
 export function localChrome(value) {
   if (value===undefined) return undefined;
@@ -31,18 +47,33 @@ export function localChrome(value) {
   if (!url || Number(value.match(/:(\d+)\/?$/)[1])>65535) throw new Error('Chrome 调试端口无效。');
   return url.href;
 }
-export function recipe(config, kind) {
-  const r = config[kind];
+export function recipe(config, kind, args={}) {
+  const settings=config[kind];
+  if (!settings || settings.calibrated!==true) throw new Error('此页面尚未校准；请看 README。');
+  const r={...settings,...(args.model ? {modelId:args.model} : {})};
+  if (kind==='discuss') {
+    const value=args.thinking_level ?? r.thinkingLevel ?? (r.thinking?'high':undefined);
+    if (value!==undefined) {
+      if (typeof value!=='string' || !thinkingLevels.includes(value.toLowerCase())) throw new Error('不支持该思考等级。');
+      if (typeof r.thinking!=='string' || !r.thinking.trim()) throw new Error('请先校准思考等级控件，再指定思考等级。');
+      r.thinkingLevel=value.toLowerCase();
+    }
+  }
   if (config.downloadTimeoutMs!==undefined && (!Number.isInteger(config.downloadTimeoutMs) || config.downloadTimeoutMs<1 || config.downloadTimeoutMs>2_147_483_647)) throw new Error('downloadTimeoutMs 必须是有效的正整数毫秒数。');
-  if (!r || r.calibrated !== true) throw new Error('此页面尚未校准；请看 README。');
-  studioUrl(r.newUrl);
+  const url=studioUrl(r.newUrl);
+  for (const timeout of [config.timeoutMs,r.timeoutMs]) {
+    if (timeout!==undefined && (!Number.isInteger(timeout) || timeout<1 || timeout>2_147_483_647)) throw new Error('timeoutMs 必须是有效的正整数毫秒数。');
+  }
   for (const k of ['model','prompt','run','results','done',...(isAudio(kind)?['opener']:['users'])]) {
     if (typeof r[k] !== 'string' || !r[k].trim()) throw new Error('未配置页面定位：'+k);
   }
   if (kind!=='discuss' && !r.download) throw new Error('未配置结果内的下载按钮。');
-  expectedModel(r,kind);
+  const model=expectedModel(r,kind);
   if (r.temporaryChat!==undefined && typeof r.temporaryChat!=='boolean') throw new Error('temporaryChat 必须是布尔值。');
   if (kind === 'discuss' && (typeof r.sessionPath !== 'string' || !r.sessionPath.startsWith('^') || !r.sessionPath.endsWith('$'))) throw new Error('对话页面需要限定保存地址的正则。');
-  if (r.thinkingLevel!==undefined && (r.thinkingLevel!=='High' || typeof r.thinking!=='string' || !r.thinking.trim())) throw new Error('High 思考需要配置思考级别控件。');
-  return r;
+  if (kind==='discuss' || kind==='lyria' || args.model || settings.modelId) {
+    // Apply defaults to older configs too; explicit pins and per-call choices win.
+    url.searchParams.set('model',model.id);
+  }
+  return {...r,newUrl:url.href};
 }

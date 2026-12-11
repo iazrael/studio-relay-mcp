@@ -1,6 +1,6 @@
 # AI Studio 网页 MCP · v0.1
 
-在 Mac mini 上用独立 Chrome 操作 AI Studio。支持 Gemini 4 Carbon / Neon 对话、Nano Banana 3 生图、Gemini 3.8 Flash TTS 单人朗读和 Lyria 3 Clip Preview 短音乐生成。不直接调用 Gemini API，Google 登录在浏览器内完成。
+在 Mac mini 上用独立 Chrome 操作 AI Studio。支持 Gemini 4 Carbon / Neon 对话、Nano Banana 3 生图、Gemini 3.8 Flash TTS 单人朗读和 Lyria 3.5 音乐生成（可显式选旧版短片模型）。不直接调用 Gemini API，Google 登录在浏览器内完成。
 
 ## 实测样例 · 烟雨江南
 
@@ -46,9 +46,11 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 ### 只做一次：校准真实网页
 
-1. 运行 `STUDIO_INSPECT=1 npm run setup`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Carbon。入口必须初始化在所需模型。
+1. 运行 `STUDIO_INSPECT=1 npm run setup`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Neon；单次调用的 `model` 优先于 `studio.json` 的 `modelId`。
 2. 在两个界面各手动完成一轮测试，使用 Inspector 的 **Pick Locator** 或 Chrome 开发者工具标记下列控件。配置值接受 Playwright 定位字符串（如 `button[aria-label="Run"]` 或 `role=button[name="Run"]`），**不是**一整段 `page.getByRole(...)` 代码。
 3. 确认选择器再把对应 `calibrated` 改为 `true`。先用 `STUDIO_CHECK=1 npm run setup -- discuss` 或 `STUDIO_CHECK=1 npm run setup -- draw` 检查入口和模型，不会点击生成；再试一条不带任何个人数据的短提示。遇到 Google 登录、验证、配额或界面变化就停，不绕过。
+
+升级后，已存在的 `lyria.newUrl` 中旧的 `model=lyria-3-clip-preview` 会在运行时改用 `lyria-3.5`，不会改写你的配置文件。若要固定 30 秒短片模型，在 `studio.json` 的 `lyria` 段设置 `"modelId": "lyria-3-clip-preview"`，也可仅在本次调用传 `"model": "lyria-3-clip-preview"`。模型不匹配就停止，不会静默回退。Lyria 3.5 的生成等待默认至少 8 分钟，可用 `lyria.timeoutMs` 单独覆盖，下载超时不变。
 
 已有 `studio.json` 时，从 `studio.example.json` 复制 `tts` 与 `lyria` 两段。分别启用 `calibrated`，运行 `STUDIO_CHECK=1 npm run setup -- tts` 和 `STUDIO_CHECK=1 npm run setup -- lyria`，再重启 MCP。要暂停某项新生成，将对应的 `calibrated` 调回 `false` 并重启。已有任务仍可用 `job_status` 查询。
 
@@ -59,12 +61,19 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 | `prompt`, `run` | 唯一的编辑框和执行按钮。 |
 | `users`, `results` | 每轮一个可见的用户提示正文节点和一个结果容器；不能选中旧任务列表、助手思考过程或附件文字。 |
 | `done`, `output`, `busy` | `done` 是**本条结果内部、完成后才出现**的唯一元素，不能用加载中就出现的容器；`output` 是文本正文（对话可选）；`busy` 是页面级生成状态（推荐）。 |
-| `thinking`, `thinkingLevel` | 思考级别控件及目标值 `High`。配置后在提交前设置并复核。 |
+| `thinking`, `thinkingLevel` | `thinking` 是思考等级控件；校准后默认 High，可用配置 `thinkingLevel` 或调用参数 `thinking_level` 覆盖（`low` / `medium` / `high` / `xhigh`）。未校准时不改网页默认；显式指定但无法核验时不提交。 |
 | `sessionPath`, `temporaryChat` | `sessionPath` 是已保存对话的独立路径正则，必须有 `^` 和 `$`。启用 `temporaryChat` 后，出现 Google Drive 保存提示时选择临时聊天。若回复完成后仍停在新建入口，返回 `resumable:false`；有合格独立地址时仍可续聊。 |
 | `download` | 本条生成结果内可触发 Chrome 下载的按钮。音频从新出现的本轮播放器下载。 |
 | `fileInput` 或 `uploadButton`, `attachments` | 参考图上传入口（直接文件框或点击后的原生选择器任选其一），以及逐个显示完整文件名的元素。页面若用多级菜单或不显示文件名，该配置需要额外适配，不建议放宽校验。 |
 | `blocker` | 登录弹层、验证、限额或错误通知的可见控件，可写多个 CSS 选择器。 |
 | `accessBlocker`, `quotaBlocker`, `resultError` | 可选定位，分别用于账号权限提示、配额提示、本轮回复内的错误。 |
+
+### 可选参数
+
+- 对话例子：`{"request_id":"plan-01","session":"game-art","prompt":"做一份分镜","model":"gemini-4-neon","thinking_level":"medium"}`。也可选 `gemini-4-carbon`（账号须有权限）；续聊请沿用原模型，要切换模型请使用新会话名。
+- 音乐例子：`{"request_id":"music-clip-01","prompt":"轻柔的 30 秒钢琴配乐","model":"lyria-3-clip-preview"}`。省略 `model` 则默认 `lyria-3.5`（除非本地配置显式固定了其他模型）。
+- 生图和语音也接受可选 `model`，但当前分别只封装了 `gemini-nano-banana-3` 和 `gemini-3.8-flash-tts`。以 MCP 工具的参数枚举为准。
+- 写入新任务后不要复用该 `request_id` 来改模型、思考等级或提示词。
 
 ### 接入 MCP 客户端
 

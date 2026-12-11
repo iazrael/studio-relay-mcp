@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { png, wav, taggedMp3 } from './fixture.mjs';
+import { recipe, generationTimeout } from '../src/config.mjs';
+import { config as fixtureConfig } from './fixture.mjs';
 import { audioFormat } from '../src/audio.mjs';
 
 const entry=fileURLToPath(new URL('./start.mjs',import.meta.url));
@@ -103,7 +105,7 @@ test('不会上传 inputs 外的软链接',async()=>{
   assert.equal((await clicks()).some(c=>c.input==='bad-reference'),false);
 });
 
-test('点击后断开，重启不重放；已完成的 Carbon 会话仍可续聊',async()=>{
+test('点击后断开，重启不重放；已完成的对话仍可续聊',async()=>{
   await ask(client,'cut','cutroom','CUT_AFTER_CLICK');
   for(let n=0;n<150 && !(await clicks()).some(c=>c.input==='CUT_AFTER_CLICK');n++) await sleep(60);
   assert.equal((await clicks()).filter(c=>c.input==='CUT_AFTER_CLICK').length,1);
@@ -157,7 +159,7 @@ test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', async()=>
   const {result:music}=await wait(client,'music1','complete');
   assert.equal(speech.model,'Gemini 3.8 Flash TTS');
   assert.equal(speech.format,'wav');
-  assert.equal(music.model,'Lyria 3 Clip Preview');
+  assert.equal(music.model,'Lyria 3.5');
   assert.equal(music.format,'mp3');
   assert.equal((await readFile(speech.path)).toString('ascii',8,12),'WAVE');
   const downloaded=await readFile(music.path);
@@ -205,4 +207,75 @@ test('音频结构校验：接受完整数据，拒绝尾帧截断与空 WAV', (
   const empty=Buffer.from(speech.subarray(0,44));
   empty.writeUInt32LE(36,4); empty.writeUInt32LE(0,40);
   assert.throws(()=>audioFormat(empty),/音频数据不完整/);
+});
+
+
+test('旧配置默认升级 3.5，保留无关 URL 参数；显式 Clip 不升级', ()=>{
+  const prior={...fixtureConfig,lyria:{...fixtureConfig.lyria,
+    newUrl:'https://aistudio.google.com/new_music?model=lyria-3-clip-preview&hl=en'}};
+  const full=recipe(prior,'lyria');
+  assert.equal(new URL(full.newUrl).searchParams.get('model'),'lyria-3.5');
+  assert.equal(new URL(full.newUrl).searchParams.get('hl'),'en');
+  assert.equal(new URL(prior.lyria.newUrl).searchParams.get('model'),'lyria-3-clip-preview');
+  assert.equal(generationTimeout(prior,full,'lyria'),480000);
+  assert.equal(generationTimeout(prior,{...full,timeoutMs:9000},'lyria'),9000);
+  const optIn={...prior,lyria:{...prior.lyria,modelId:'lyria-3-clip-preview'}};
+  const clip=recipe(optIn,'lyria');
+  assert.equal(new URL(clip.newUrl).searchParams.get('model'),'lyria-3-clip-preview');
+  assert.equal(generationTimeout(optIn,clip,'lyria'),prior.timeoutMs);
+  assert.throws(()=>recipe({...prior,lyria:{...prior.lyria,modelId:'gemini-4-neon'}},'lyria'),/不支持/);
+});
+
+test('网页回退到 Clip 时不提交；显式选择 Clip 时可生成', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const mismatchHome=join(root,'wrong-music');
+  const mismatch=await start(mismatchHome,{FIXTURE_CLIP_PAGE:'1'});
+  await mismatch.tool('lyria',{request_id:'wrong-music',prompt:'no silent downgrade'});
+  assert.match((await wait(mismatch,'wrong-music','blocked')).error,/指定模型/);
+  assert.deepEqual(await clicks(mismatchHome),[]);
+  const clip=await start(join(root,'explicit-clip'),{FIXTURE_CLIP_PROFILE:'1'});
+  await clip.tool('lyria',{request_id:'clip',prompt:'short rain percussion'});
+  assert.equal((await wait(clip,'clip','complete')).result.model,'Lyria 3 Clip Preview');
+});
+
+
+test('调用可覆盖默认 Neon / High，已保存的会话不能切换模型', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'model-options');
+  const c=await start(home,{FIXTURE_THINKING:'1'});
+  await ask(c,'neon-default','standard','default model');
+  const a=(await wait(c,'neon-default','complete')).result;
+  assert.equal(a.modelId,'gemini-4-neon');
+  assert.equal(a.thinkingLevel,'High');
+  const request={request_id:'carbon-explicit',session:'advanced',prompt:'use another model',model:'gemini-4-carbon',thinking_level:'medium'};
+  await c.tool('discuss',request);
+  const b=(await wait(c,'carbon-explicit','complete')).result;
+  assert.equal(b.modelId,'gemini-4-carbon');
+  assert.equal(b.thinkingLevel,'Medium');
+  assert.equal((await c.tool('discuss',{...request,thinking_level:'low'})).isError,true);
+  await ask(c,'wrong-model-for-session','advanced','do not send on model mismatch');
+  assert.match((await wait(c,'wrong-model-for-session','blocked')).error,/指定模型/);
+  await c.tool('discuss',{...request,request_id:'carbon-next',prompt:'continue on original model',thinking_level:'xhigh'});
+  const next=(await wait(c,'carbon-next','complete')).result;
+  assert.equal(next.thinkingLevel,'XHigh');
+  assert.equal(next.text,'preview 2: use another model | continue on original model');
+  assert.deepEqual((await clicks(home)).map(c=>c.input),['default model','use another model','continue on original model']);
+});
+
+test('单次选择旧 Lyria 不改变下一次默认，模型和参数按工具校验', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'music-options');
+  const c=await start(home);
+  assert.equal((await c.tool('lyria',{request_id:'bad',prompt:'never send',model:'gemini-4-carbon'})).isError,true);
+  assert.equal((await c.tool('discuss',{request_id:'bad',session:'w',prompt:'never send',thinking_level:'ultra'})).isError,true);
+  await c.tool('lyria',{request_id:'old',prompt:'clip',model:'lyria-3-clip-preview'});
+  await c.tool('lyria',{request_id:'new',prompt:'full song'});
+  assert.equal((await wait(c,'old','complete')).result.modelId,'lyria-3-clip-preview');
+  assert.equal((await wait(c,'new','complete')).result.modelId,'lyria-3.5');
+  assert.deepEqual((await clicks(home)).map(c=>c.input),['clip','full song']);
+});
+
+test('未校准思考控件时，显式等级不提交', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=join(root,'thinking-not-calibrated');
+  const c=await start(home);
+  await c.tool('discuss',{request_id:'need-calibration',session:'w',prompt:'never send',thinking_level:'high'});
+  assert.match((await wait(c,'need-calibration','blocked')).error,/校准思考等级控件/);
+  assert.deepEqual(await clicks(home),[]);
 });

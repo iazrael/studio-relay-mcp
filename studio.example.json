@@ -3,7 +3,7 @@
   "downloadTimeoutMs": 90000,
   "discuss": {
     "calibrated": false,
-    "newUrl": "https://aistudio.google.com/prompts/new_chat",
+    "newUrl": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon",
     "sessionPath": "^/prompts/[^/]+$",
     "model": "",
     "prompt": "",
@@ -12,6 +12,7 @@
     "results": "",
     "done": "",
     "output": "",
+    "thinking": "",
     "busy": "",
     "blocker": ""
   },
@@ -45,7 +46,7 @@
   },
   "lyria": {
     "calibrated": false,
-    "newUrl": "https://aistudio.google.com/new_music?model=lyria-3-clip-preview",
+    "newUrl": "https://aistudio.google.com/new_music?model=lyria-3.5",
     "model": "ms-model-selector button span.title",
     "opener": "button.empty-state__title-button",
     "prompt": "textarea[aria-label=\"Prompt input\"]",
