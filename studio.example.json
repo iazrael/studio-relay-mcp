@@ -15,6 +15,7 @@
     "thinking": "body:not(:has(.mat-mdc-select-panel:visible)) mat-select[aria-label=\"Thinking Level\"][aria-expanded=\"false\"] .mat-mdc-select-trigger",
     "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
     "blocker": "mat-dialog-container:not(:has(textarea[aria-label=\"System instructions\"]))",
+    "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
     "options": {
       "system_instructions": {
         "type": "text",
@@ -30,15 +31,28 @@
     "model": "ms-model-selector button span.title",
     "prompt": "textarea[aria-label=\"Enter a prompt\"]",
     "run": "button.ctrl-enter-submits",
-    "users": "",
+    "users": ".user-prompt-container[data-turn-role=\"User\"] ms-text-chunk",
     "results": "",
     "done": "",
     "download": "",
     "fileInput": "",
     "uploadButton": "",
     "attachments": "",
-    "busy": "",
-    "blocker": ""
+    "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
+    "blocker": "",
+    "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
+    "options": {
+      "aspect_ratio": {
+        "type": "select",
+        "control": "mat-select[aria-label=\"Aspect ratio\"]",
+        "read": "mat-select[aria-label=\"Aspect ratio\"] .mat-mdc-select-value"
+      },
+      "resolution": {
+        "type": "select",
+        "control": "mat-select[aria-label=\"Resolution\"]",
+        "read": "mat-select[aria-label=\"Resolution\"] .mat-mdc-select-value"
+      }
+    }
   },
   "tts": {
     "calibrated": false,
@@ -46,11 +60,24 @@
     "model": "ms-model-selector button span.title",
     "opener": "mat-card:has-text(\"Create new dialog\")",
     "prompt": "textarea[aria-label=\"Speech block text\"]",
-    "run": "button.ctrl-enter-submits",
+    "run": "body:not(:has(mat-dialog-container:has(input[aria-label=\"Search voices\"]):visible)) button.ctrl-enter-submits",
     "results": "ms-audio-footer ms-music-player",
     "done": "button[aria-label=\"Download\"]",
     "download": "button[aria-label=\"Download\"]",
-    "blocker": "mat-dialog-container"
+    "blocker": "mat-dialog-container",
+    "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
+    "options": {
+      "voice": {
+        "type": "picker",
+        "open": "button.voice-playground-chip",
+        "control": "input[aria-label=\"Search voices\"]",
+        "read": ".active-voice-card .voice-display-name",
+        "menu": "mat-dialog-container:has(input[aria-label=\"Search voices\"])",
+        "search": "input[aria-label=\"Search voices\"]",
+        "choice": "button.voice-card-content .voice-name",
+        "commit": "mat-dialog-container button[aria-label=\"Close panel\"]"
+      }
+    }
   },
   "lyria": {
     "calibrated": true,
