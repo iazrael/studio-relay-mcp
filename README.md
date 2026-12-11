@@ -2,9 +2,29 @@
 
 在 Mac mini 上用独立 Chrome 操作 AI Studio。支持 Gemini 4 Carbon / Neon 对话、Nano Banana 3 生图、Gemini 3.8 Flash TTS 单人朗读和 Lyria 3 Clip Preview 短音乐生成。不直接调用 Gemini API，Google 登录在浏览器内完成。
 
-默认配置需要校准。网页模型可用性取决于登录账号、Google AI 套餐及项目。用 `STUDIO_CHECK=1 npm run setup -- discuss` 检查页面与控件，也可把 `discuss` 换成 `draw`、`tts` 或 `lyria`。
+## 实测样例 · 烟雨江南
+
+以下样例由本机 MCP 提交到 AI Studio 并下载。图片使用 `discuss` 调用 Gemini 4 Neon（High）生成提示词，再将回复原样传给 `draw`，由 Nano Banana 3 出图。
+
+<a href="examples/demo/jiangnan-portrait.jpg"><img src="examples/demo/jiangnan-portrait.jpg" width="350" alt="Nano Banana 3 生成的烟雨江南肖像，身穿月白汉服的女子倚在园林回廊栏杆旁"></a>
+
+[查看 1752 × 2336 原图](examples/demo/jiangnan-portrait.jpg)
+
+<details>
+<summary>查看 Neon 生成的提示词</summary>
+
+> 中国风古典成年女性肖像，气质清丽温婉，神情静谧柔和，乌黑长发挽成优雅古典发髻，点缀素雅白玉簪，妆容清淡自然，轻倚在古朴的木质雕花美人靠上凭栏微望。身着一袭月白色真丝汉服，衣袂轻盈飘逸，带有精致细腻的暗纹刺绣。场景位于烟雨朦胧的江南园林回廊，白墙黛瓦，青石板微湿
+
+</details>
+
+| 工具 | 样例 | 音频文件 |
+| --- | --- | --- |
+| `tts` · Gemini 3.8 Flash TTS | “烟雨落在青石板上，竹笛声从回廊那头传来。欢迎来到江南。” | [中文朗读 · WAV · 6.06 秒](examples/demo/jiangnan-narration.wav) |
+| `lyria` · Lyria 3 Clip Preview | 古筝分解和弦、竹笛旋律和轻打击乐，配合雨中庭院的氛围。 | [江南配乐 · MP3 · 28.42 秒](examples/demo/jiangnan-score.mp3) |
 
 ## 在 Mac 上启动
+
+默认配置需要校准。网页模型可用性取决于登录账号、Google AI 套餐及项目。用 `STUDIO_CHECK=1 npm run setup -- discuss` 检查页面与控件，也可把 `discuss` 换成 `draw`、`tts` 或 `lyria`。
 
 需要 Node.js 22.18+（建议 24 LTS）和 Chrome。解压后在项目目录运行：
 
