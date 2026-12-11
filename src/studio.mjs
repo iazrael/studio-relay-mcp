@@ -349,8 +349,6 @@ export class Studio {
     if (norm(await controlValue(prompt))) throw new Error('输入框已有草稿，未覆盖。');
     await prompt.fill(args.prompt,{timeout:TIME});
     if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('网页输入与请求不一致。');
-    const button=await one(page,r.run);
-    await button.click({trial:true,timeout:TIME});
     await verifyOptions(page,bindings,optionValues);
     await checkPage(page,r);
     await verifyModel(page,r,job.kind);
@@ -362,6 +360,8 @@ export class Studio {
     }
     if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
     if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
+    const button=await one(page,r.run);
+    if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键。');
     const audioPage=audio ? page.url() : undefined;
     const complete=(result)=>{
       if (this.context===context && context.reclaimPage) {
@@ -376,7 +376,8 @@ export class Studio {
       this.pages.delete(key);
     }
     stage('generate');
-    await button.click({timeout:TIME});
+    // Use AI Studio's editor shortcut exactly once; never fall back to clicking Run.
+    await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
     const deadline=Date.now()+plan.timeoutMs;
     while (Date.now()<deadline) {
       await checkPage(page,r,true);

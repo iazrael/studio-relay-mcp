@@ -40,7 +40,9 @@ function audioHtml(kind,modelId) {
 <script>
 const q=selector=>document.querySelector(selector);
 q('#open').onclick=()=>{q('#editor').hidden=false; q('#open').hidden=true;};
-q('#run').onclick=async()=>{
+q('#prompt').addEventListener('keydown',async event=>{
+  if (event.key!=='Enter' || !event.${process.platform==='darwin'?'metaKey':'ctrlKey'} || event.repeat || q('#run').disabled) return;
+  event.preventDefault();
   const input=q('#prompt').value;
   q('#busy').hidden=false;
   await window.recordClick({input,names:[]});
@@ -56,7 +58,7 @@ q('#run').onclick=async()=>{
   box.append(player,link);
   q('#outputs').append(box);
   q('#busy').hidden=true;
-};
+});
 </script>`;
 }
 function html(draw,wrong,neon,modelId) { return `<!doctype html>
@@ -98,7 +100,9 @@ for (const pair of turns) {
  box.append(el('button','done','Copy'));
  history.append(box);
 }
-run.onclick=async ()=>{
+prompt.addEventListener('keydown',async event=>{
+  if (event.key!=='Enter' || !event.${process.platform==='darwin'?'metaKey':'ctrlKey'} || event.repeat || run.disabled) return;
+  event.preventDefault();
   const input=prompt.value, names=files?Array.from(files.files).map(f=>f.name):[];
   if (!input) return;
   await window.recordClick({input,names});
@@ -141,7 +145,7 @@ run.onclick=async ()=>{
     }
     busy.hidden=true; run.disabled=false;
   },350);
-};
+});
 </script>`; }
 export async function launchFixture(root) {
   const context=await chromium.launchPersistentContext(join(root,'fixture-chrome'),{

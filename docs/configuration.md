@@ -61,6 +61,8 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 ## 工具和任务状态
 
+生成前先核对输入和 Run 按钮状态，再在编辑器中按一次网页快捷键（Mac：⌘ + Enter，其它系统：Ctrl + Enter）。不再点击 Run；快捷键无响应或提交结果不明时，不会补点或重发。
+
 - `discuss`: `{"request_id":"discussion-01","session":"game-art","prompt":"给我两种墓园视差方案"}`。若结果为 `resumable:true`，续聊时保持 `session` 不变、新建 `request_id`。若结果为 `resumable:false`，文本可直接用于下一步，下一次对话请使用新 `session`。
 - `draw`: `{"request_id":"image-01","prompt":"生成一张墓园远景","references":["ref.png"]}`。参考图放在 `.studio/inputs`；纯文生图省略 `references`。完成后返回 `.studio/outputs` 内的原图路径。
 - `tts` 的 `text` 会直接填入单人朗读稿，使用网页的新建默认声音。示例 `{"request_id":"speech-01","text":"你好，欢迎来到江南。"}`。

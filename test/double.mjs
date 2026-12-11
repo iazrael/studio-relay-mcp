@@ -37,6 +37,11 @@ export async function launchDouble(root) {
       fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value; }
       setInputFiles(files) { refs=files.map(f=>f.name); }
       click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
+      isEnabled() { return this.read()[0]?.enabled !== false && Boolean(this.count()); }
+      press(key) {
+        if (key!=='ControlOrMeta+Enter' || !this.read()[0]?.press) throw new Error('unexpected shortcut');
+        return this.read()[0].press();
+      }
       locator(selector) {
         return new Locator(()=>this.read().flatMap(r=>{
           if (selector==='.output') return [item(r.text)];
@@ -102,7 +107,7 @@ export async function launchDouble(root) {
           '#voice-query':menu==='voice'?[{fill:value=>{query=value;}}]:[],
           '#system':[{node:()=>({value:system}),fill:value=>{system=value;}}],
 
-          '#prompt':!audio || editor ? [item(draft)] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{click:submit}], '.user':users.map(item),
+          '#prompt':!audio || editor ? [{...item(draft),press:submit}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>{throw new Error('generation must use the editor shortcut');}}], '.user':users.map(item),
           '.result':results, '#busy':busy?[item('busy')]:[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);

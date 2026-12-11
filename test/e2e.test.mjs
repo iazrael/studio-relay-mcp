@@ -334,3 +334,14 @@ test('MCP 可只关闭 Chrome 并继续查询和提交', {skip:process.env.TEST_
   await ask(c,'close-b','close-session','after close');
   assert.equal((await wait(c,'close-b','complete')).result.text,'preview 2: first | after close');
 });
+
+test('Run 禁用时不按提交快捷键；可提交时只按一次', {skip:process.env.TEST_BROWSER==='1'}, async()=>{
+  const home=await mkdtemp(join(root,'keyboard-submit-'));
+  const c=await start(home);
+  await ask(c,'kbd-blocked','no-run','DISABLED_RUN');
+  assert.match((await wait(c,'kbd-blocked','blocked')).error,/未发送提交快捷键/);
+  assert.deepEqual(await clicks(home),[]);
+  await ask(c,'kbd-ok','kbd-session','keyboard submit');
+  await wait(c,'kbd-ok','complete');
+  assert.deepEqual((await clicks(home)).map(row=>row.input),['keyboard submit']);
+});
