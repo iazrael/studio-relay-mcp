@@ -1,0 +1,13 @@
+{
+  "name": "ai-studio-web-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22.18"},
+  "scripts": {
+    "start": "node src/server.mjs",
+    "setup": "node src/setup.mjs",
+    "test": "node --test test/e2e.test.mjs"
+  },
+  "dependencies": {"playwright": "1.57.0"}
+}

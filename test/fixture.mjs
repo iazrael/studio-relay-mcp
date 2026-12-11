@@ -1,0 +1,113 @@
+import { chromium } from 'playwright';
+import { appendFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN6cAAAAASUVORK5CYII=';
+const ui={
+  calibrated:true,model:'#model',prompt:'#prompt',run:'#run',users:'.user',
+  results:'.result',done:'.done',output:'.output',busy:'#busy',blocker:'#wall'
+};
+const origin='https://aistudio.google.com';
+export const config={timeoutMs:9000,
+  discuss:{...ui,newUrl:origin+'/prompts/new_chat',sessionPath:'^/prompts/s-[a-z0-9]+$'},
+  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',fileInput:'#files',attachments:'.attachment'}
+};
+function html(draw,wrong,neon) { return `<!doctype html>
+<meta charset="utf-8"><title>Local UI fixture</title>
+<style>
+  .image-result { width: 240px; margin-left: 260px; }
+  .image-result .download { pointer-events: none; }
+  .image-result:hover .download { pointer-events: auto; }
+</style>
+<div id="model">${wrong?'Wrong Model':draw?'Nano Banana 3':neon?'Gemini 4 Neon':'Gemini 4 Carbon'}</div>
+${neon&&!draw?'<button id="thinking">Low</button><button role="option" hidden>High</button>':''}
+<div id="history"></div><textarea id="prompt"></textarea>
+${draw?'<input type="file" id="files" multiple><div id="attached"></div>':''}
+<button id="run">Run</button><div id="busy" hidden>Generating</div>
+<script>
+const draw=${draw};
+const neon=${neon};
+const q=s=>document.querySelector(s),el=(tag,cls,value)=>{
+  const n=document.createElement(tag); n.className=cls; n.textContent=value; return n;
+};
+const history=q('#history'), busy=q('#busy'), run=q('#run'), prompt=q('#prompt');
+const files=q('#files');
+const thinking=q('#thinking'), high=q('[role=option]');
+if (thinking) {
+  thinking.onclick=()=>{ high.hidden=false; };
+  high.onclick=()=>{ thinking.textContent='High'; high.hidden=true; };
+}
+if (files) files.onchange=()=>q('#attached').replaceChildren(...Array.from(files.files).map(f=>el('span','attachment',f.name)));
+let turns=JSON.parse(localStorage.getItem(location.pathname)||'[]');
+const resultView=(message)=>{
+  const box=el('div','result','');
+  const body=el('div','output',message);
+  box.append(body);
+  return {box,body};
+};
+for (const pair of turns) {
+ history.append(el('div','user',pair[0]));
+ const {box}=resultView(pair[1]);
+ box.append(el('button','done','Copy'));
+ history.append(box);
+}
+run.onclick=async ()=>{
+  const input=prompt.value, names=files?Array.from(files.files).map(f=>f.name):[];
+  if (!input) return;
+  if (thinking&&thinking.textContent!=='High') throw new Error('expected High');
+  await window.recordClick({input,names});
+  prompt.value='';
+  if (!draw && (!neon || input==='SAVED_NEON') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-',''));
+  history.append(el('div','user',input));
+  busy.hidden=false; run.disabled=true;
+  const {box,body}=resultView('partial');
+  if (thinking) history.append(el('div','result thought','Thinking activity'));
+  history.append(box);
+  if (input==='CUT_AFTER_CLICK') return;
+  setTimeout(()=>{
+    if (input==='PERMISSION_DENIED') {
+      box.append(el('div','model-error','Permission denied'));
+      busy.hidden=true; run.disabled=false;
+      return;
+    }
+    const answer='preview '+(turns.length+1)+': '+[...turns.map(t=>t[0]),input].join(' | ');
+    body.textContent=answer;
+    if (draw) {
+      box.classList.add('image-result');
+      const image=el('img','','');
+      image.src='data:image/png;base64,${png}';
+      image.width=48;
+      image.height=48;
+      const download=el('a','download done','Download');
+      download.href='data:image/png;base64,${png}'; download.download='original.png';
+      box.append(image,download);
+    } else {
+      if (neon && location.pathname.endsWith('/new_chat')) {
+        const dialog=el('mat-dialog-container','','Save your conversations in Google Drive');
+        const cancel=el('button','','Cancel and use Temporary chat');
+        cancel.onclick=()=>dialog.remove();
+        dialog.append(cancel,el('button','','Enable Google Drive'));
+        document.body.append(dialog);
+      }
+      box.append(el('button','done','Copy'));
+      turns.push([input,answer]);
+      if (!location.pathname.endsWith('/new_chat')) localStorage.setItem(location.pathname,JSON.stringify(turns));
+    }
+    busy.hidden=true; run.disabled=false;
+  },350);
+};
+</script>`; }
+export async function launchFixture(root) {
+  const context=await chromium.launchPersistentContext(join(root,'fixture-chrome'),{
+    headless:true,acceptDownloads:true,handleSIGINT:false,handleSIGTERM:false,
+    ...(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{})
+  });
+  await context.exposeBinding('recordClick',(_source,data)=>appendFile(join(root,'clicks.jsonl'),JSON.stringify(data)+'\n'));
+  await context.route(origin+'/**',async route=>{
+    const url=new URL(route.request().url());
+    if (!route.request().isNavigationRequest()) return route.abort();
+    await route.fulfill({status:200,contentType:'text/html; charset=utf-8',
+      body:html(url.pathname.startsWith('/images'),process.env.FIXTURE_WRONG_MODEL==='1',process.env.FIXTURE_NEON==='1')});
+  });
+  return context;
+}

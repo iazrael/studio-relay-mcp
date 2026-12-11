@@ -1,0 +1,291 @@
+import { chromium } from 'playwright';
+import { mkdir, realpath, stat, readFile, rename, rm } from 'node:fs/promises';
+import { openSync, readSync, closeSync } from 'node:fs';
+import { join, basename, relative, isAbsolute } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { expectedModel, localChrome, studioUrl, recipe } from './config.mjs';
+
+const TIME = 7000;
+const norm = (str) => str.replace(/\r\n/g, '\n').trim();
+const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
+const one = async (scope, selector) => {
+  const el = visible(scope,selector);
+  await el.first().waitFor({state:'visible',timeout:TIME});
+  if (await el.count() !== 1) throw new Error('页面控件不唯一，已停止。');
+  return el;
+};
+const text = (el) => el.innerText({ timeout: TIME });
+const controlValue = (el) => el.evaluate(e => typeof e.value === 'string' ? e.value : e.innerText, undefined, {timeout:TIME});
+
+export async function launch(root,config={}) {
+  const endpoint=localChrome(config.chromeEndpoint);
+  if (endpoint) {
+    let browser;
+    try {
+      const response=await fetch(new URL('/json/version',endpoint),{redirect:'error',signal:AbortSignal.timeout(TIME)});
+      if (!response.ok) throw new Error('unexpected Chrome status');
+      const {webSocketDebuggerUrl}=await response.json();
+      const socket=URL.parse(webSocketDebuggerUrl);
+      if (!socket || socket.protocol!=='ws:' || socket.host!==new URL(endpoint).host || socket.username || socket.password || socket.search || socket.hash || !/^\/devtools\/browser\/[a-f0-9-]+$/i.test(socket.pathname)) {
+        throw new Error('unexpected Chrome debugger address');
+      }
+      browser=await chromium.connectOverCDP(socket.href,{timeout:TIME});
+    } catch (error) {
+      throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开。',{cause:error});
+    }
+    const [context]=browser.contexts();
+    if (browser.contexts().length!==1) {
+      await browser.close();
+      throw new Error('独立 Chrome 没有唯一的默认浏览器上下文。');
+    }
+    const pages=new Set();
+    return {
+      async newPage() {
+        const page=await context.newPage();
+        pages.add(page);
+        page.once('close',()=>pages.delete(page));
+        return page;
+      },
+      preservePage(page) { pages.delete(page); },
+      reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
+      async close() {
+        try {
+          for (const page of pages) await page.close();
+        } finally { await browser.close(); }
+      }
+    };
+  }
+  return chromium.launchPersistentContext(join(root,'chrome'), {
+    channel:'chrome', headless:false, locale:'en-US', acceptDownloads:true,
+    handleSIGINT:false, handleSIGTERM:false
+  });
+}
+async function checkPage(page,r,afterSubmit=false) {
+  if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google。');
+  studioUrl(page.url());
+  if (afterSubmit && r.temporaryChat) {
+    const dialog=visible(page,'mat-dialog-container:has-text("Save your conversations in Google Drive")');
+    if (await dialog.count()) {
+      const cancel=await one(dialog,'button:text-is("Cancel and use Temporary chat")');
+      await cancel.click({timeout:TIME});
+      await dialog.waitFor({state:'hidden',timeout:TIME});
+    }
+  }
+  if (r.accessBlocker && await visible(page,r.accessBlocker).count()) throw new Error('当前账号无法使用指定模型，请检查套餐或模型权限。');
+  if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new Error('AI Studio 显示配额或速率限制。');
+  if (r.blocker && await visible(page,r.blocker).count()) throw new Error('AI Studio 显示验证、弹窗或错误，任务已停止。');
+}
+export async function verifyModel(page,r,kind) {
+  const el = await one(page,r.model);
+  const label = norm(r.modelAttribute ? ((await el.getAttribute(r.modelAttribute,{timeout:TIME})) || '') : await text(el));
+  const model=expectedModel(r,kind);
+  if (label!==model.label && label!==model.id) {
+    throw new Error('网页未显示指定模型，已停止。');
+  }
+}
+async function setThinking(page,r) {
+  if (!r.thinkingLevel) return;
+  const control=await one(page,r.thinking);
+  if (norm(await text(control))!==r.thinkingLevel) {
+    await control.click({timeout:TIME});
+    const option=await one(page,'role=option[name="High"s]');
+    await option.click({timeout:TIME});
+  }
+  if (norm(await text(control))!==r.thinkingLevel) throw new Error('网页未显示 High 思考级别。');
+}
+function sessionUrl(value,r) {
+  const url=studioUrl(value);
+  if (!new RegExp(r.sessionPath).test(url.pathname) || url.pathname === studioUrl(r.newUrl).pathname) throw new Error('Google 未显示可恢复的独立对话地址。');
+  return url.href;
+}
+const LIMIT = 20 * 1024 * 1024;
+function imageExt(b) {
+  if (b.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')) && b.length>24) return 'png';
+  if (b.subarray(0,3).equals(Buffer.from('ffd8ff','hex')) && b.length>10) return 'jpg';
+  if (b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP' && b.length>20) return 'webp';
+  throw new Error('文件不是可识别的 PNG、JPEG 或 WebP。');
+}
+async function uploadFiles(root,refs) {
+  if (!refs.length) return [];
+  const dir = await realpath(join(root,'inputs'));
+  return Promise.all(refs.map(async name => {
+    if (basename(name)!==name || /^\./.test(name)) throw new Error('参考图只能用 inputs 目录下的文件名。');
+    const real=await realpath(join(dir,name));
+    const rel=relative(dir,real);
+    if (rel!==name || isAbsolute(rel) || rel.startsWith('..')) throw new Error('不接受软链接或目录外的参考图。');
+    const info=await stat(real);
+    if (!info.isFile() || info.size>LIMIT) throw new Error('参考图必须是 ≤20 MB 的普通图片文件。');
+    const buffer=await readFile(real);
+    if (buffer.length>LIMIT) throw new Error('参考图超过 20 MB。');
+    const ext=imageExt(buffer);
+    return { name, buffer, mimeType:'image/'+(ext==='jpg'?'jpeg':ext) };
+  }));
+}
+async function downloadImage(page,result,r,root,id) {
+  const button=await one(result,r.download);
+  const image=visible(result,'img');
+  if (await image.count()===1) await image.hover({timeout:TIME});
+  const [download] = await Promise.all([page.waitForEvent('download',{timeout:25000}),button.click({timeout:TIME})]);
+  const dir=join(root,'outputs');
+  await mkdir(dir,{recursive:true,mode:0o700});
+  const tmp=join(dir,id+'.partial');
+  try {
+    await download.saveAs(tmp);
+    const bytes=(await stat(tmp)).size;
+    if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
+    const fd=openSync(tmp,'r'); const prefix=Buffer.alloc(Math.min(32,bytes));
+    try { readSync(fd,prefix,0,prefix.length,0); } finally { closeSync(fd); }
+    const format=imageExt(prefix);
+    const path=join(dir,id+'.'+format);
+    await rename(tmp,path);
+    return {path,bytes,format};
+  } finally { await rm(tmp,{force:true}); }
+}
+
+export async function preflight(page,r,kind) {
+  await checkPage(page,r);
+  await verifyModel(page,r,kind);
+  for (const key of ['prompt','run']) await one(page,r[key]);
+  if (r.thinkingLevel) await one(page,r.thinking);
+  if (await visible(page,r.users).count() || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
+}
+
+export class Studio {
+  constructor(root,config,open=launch) {
+    this.root=root; this.config=config; this.open=open;
+    this.pages=new Map();
+  }
+  async close() { if (this.context) await this.context.close(); }
+  async run(job,args,db,markSubmitted,stage) {
+    stage('preflight');
+    const r=recipe(this.config,job.kind);
+    const model=expectedModel(r,job.kind);
+    const isChat=job.kind==='discuss';
+    const key=isChat ? 'chat:'+args.session : 'draw';
+    let saved=isChat && db.session(args.session);
+    if (isChat && db.hasUncertainSession(args.session,job.id)) throw new Error('该会话存在未确认提交；先在网页核对，后续请用新会话名。');
+    if (isChat && db.hasTemporarySession(args.session)) {
+      throw new Error('此会话无法在当前模式续聊，请使用新的会话名。');
+    }
+    if (saved) saved=sessionUrl(saved,r);
+    stage('browser');
+    if (!this.context) this.context=await this.open(this.root,this.config);
+    let page=this.pages.get(key);
+    if (!page || page.isClosed()) {
+      // 限制内存：关闭最旧的已保存会话标签，不丢站点会话。
+      if (this.pages.size>=5) {
+        const [old, oldPage]=this.pages.entries().next().value;
+        await oldPage.close(); this.pages.delete(old);
+      }
+      page=await this.context.newPage(); this.pages.set(key,page);
+    }
+    await page.bringToFront();
+    if (!saved || page.url()!==saved) await page.goto(saved || r.newUrl,{waitUntil:'domcontentloaded',timeout:20000});
+    await checkPage(page,r);
+    stage('prepare');
+    if (saved && page.url()!==saved) throw new Error('页面跳转到了不同会话。');
+    await verifyModel(page,r,job.kind);
+    await setThinking(page,r);
+    const users=visible(page,r.users), results=visible(page,r.results);
+    const beforeUser=await users.count(), beforeResult=await results.count();
+    if (saved ? (beforeUser<1 || beforeUser!==beforeResult) : (beforeUser!==0 || beforeResult!==0)) {
+      throw new Error('页面历史数量不符合预期，避免串会话或重复提交。');
+    }
+    let expectedFiles=[];
+    if (!isChat && args.references.length) {
+      const files=await uploadFiles(this.root,args.references);
+      if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
+      if (await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
+      await checkPage(page,r);
+      await verifyModel(page,r,job.kind);
+      if (r.uploadButton) {
+        const button=await one(page,r.uploadButton);
+        const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:TIME}),button.click({timeout:TIME})]);
+        await chooser.setFiles(files,{timeout:TIME});
+      } else {
+        const input=page.locator(r.fileInput);
+        if (await input.count()!==1) throw new Error('上传控件不唯一。');
+        await input.setInputFiles(files,{timeout:TIME});
+      }
+      const chips=visible(page,r.attachments);
+      await chips.nth(files.length-1).waitFor({timeout:TIME});
+      const labels=(await chips.allInnerTexts()).map(norm).sort();
+      expectedFiles=files.map(f=>f.name).sort();
+      if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('网页附件名称与请求不一致。');
+    } else if (r.attachments && await visible(page,r.attachments).count()) {
+      throw new Error('页面存在未请求附件。');
+    }
+    const prompt=await one(page,r.prompt);
+    if (norm(await controlValue(prompt))) throw new Error('输入框已有草稿，未覆盖。');
+    await prompt.fill(args.prompt,{timeout:TIME});
+    if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('网页输入与请求不一致。');
+    const button=await one(page,r.run);
+    await button.click({trial:true,timeout:TIME});
+    await checkPage(page,r);
+    await verifyModel(page,r,job.kind);
+    if (saved && page.url()!==saved) throw new Error('提交前会话发生跳转。');
+    if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
+    if (r.attachments) {
+      const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
+      if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('提交前附件被改动。');
+    }
+    if (await users.count()!==beforeUser || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
+    if (r.thinkingLevel && norm(await text(await one(page,r.thinking)))!==r.thinkingLevel) throw new Error('提交前思考级别发生变化。');
+    const complete=(result)=>{
+      if (this.context.reclaimPage) {
+        this.context.reclaimPage(page);
+        this.pages.set(key,page);
+      }
+      return result;
+    };
+    markSubmitted(); // 先同步写入磁盘；此后任何断线或错误都不重发。
+    if (this.context.preservePage) {
+      this.context.preservePage(page);
+      this.pages.delete(key);
+    }
+    stage('generate');
+    await button.click({timeout:TIME});
+    const deadline=Date.now()+(this.config.timeoutMs || 240000);
+    while (Date.now()<deadline) {
+      await checkPage(page,r,true);
+      if (saved && page.url()!==saved) throw new Error('生成期间发生了会话跳转。');
+      const uc=await users.count(), rc=await results.count();
+      if (uc>beforeUser+1 || rc>beforeResult+1) throw new Error('网页新增了多条消息；无法安全确定归属。');
+      if (uc===beforeUser+1) {
+        if (norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
+        if (rc===beforeResult+1) {
+          const result=results.nth(beforeResult);
+          if (r.resultError) {
+            const error=visible(result,r.resultError);
+            if (await error.count()) {
+              const detail=await text(error.first());
+              if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
+              if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
+              throw new Error('AI Studio 返回生成错误。');
+            }
+          }
+          // done 必须选中本条回复结束后才出现的元素（例如底部的复制按钮）。
+          if (await visible(result,r.done).count()===1 && (!r.busy || await visible(page,r.busy).count()===0)) {
+            await verifyModel(page,r,job.kind);
+            if (!isChat) {
+              stage('download');
+              return complete({model:model.label,...await downloadImage(page,result,r,this.root,job.id)});
+            }
+            const value=norm(await text(r.output ? await one(result,r.output) : result));
+            if (!value) throw new Error('回复是空的。');
+            const thinking=r.thinkingLevel ? {thinkingLevel:r.thinkingLevel} : {};
+            if (!saved && r.temporaryChat && studioUrl(page.url()).pathname===studioUrl(r.newUrl).pathname) {
+              return complete({model:model.label,session:args.session,text:value,resumable:false,...thinking});
+            }
+            const url=sessionUrl(page.url(),r);
+            if (saved && url!==saved) throw new Error('保存地址与原会话不同。');
+            db.saveSession(args.session,url);
+            return complete({model:model.label,session:args.session,text:value,resumable:true,...thinking});
+          }
+        }
+      }
+      await sleep(250);
+    }
+    throw new Error('点击后超时：请在网页核对，不要自动重发。');
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "timeoutMs": 240000,
+  "discuss": {
+    "calibrated": false,
+    "newUrl": "https://aistudio.google.com/prompts/new_chat",
+    "sessionPath": "^/prompts/[^/]+$",
+    "model": "",
+    "prompt": "",
+    "run": "",
+    "users": "",
+    "results": "",
+    "done": "",
+    "output": "",
+    "busy": "",
+    "blocker": ""
+  },
+  "draw": {
+    "calibrated": false,
+    "newUrl": "https://aistudio.google.com/welcome",
+    "model": "",
+    "prompt": "",
+    "run": "",
+    "users": "",
+    "results": "",
+    "done": "",
+    "download": "",
+    "fileInput": "",
+    "uploadButton": "",
+    "attachments": "",
+    "busy": "",
+    "blocker": ""
+  }
+}
