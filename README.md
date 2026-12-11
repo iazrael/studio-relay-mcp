@@ -77,3 +77,7 @@ STUDIO_CHECK=1 npm run setup -- tts
 - 如果任务返回 `uncertain`，生成按钮可能已经点过。先用原编号查询并检查网页，**不要换编号重发**。
 
 更多内容见 [高级配置、模型参数、任务状态与测试](docs/configuration.md)。遇到问题可 [提 Issue](https://github.com/iazrael/studio-relay-mcp/issues)，附 macOS、Chrome、MCP 客户端版本及失败阶段；不要贴 Cookie、登录资料或私密输入。
+
+## 许可证
+
+源代码和文档采用 [MIT 许可证](LICENSE)。
