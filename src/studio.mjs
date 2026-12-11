@@ -1,9 +1,9 @@
 import { chromium } from 'playwright';
 import { mkdir, realpath, stat, readFile, link, rm, mkdtemp } from 'node:fs/promises';
-import { openSync, readSync, closeSync } from 'node:fs';
+import { openSync, readSync, closeSync, existsSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels } from './config.mjs';
+import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
@@ -60,13 +60,17 @@ export async function launch(root,config={}) {
       }
     };
   }
-  return chromium.launchPersistentContext(join(root,'chrome'), {
+  const manualProfile=join(root,manualChromeProfile);
+  const useManualProfile=process.platform==='darwin' && existsSync(manualProfile);
+  return chromium.launchPersistentContext(useManualProfile ? manualProfile : join(root,'chrome'), {
     channel:'chrome', headless:false, locale:'en-US', acceptDownloads:true,
-    handleSIGINT:false, handleSIGTERM:false
+    handleSIGINT:false, handleSIGTERM:false,
+    // Chrome must decrypt the session using the same macOS keychain as the manual window.
+    ...(useManualProfile ? {ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain']} : {}),
   });
 }
 async function checkPage(page,r,afterSubmit=false) {
-  if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google。');
+  if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请结束当前检查或 MCP，再运行 npm run setup 手动登录。');
   studioUrl(page.url());
   if (afterSubmit && r.temporaryChat) {
     const dialog=visible(page,'mat-dialog-container:has-text("Save your conversations in Google Drive")');

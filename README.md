@@ -38,7 +38,7 @@ npm install
 npm run setup
 ```
 
-在弹出的独立 Chrome 中登录 Google，然后回终端按回车。`setup` 创建 `studio.json`，但不会自动启用工具。
+在弹出的独立 Chrome 中手动登录 Google AI Studio。看到工作台后，从 Chrome 菜单退出这个独立实例，再运行下一步。macOS 上首次登录在普通 Chrome 窗口中完成，后续检查和 MCP 会复用专用配置目录里的登录会话。`setup` 会创建 `studio.json`，工具仍需逐个校准启用。
 
 ### 2. 启用并检查 TTS
 

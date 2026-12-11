@@ -2,6 +2,10 @@
 
 第一次使用请从 [README 的 TTS 快速开始](../README.md#快速开始先生成一句语音) 走一遍。这里是配置其他模型、排查任务和维护项目的说明。
 
+## macOS 手动登录
+
+运行 `npm run setup` 后，在普通模式的独立 Chrome 中进入 AI Studio 并手动登录。登录后退出这个独立实例，再运行网页检查、Inspector 或 MCP。三者会复用 `.studio/chrome-manual` 中的会话。登录过期时，先结束检查或 MCP，再运行 `npm run setup` 登录。尚未运行新版登录流程的工作区继续使用原来的 `.studio/chrome`。
+
 ## 使用现有的独立 Chrome
 
 如果已有登录的独立 Chrome，可在 `studio.json` 中设置 `"chromeEndpoint": "http://127.0.0.1:9223"`，连接现有的本机调试窗口。用专用配置目录和相同端口启动 Chrome，登录仍由用户在窗口中完成。例如已有 `Profile 1` 时：
@@ -12,6 +16,8 @@ open -na "Google Chrome" --args --user-data-dir="$HOME/.zcode-chrome-profile" \
 ```
 
 MCP 在新标签中运行，停止时保留原有标签及等待人工核对的提交。Chrome 或调试连接断开后，新任务会重新连接；已经点击生成的任务不会自动重发。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
+
+连续校准多个工具时，可以让这个独立 Chrome 保持打开。每次检查只关闭自己打开的标签。
 
 ## 校准对话和生图
 

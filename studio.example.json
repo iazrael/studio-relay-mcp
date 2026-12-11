@@ -5,23 +5,31 @@
     "calibrated": false,
     "newUrl": "https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon",
     "sessionPath": "^/prompts/[^/]+$",
-    "model": "",
-    "prompt": "",
-    "run": "",
-    "users": "",
-    "results": "",
-    "done": "",
-    "output": "",
-    "thinking": "",
-    "busy": "",
-    "blocker": ""
+    "model": "ms-model-selector button span.title",
+    "prompt": "textarea[aria-label=\"Enter a prompt\"]",
+    "run": "button.ctrl-enter-submits",
+    "users": ".user-prompt-container[data-turn-role=\"User\"] ms-text-chunk",
+    "results": ".model-prompt-container[data-turn-role]:has(ms-text-chunk)",
+    "done": "button[data-test-copy-to-clipboard-button], button[aria-label=\"Copy to clipboard\"]",
+    "output": "ms-text-chunk",
+    "thinking": "body:not(:has(.mat-mdc-select-panel:visible)) mat-select[aria-label=\"Thinking Level\"][aria-expanded=\"false\"] .mat-mdc-select-trigger",
+    "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
+    "blocker": "mat-dialog-container:not(:has(textarea[aria-label=\"System instructions\"]))",
+    "options": {
+      "system_instructions": {
+        "type": "text",
+        "open": "body:not(:has(mat-dialog-container:visible)) button[aria-label=\"System instructions\"]",
+        "control": "textarea[aria-label=\"System instructions\"]",
+        "dismiss": "mat-dialog-container button[aria-label=\"Close panel\"]"
+      }
+    }
   },
   "draw": {
     "calibrated": false,
-    "newUrl": "https://aistudio.google.com/welcome",
-    "model": "",
-    "prompt": "",
-    "run": "",
+    "newUrl": "https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3",
+    "model": "ms-model-selector button span.title",
+    "prompt": "textarea[aria-label=\"Enter a prompt\"]",
+    "run": "button.ctrl-enter-submits",
     "users": "",
     "results": "",
     "done": "",
@@ -45,7 +53,7 @@
     "blocker": "mat-dialog-container"
   },
   "lyria": {
-    "calibrated": false,
+    "calibrated": true,
     "newUrl": "https://aistudio.google.com/new_music?model=lyria-3.5",
     "model": "ms-model-selector button span.title",
     "opener": "button.empty-state__title-button",

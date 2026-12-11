@@ -4,6 +4,7 @@ import { resolveOptions } from './options.mjs';
 
 export const root = resolve(process.env.STUDIO_HOME || '.studio');
 export const configPath = resolve(process.env.STUDIO_CONFIG || 'studio.json');
+export const manualChromeProfile = 'chrome-manual';
 export const origin = 'https://aistudio.google.com';
 export const studioUrl = (value) => {
   const url = new URL(value);
