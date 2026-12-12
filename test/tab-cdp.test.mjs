@@ -30,7 +30,7 @@ function fixtureScript() {
     if(value==='为雨天骑行写一份安全清单') return;
     if(value.includes('咖啡店') || value.includes('茶馆') || value.includes('面包店')) {
       q('#busy').hidden=true;
-      add('div','model-error','Permission denied. Please check your account permissions and project settings.',result);
+      add('div','model-error','error\nPermission denied. Please check your account permissions and project settings.',result);
       if(value.includes('面包店')) add('div','output','今日新鲜出炉',result);
       const retry=add('button','','Rerun this turn',result);
       retry.name='rerun-button';

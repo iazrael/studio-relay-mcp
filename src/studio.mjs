@@ -752,7 +752,7 @@ export class Studio {
             if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
             if (/unusual activity/i.test(detail)) throw new Error('AI Studio 检测到异常活动，已暂停生成。');
             const rerun=visible(result,'button[name="rerun-button"]');
-            if (/^permission denied(?:[.\s]|$)/i.test(detail.trim())) {
+            if (/^(?:error\s+)?permission denied(?:[.\s]|$)/i.test(detail.trim())) {
               // 首次提交和重跑共用一个截止时间。绝不在恢复任务时重新进入此路径。
               if (rerunAt) {
                 if (Date.now()-rerunAt>=750) throw new Error(denied);
