@@ -48,3 +48,22 @@ test('批次遇到卡住的 submitted，有总等待上限且后续只查询',as
   assert.equal(calls.shift(),'flow_video');
   assert.ok(calls.length>0 && calls.every(x=>x==='job_status'));
 });
+
+test('原视频本地丢失或损坏，仅定向补下载一次，不重发生成',async()=>{
+  const args={request_id:'old'};
+  const calls=[];
+  const result=path=>({job_id:'old',kind:'flow_video',status:'complete',result:{path,clip_id:'same'}});
+  const restored=await runBatchJob(args,{clip_id:'same'},async(name,input)=>{
+    calls.push([name,input]);
+    return name==='job_status'?result('bad'):result('good');
+  },{checkOutput:r=>r.path==='good'});
+  assert.equal(restored.result.path,'good');
+  assert.deepEqual(calls,[['job_status',{request_id:'old',expected_flow:args}],['flow_download',{request_id:'old'}]]);
+  calls.length=0;
+  await assert.rejects(runBatchJob(args,{clip_id:'same'},async(name)=>{
+    calls.push(name);
+    return result('bad');
+  },{checkOutput:()=>false}),/仍不可用/);
+  assert.deepEqual(calls,['job_status','flow_download']);
+  await assert.rejects(runBatchJob(args,{clip_id:'other'},async()=>result('bad'),{checkOutput:()=>assert.fail()}),/素材 ID 不符/);
+});

@@ -7,6 +7,7 @@ import { resolve, join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runBatchJob } from './flow-job.mjs';
+import { artifactFingerprint } from '../src/artifact.mjs';
 import { flowInput } from '../src/server.mjs';
 import { root } from '../src/config.mjs';
 
@@ -81,7 +82,11 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
         if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
       }
       return call(name,input);
-    });
+    },{checkOutput:async(result,receipt)=>{
+      const actual=await artifactFingerprint(result?.path,{mp4:true});
+      const expected=result?.sha256 ?? receipt.sha256;
+      return Boolean(actual && (!expected || actual.sha256===expected));
+    }});
     if(!job.result.clip_id || (prev?.clip_id && prev.clip_id!==job.result.clip_id)) throw new Error('素材 ID 不符。');
     checkVideo(job.result.path);
     const data=readFileSync(job.result.path), sha256=hash(data);

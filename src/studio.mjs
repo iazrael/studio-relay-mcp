@@ -10,6 +10,7 @@ import { inspectNative } from './flow-native.mjs';
 import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
+import { artifactLimit, publishArtifact } from './artifact.mjs';
 
 const TIME = 7000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
@@ -250,7 +251,7 @@ async function imageViewer(page,result,r,action) {
   }
 }
 
-async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false) {
+async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false,flowArtifact) {
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
@@ -290,7 +291,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
     else if (context?.withDownload) await context.withDownload(scratch,capture);
     else await capture();
     const bytes=(await stat(tmp)).size;
-    if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
+    if (bytes > artifactLimit) throw new Error('下载超过 80 MB。');
     let format;
     if (audio) {
       const data=await readFile(tmp);
@@ -318,6 +319,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
     if (transparent) await requireTransparentPng(await readFile(tmp));
     await afterSave?.();
     const path=join(dir,id+'.'+format);
+    if(flowArtifact) return {...await publishArtifact(tmp,path,{mp4:video,image:!video,recovery:flowArtifact.recoveryFile}),format};
     // Never overwrite an older artifact, including when the user changed databases.
     try { await link(tmp,path); }
     catch (error) {
@@ -513,7 +515,7 @@ export class Studio {
       return await inspectNative(page,r,tool,input);
     } finally { await page.close(); }
   }
-  async runFlowJob(job,args,plan,markSubmitted,stage,confirmResult,recovery) {
+  async runFlowJob(job,args,plan,markSubmitted,stage,confirmResult,recovery,recoveryFile) {
     const r=flowRecipe(this.config,job.kind,args,plan);
     if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
     const [input]=await uploadFiles(this.root,!recovery && args.start_frame?[args.start_frame]:[]);
@@ -532,8 +534,8 @@ export class Studio {
     const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
       protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
       frame,
-      saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context),
-      saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true),
+      saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,false,{recoveryFile}),
+      saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true,{recoveryFile}),
     });
     if (this.context===context && context.reclaimPage) {
       context.reclaimPage(page);this.pages.set(key,page);

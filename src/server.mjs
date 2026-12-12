@@ -68,8 +68,8 @@ const errorReply=error=>{
     ? error.message : '本地任务操作失败，请检查配置与存储。';
   return wrap({error:message},true);
 };
-const safeReply=call=>{
-  try { return wrap(call()); }
+const safeReply=async call=>{
+  try { return wrap(await call()); }
   catch (error) { return errorReply(error); }
 };
 function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references,reference_jobs,options}) {
@@ -129,7 +129,7 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
       catch(error) { return errorReply(error); }
     });
   for(const name of ['flow_reconcile','flow_download']) server.registerTool(name,{
-    description:name==='flow_reconcile'?'核对原任务跟踪标记或已确认 ID，匹配后下载，绝不生成。':'只补下载原任务已确认 ID 的视频。',
+    description:name==='flow_reconcile'?'核对原任务跟踪标记或已确认 ID，匹配后下载，绝不生成。':'只补下载原 Flow 任务已确认的产物，不重新生成或编辑。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
   },({request_id})=>safeReply(()=>queue().recoverFlow(request_id,name==='flow_download')));
   return server;

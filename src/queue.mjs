@@ -1,23 +1,32 @@
 import { flowRecipe } from './flow.mjs';
-import { existsSync } from 'node:fs';
+import { artifactFingerprint } from './artifact.mjs';
 import { acquire, Store } from './store.mjs';
 import { resolveJobPlan } from './config.mjs';
 import { Studio } from './studio.mjs';
 
 const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载产物'};
 
-const service=kind=>kind.startsWith('flow_')?'Flow':'AI Studio';
+const isFlow=kind=>kind.startsWith('flow_');
+const service=kind=>isFlow(kind)?'Flow':'AI Studio';
+function exactFlowArtifact(kind,proof) {
+  if(kind==='flow_video') return Boolean(proof?.clip_id);
+  if(kind==='flow_image') return proof?.kind===kind && Boolean(proof.image_id);
+  if(kind==='flow_trim') return proof?.kind===kind && Boolean(proof.scene_id && proof.revision);
+  return false;
+}
+const canRetry=(kind,proof)=>Boolean(proof)
+  && (!isFlow(kind) || kind==='flow_video' || exactFlowArtifact(kind,proof));
 
 const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 function view(job) {
-  const {browserResult,...result}=JSON.parse(job.result ?? '{}');
+  const {browserResult,recoveryFile,...result}=JSON.parse(job.result ?? '{}');
   const resume=job.state==='held'?'submit_same_request':job.state==='download_held'?'job_retry_download':null;
   return {
     job_id:job.id,kind:job.kind,status:resume?'paused':job.state==='download_queued'?'queued':job.state,
     ...(resume?{resume_action:resume}:{}),
     effective:publicPlan(JSON.parse(job.plan)),
     ...(job.error ? {error:job.error} : {}),
-    ...(browserResult && job.state==='uncertain' ? {download_retryable:true} : {}),
+    ...(canRetry(job.kind,browserResult) && job.state==='uncertain' ? {download_retryable:true} : {}),
     ...(job.state==='complete' ? {result} : {}),
   };
 }
@@ -81,26 +90,43 @@ export class JobQueue {
   }
   recoverFlow(id,downloadOnly) {
     const job=this.db.get(id);
-    if(job?.kind!=='flow_video') throw new Error('需要原 Flow 视频任务编号。');
-    if(downloadOnly && job.state==='complete') {
-      if(this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
-      const {path,browserResult}=JSON.parse(job.result);
-      if(existsSync(path)) return view(job);
-      if(!browserResult?.clip_id) throw new Error('原任务缺少已确认的视频 ID，无法补下载。');
-      this.db.set(id,'download_queued',{browserResult});
-      this.schedule();
-      return this.status(id);
-    }
-    if(downloadOnly && job.state!=='complete' && !JSON.parse(job.result??'{}').browserResult?.clip_id)
-      throw new Error('缺少已确认的视频 ID，请先核对原任务。');
+    if(!job || !isFlow(job.kind) || (!downloadOnly && job.kind!=='flow_video'))
+      throw new Error(downloadOnly?'需要原 Flow 任务编号。':'需要原 Flow 视频任务编号。');
+    const {browserResult}=JSON.parse(job.result??'{}');
+    if(downloadOnly && job.state==='complete') return this.repairCompleted(job);
+    if(downloadOnly && !exactFlowArtifact(job.kind,browserResult))
+      throw new Error('原任务缺少已确认的 Flow 产物证据，请先核对原任务。');
     return this.retryDownload(id);
+  }
+  async repairCompleted(job) {
+    if(this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
+    const {path,bytes,sha256,browserResult}=JSON.parse(job.result);
+    let local;
+    try { local=await artifactFingerprint(path,{mp4:job.kind!=='flow_image',image:job.kind==='flow_image'}); }
+    catch { throw new Error('无法读取原产物，请检查本地文件权限。'); }
+    if(this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
+    const current=this.db.get(job.id);
+    // Hashing is asynchronous. A second recovery may have already enqueued or
+    // completed this same job; never queue another download from a stale row.
+    if(current.state!==job.state || current.result!==job.result) return view(current);
+    if(local && (bytes===undefined || bytes===local.bytes) && (!sha256 || sha256===local.sha256)) {
+      // Legacy jobs have no cryptographic receipt. Report presence only; do
+      // not turn verification of that legacy file into original provenance.
+      return view(job);
+    }
+    if(!exactFlowArtifact(job.kind,browserResult)) throw new Error('原任务缺少已确认的 Flow 产物证据，不能补下载。');
+    this.db.set(job.id,'download_queued',{browserResult,recoveryFile:{sha256,bytes}});
+    this.schedule();
+    return this.status(job.id);
   }
   retryDownload(id) {
     if (this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
     const job=this.db.get(id);
     if (!job) throw new Error('没有找到这个任务。');
-    if (['complete','download_queued'].includes(job.state) || (job.state==='submitted' && JSON.parse(job.result ?? '{}').browserResult)) return view(job);
-    if (!['uncertain','download_held'].includes(job.state) || !JSON.parse(job.result ?? '{}').browserResult) throw new Error('没有已确认的网页产物可补下载。');
+    if(job.state==='complete' && isFlow(job.kind)) return this.repairCompleted(job);
+    const {browserResult}=JSON.parse(job.result ?? '{}');
+    if (['complete','download_queued'].includes(job.state) || (job.state==='submitted' && browserResult)) return view(job);
+    if (!['uncertain','download_held'].includes(job.state) || !canRetry(job.kind,browserResult)) throw new Error('没有已确认的网页产物可补下载。');
     this.db.set(id,'download_queued',JSON.parse(job.result));
     this.schedule();
     return this.status(id);
@@ -127,18 +153,20 @@ export class JobQueue {
         this.db.set(job.id,'blocked',null,this.paused.get(provider));
         continue;
       }
-      let browserResult=retry ? JSON.parse(job.result).browserResult : undefined;
-      if (retry) { submitted=true; this.db.set(job.id,'submitted',{browserResult}); }
+      const {browserResult:previousProof,recoveryFile}=retry ? JSON.parse(job.result) : {};
+      let browserResult=previousProof;
+      const privateResult=()=>({browserResult,recoveryFile});
+      if (retry) { submitted=true; this.db.set(job.id,'submitted',privateResult()); }
       else this.db.set(job.id,'preparing');
       try {
         const args=JSON.parse(job.args);
         const plan=JSON.parse(job.plan);
         const confirm=confirmed=>{
           browserResult=confirmed;
-          this.db.set(job.id,'submitted',{browserResult});
+          this.db.set(job.id,'submitted',privateResult());
         };
-        const result=retry && job.kind==='flow_video'
-          ? await this.studio.runFlowJob(job,args,plan,undefined,stage,confirm,browserResult)
+        const result=retry && isFlow(job.kind)
+          ? await this.studio.runFlowJob(job,args,plan,undefined,stage,confirm,browserResult,recoveryFile)
           : retry
           ? await this.studio.retryDownload(job,args,plan,browserResult,stage)
           : await this.studio.run(job,args,plan,this.db,proof=>{
@@ -148,14 +176,14 @@ export class JobQueue {
             submitted=true;
           },stage,confirm);
         stage('complete');
-        this.db.set(job.id,'complete',{...result,...(job.kind==='flow_video'?{browserResult}:{}),timings_ms:timings});
+        this.db.set(job.id,'complete',{...result,...(isFlow(job.kind)?{browserResult}:{}),timings_ms:timings});
       } catch (error) {
         const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
           ? error.message : '网页控件或浏览器操作未完成，请检查当前页面。';
         if(/异常活动|配额|速率限制|额度提示|套餐限制|模型请求被拒绝|当前账号无法使用指定模型/.test(message)) {
           this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
         }
-        this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?{browserResult}:null,stages[phase]+'：'+message);
+        this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():null,stages[phase]+'：'+message);
       }
     }
   }

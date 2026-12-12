@@ -494,3 +494,37 @@ test('MCP 重启时历史排队任务须明确指定原号，状态查询绝不�
   assert.equal((await status(c,'a')).status,'paused');
   assert.deepEqual((await clicks(home)).map(c=>c.input),['b']);
 });
+
+test('Flow 补下载在 MCP 返回已核对成片，坏文件且无证据时报错',async()=>{
+  const {Store}=await import('../src/store.mjs');
+  const {artifactFingerprint}=await import('../src/artifact.mjs');
+  const home=await mkdtemp(join(root,'artifact-'));
+  function box(type,payload) {
+    const head=Buffer.alloc(8);
+    head.writeUInt32BE(payload.length+8);
+    head.write(type,4);
+    return Buffer.concat([head,payload]);
+  }
+  const data=Buffer.concat([box('ftyp',Buffer.from('isom0000')),box('moov',Buffer.from([1])),box('mdat',Buffer.from([2]))]);
+  const path=join(home,'same.mp4'), corrupt=join(home,'other.mp4');
+  await writeFile(path,data);
+  await writeFile(corrupt,data.subarray(0,-1));
+  const identity=await artifactFingerprint(path,{mp4:true});
+  const db=new Store(home);
+  try {
+    for(const [id,file] of [['good-file',path],['bad-file',corrupt]]) {
+      db.submit('flow_video',{request_id:id},()=>({
+        modelId:'lite',thinkingLevel:null,timeoutMs:1000,downloadTimeoutMs:1000,temporaryChat:false,
+      }));
+      db.set(id,'complete',{path:file,format:'mp4',...identity});
+    }
+  } finally {db.close();}
+  const c=await start(home);
+  const verified=await c.tool('flow_download',{request_id:'good-file'});
+  assert.equal(verified.structuredContent.status,'complete');
+  assert.equal(verified.structuredContent.result.sha256,identity.sha256);
+  const refused=await c.tool('flow_download',{request_id:'bad-file'});
+  assert.equal(refused.isError,true);
+  assert.match(refused.structuredContent.error,/缺少已确认/);
+  assert.deepEqual(await clicks(home),[]);
+});

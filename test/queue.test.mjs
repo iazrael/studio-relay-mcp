@@ -172,7 +172,7 @@ test('重启后按原证据核对 Flow，丢失文件可补下载，绝不调用
         assert.equal(q.status('test',input).job_id,'test');
         assert.throws(()=>q.status('test',{...input,model:'other'}),/参数不匹配/);
         if(!download) assert.throws(()=>q.recoverFlow('test',true),/缺少/);
-        q.recoverFlow('test',download);
+        await q.recoverFlow('test',download);
         await q.worker;
         assert.equal(q.status('test').status,'complete');
         assert.equal(q.status('test').result.browserResult,undefined);
