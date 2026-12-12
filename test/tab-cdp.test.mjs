@@ -43,7 +43,8 @@ function fixtureScript() {
       };
       return;
     }
-    add('div','output','fixture result',result);
+    const output=add('div','output','桂花香气',result);
+    setTimeout(()=>{output.textContent='桂花香气融入燕麦奶，尾韵清甜。';},450);
     add('button','done','Copy',result);
     q('#busy').hidden=true;
   };
@@ -139,6 +140,7 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal(pa.status,'uncertain',pa.error);
   const original=await pageFor(a.prompt);
   const id=await targetId(original);
+  config.timeoutMs=4000;
   const pb=await submit(first,b);
   assert.equal(pb.status,'complete',pb.error);
   const completedB=await pageFor(b.prompt);
@@ -165,6 +167,7 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   await completedB.close();
   const resumed=await submit(second,c);
   assert.equal(resumed.status,'complete',resumed.error);
+  assert.equal(resumed.result.text,'桂花香气融入燕麦奶，尾韵清甜。');
   assert.equal(await (await pageFor(c.prompt)).evaluate(()=>window.testClicks),1);
   assert.equal(await original.evaluate(()=>window.testClicks),1);
   assert.equal(await manual.evaluate(()=>window.manualMarker),true);

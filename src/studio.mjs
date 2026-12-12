@@ -727,7 +727,7 @@ export class Studio {
       else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
       const deadline=Date.now()+plan.timeoutMs;
       const startDeadline=Math.min(deadline,Date.now()+15000);
-      let started=false;
+      let started=false,lastAnswer,stableSince;
       while (Date.now()<deadline) {
         // HTTP 拒绝本身不允许重试，留出时间等当前轮的网页错误落定。
         if (generationError && (generationError!==denied || !r.resultError || Date.now()-deniedAt>=3000)) {
@@ -808,7 +808,15 @@ export class Studio {
               if (job.kind==='draw') browserResult.imageKey=await imageProof(result,r);
               if (isDiscuss) {
                 const value=norm(await text(r.output ? await one(result,r.output) : result));
-                if (!value) throw new Error('回复是空的。');
+                // 真站可能在正文流式渲染结束前就显示评价按钮。
+                if (value!==lastAnswer) {
+                  lastAnswer=value;
+                  stableSince=Date.now();
+                }
+                if (!value || Date.now()-stableSince<1000) {
+                  await sleep(250,undefined,{signal:this.stop.signal});
+                  continue;
+                }
                 const thinking=r.thinkingLevel ? {thinkingLevel:thinkingLabels[r.thinkingLevel][0]} : {};
                 if (resumable) db.saveSession(args.session,url);
                 return {...output,text:value,...thinking,browserResult};
@@ -819,6 +827,7 @@ export class Studio {
             }
           }
         }
+        lastAnswer=undefined;
         if (!started && Date.now()>=startDeadline) throw new Error('未观察到网页开始生成；请核对原标签页，勿重复提交。');
         await sleep(250,undefined,{signal:this.stop.signal});
       }
