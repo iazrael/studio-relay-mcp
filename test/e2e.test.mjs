@@ -419,10 +419,44 @@ test('同编号已有同内容文件时恢复结果，有冲突时保留旧文�
   assert.equal(await readFile(join(output,'conflict.png'),'utf8'),'preexisting');
 });
 
-test('TTS 生成请求被拒时立即报告权限错误', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+test('TTS 生成请求被拒时自动重跑一次成功', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'tts-retry-ok');
+  const c=await start(home);
+  await c.tool('tts',{request_id:'retry-ok',text:'TTS_RETRY_OK'});
+  await wait(c,'retry-ok','complete');
+  assert.equal((await clicks(home)).length,2);
+});
+
+test('TTS 生成请求被拒时重跑一次仍失败则报权限错误', {skip:process.env.TEST_BROWSER==='1'},async()=>{
   const home=join(root,'tts-denied');
   const c=await start(home);
   await c.tool('tts',{request_id:'denied',text:'TTS_DENIED'});
   assert.match((await wait(c,'denied','uncertain')).error,/模型请求被拒绝/);
+  assert.equal((await clicks(home)).length,2);
+});
+
+test('TTS 音频完成后迟到的拒绝不重按，照常交付', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'tts-late-deny');
+  const c=await start(home);
+  await c.tool('tts',{request_id:'late',text:'TTS_LATE_DENY'});
+  await wait(c,'late','complete');
   assert.equal((await clicks(home)).length,1);
+});
+
+test('参考图上传处理慢时等待其完成再提交', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'slow-upload');
+  await mkdir(join(home,'inputs'),{recursive:true});
+  await writeFile(join(home,'inputs','slow-ref.png'),Buffer.from(png,'base64'));
+  const c=await start(home);
+  await c.tool('draw',{request_id:'slow-up',prompt:'a cloud',references:['slow-ref.png']});
+  await wait(c,'slow-up','complete');
+  assert.deepEqual((await clicks(home))[0].names,['slow-ref.png']);
+});
+
+test('draw 瞬时生成错误等轮次落定后重跑一次成功', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'draw-retry');
+  const c=await start(home);
+  await c.tool('draw',{request_id:'draw-retry',prompt:'DRAW_RETRY_OK'});
+  await wait(c,'draw-retry','complete');
+  assert.equal((await clicks(home)).length,2);
 });

@@ -20,7 +20,19 @@ async function one(p,s) {
   if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+s+'。');
   return loc;
 }
-const click=el=>el.click({timeout:wait});
+// 拟人化点击：悬停、随机停顿、落点在中央区域抖动、随机收尾停顿，避免机器式无缝连点。
+const rand=(min,max)=>min+Math.floor(Math.random()*(max-min+1));
+const breathe=(signal,min,max)=>sleep(rand(min,max),undefined,{signal}).catch(()=>{});
+const click=async(el,signal)=>{
+  const box=await el.boundingBox({timeout:wait}).catch(()=>null);
+  if(box) {
+    await el.hover({timeout:wait}).catch(()=>{});
+    await breathe(signal,150,480);
+    await el.click({position:{x:Math.max(1,Math.round(box.width*(0.3+Math.random()*0.4))),
+      y:Math.max(1,Math.round(box.height*(0.3+Math.random()*0.4)))},timeout:wait});
+  } else await el.click({timeout:wait});
+  await breathe(signal,300,1100);
+};
 const bodyText=(el)=>el.innerText({timeout:wait});
 async function until(callback,{timeoutMs=wait,signal,error}={}) {
   const deadline=Date.now()+timeoutMs;
@@ -260,7 +272,16 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   await generationSettings(page,args,true);
   if(frame) await attachFrame(page,frame,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
-  await prompt.fill(sent,{timeout:wait});
+  // 拟人化输入：点入输入框后分多段插入文本，段间随机停顿，替代一次性 fill。
+  await prompt.click({timeout:wait});
+  await breathe(signal,300,800);
+  for (let i=0;i<sent.length;) {
+    const take=Math.min(sent.length-i,rand(14,60));
+    await page.keyboard.insertText(sent.slice(i,i+take));
+    i+=take;
+    if(i<sent.length) await breathe(signal,120,520);
+  }
+  await breathe(signal,400,1200);
   const summary=await generationSettings(page,args,false);
   await assertProject(page,r);
   const current=priorMedia(await gallery(page));

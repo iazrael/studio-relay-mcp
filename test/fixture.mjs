@@ -14,7 +14,7 @@ const origin='https://aistudio.google.com';
 const audio={...ui,opener:'#open',download:'a.download'};
 export const config={timeoutMs:9000,
   discuss:{...ui,newUrl:origin+'/prompts/new_chat',sessionPath:'^/prompts/s-[a-z0-9]+$'},
-  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',imageViewer:{image:'img',dialog:'#viewer',download:'#viewer-download',close:'#viewer-close'},fileInput:'#files',attachments:'.attachment'},
+  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',imageViewer:{image:'img',dialog:'#viewer',download:'#viewer-download',close:'#viewer-close'},fileInput:'#files',attachments:'.attachment',attachmentsBusy:'.attachment-loading',resultError:'.model-error'},
   tts:{...audio,newUrl:origin+'/generate-speech'},
   lyria:{...audio,newUrl:origin+'/new_music'}
 };

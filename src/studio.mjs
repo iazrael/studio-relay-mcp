@@ -344,10 +344,14 @@ async function audioProof(result) {
 
 async function waitForRun(page,r) {
   const until=Date.now()+TIME;
+  // 参考图上传处理可能明显超过 7 秒（实测约 11 秒+），busy 态单独放宽到 90 秒。
+  const busyUntil=Date.now()+90000;
   const run=await one(page,r.run);
   for (;;) {
     await checkPage(page,r);
-    if ((!r.attachmentsBusy || !await visible(page,r.attachmentsBusy).count()) && await run.isEnabled({timeout:TIME})) return run;
+    const busy=r.attachmentsBusy && await visible(page,r.attachmentsBusy).count()>0;
+    if (!busy && await run.isEnabled({timeout:TIME})) return run;
+    if (busy && Date.now()>=busyUntil) throw new Error('参考图附件长时间未完成上传，未发送生成。');
     if (Date.now()>=until) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
     await sleep(100);
   }
@@ -647,10 +651,31 @@ export class Studio {
       if (r.submitMethod==='button') await button.click({timeout:TIME});
       else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
       const deadline=Date.now()+plan.timeoutMs;
-      const startDeadline=Math.min(deadline,Date.now()+15000);
+      let startDeadline=Math.min(deadline,Date.now()+15000);
       let started=false;
+      let rerunUsed=false;
+      // Google 偶发以 401/403 拒绝首次 GenerateContent：在错误轮点「Rerun this turn」
+      // （没有该按钮的编辑器则重按 Run）重试一次，仍失败才报错。配额类错误不重试。
+      const rerunGenerate=async message=>{
+        if (rerunUsed) throw new Error(message);
+        // 音频已有完整产物时，迟到的拒绝不再重按（会触发整段二次生成并替换音频），
+        // 忽略并继续等待；仅有错误卡或尚未开始时才重按重来。
+        if (audio && await results.count()>beforeResult) {
+          const last=results.nth(await results.count()-1);
+          if (await visible(last,r.done).count()) { generationError=null; return; }
+        }
+        rerunUsed=true;
+        generationError=null;
+        const rerun=visible(page,'button[name="rerun-button"]').last();
+        if (await rerun.count()) {
+          await rerun.click({timeout:TIME,force:true});
+        } else if (r.submitMethod==='button') await button.click({timeout:TIME});
+        else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
+        startDeadline=Math.min(deadline,Date.now()+15000);
+        await sleep(250,undefined,{signal:this.stop.signal});
+      };
       while (Date.now()<deadline) {
-        if (generationError) throw new Error(generationError);
+        if (generationError) await rerunGenerate(generationError);
         await checkPage(page,r,true);
         if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
         const uc=users ? await users.count() : 0;
@@ -664,9 +689,11 @@ export class Studio {
           if (users && norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
           if (r.resultError && await visible(result,r.resultError).count()) {
             const detail=await text(visible(result,r.resultError).first());
-            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
             if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
-            throw new Error('AI Studio 返回生成错误。');
+            // 权限类与瞬时错误都等轮次落定（rerun 按钮出现）再重跑一次；轮次仍在生成时继续等待。
+            const rejected=/permission denied|not authorized|access denied/i.test(detail);
+            const rerun=visible(result,'button[name="rerun-button"]');
+            if (await rerun.count()) await rerunGenerate(rejected?'模型请求被拒绝，请检查当前账号和项目权限。':'AI Studio 返回生成错误。');
           }
           if (!busy && await visible(result,r.done).count()===1) {
             const media=audio ? await audioProof(result) : null;

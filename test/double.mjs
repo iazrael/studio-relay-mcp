@@ -23,7 +23,7 @@ export async function launchDouble(root) {
     const pageId=randomUUID();
     let viewer, failedViewer=false;
     const responseListeners=new Set();
-    let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded;
+    let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded, deniedOnce=false, lastSubmitted='', drawRetried=false, uploadBusyUntil=0;
     const withOptions=process.env.FIXTURE_OPTIONS==='1';
     let background='Opaque', ratio='1:1', voice='Mako', query='', system='';
     const item=(value)=>({text:value});
@@ -49,16 +49,23 @@ export async function launchDouble(root) {
     })});
     class Locator {
       constructor(read) { this.read=read; }
-      filter() { return this; }
+      filter(pred) {
+        if (!pred) return this;
+        const {hasText}=pred;
+        if (!hasText) return this;
+        return new Locator(()=>this.read().filter(r=>typeof hasText==='string'?(r.text||'').includes(hasText):hasText.test?.(r.text)));
+      }
       count() { return this.read().length; }
       nth(index) { return new Locator(()=>this.read().slice(index,index+1)); }
       first() { return this.nth(0); }
+      last() { return new Locator(()=>this.read().slice(-1)); }
+      async hover() {}
       async waitFor({state}={}) { if (state==='hidden' ? this.count() : !this.count()) throw new Error('missing locator'); }
       innerText() { return this.read()[0].text; }
       allInnerTexts() { return this.read().map(r=>r.text); }
       evaluate(fn,arg) { return fn(this.read()[0]?.node?.() ?? {value:draft},arg); }
       fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value; }
-      setInputFiles(files) { refs=files.map(f=>f.name); }
+      setInputFiles(files) { refs=files.map(f=>f.name); if (files[0]?.name?.startsWith('slow-')) uploadBusyUntil=Date.now()+2000; }
       async click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
       isEnabled() { return this.read()[0]?.enabled !== false && Boolean(this.count()); }
       press(key) {
@@ -69,6 +76,9 @@ export async function launchDouble(root) {
         return new Locator(()=>this.read().flatMap(r=>{
           if (selector==='.output') return [item(r.text)];
           if (selector==='.done' && r.done) return [item('Done')];
+          if (selector==='.model-error' && r.errorText) return [item(r.errorText)];
+          if (selector==='button[name="rerun-button"]' && r.rerun) return [{text:'Rerun',click:()=>{draft=r.input;return submit('rerun');}}];
+          if (selector==='.voice-option' && r.text==='voice-menu' && menu==='voice') return ['Bodi','Lumi','Fola'].map(x=>({text:x,click:()=>{voice=x;menu=false;}}));
           if (selector==='audio' && r.done && audio) return [{node:()=>({src:r.src,readyState:4,duration:r.duration})}];
           if (selector==='img' && r.done && drawing) return [{node:()=>({src:'data:image/png;base64,'+png}),click:async()=>{viewer=r;await viewerEvent('open');}}];
           if (selector==='a.download' && r.done) return [downloadRow(r)];
@@ -79,10 +89,36 @@ export async function launchDouble(root) {
       }
     }
     async function submit(method) {
-      const input=draft, names=refs.slice();
+      const input=method==='rerun'?lastSubmitted:draft, names=refs.slice();
+      if (method!=='rerun') lastSubmitted=input;
       const applied=withOptions?{background,ratio,voice,system}:undefined;
       await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names,page:pageId,method,...(applied?{applied}:{})})+'\n');
       if (closed) return;
+      if (input==='TTS_LATE_DENY') {
+        // 生成已完成，迟到的 403：工具应忽略并照常交付（不重按）。
+        results.push({text:'partial',done:true,input,src:randomUUID(),duration:0.1});
+        for (const listener of responseListeners) listener({
+          status:()=>403,
+          url:()=>'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent',
+        });
+        return;
+      }
+      if (input==='DRAW_RETRY_OK' && !drawRetried) {
+        // 瞬时生成错误：带 rerun 按钮的错误轮，重跑后替换为正常结果。
+        drawRetried=true;
+        busy=true; users.push(input);
+        results.push({text:'Model returned an error',done:false,rerun:true,errorText:'Model returned an error',input});
+        return;
+      }
+      if (input==='TTS_RETRY_OK' && !deniedOnce) {
+        deniedOnce=true;
+        results.push({text:'Permission denied',done:false,rerun:true,input});
+        for (const listener of responseListeners) listener({
+          status:()=>403,
+          url:()=>'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent',
+        });
+        return;
+      }
       if (input==='TTS_DENIED') {
         for (const listener of responseListeners) listener({
           status:()=>403,
@@ -94,9 +130,14 @@ export async function launchDouble(root) {
       if (!drawing && !audio && new URL(url).pathname.endsWith('/new_chat')) url=url.replace(/new_chat(?=\?|$)/,'s-'+randomUUID().replaceAll('-',''));
       if (!audio) draft='';
       refs=[];
-      busy=true; users.push(input);
-      const row={text:'partial',done:input==='STREAMING_AUDIO',input,src:'placeholder',duration:0.01};
-      results.push(row);
+      busy=true;
+      const rerunning=method==='rerun';
+      if (!rerunning) users.push(input);
+      // 重跑会替换原错误轮，而不是追加新结果
+      const prev=results[results.length-1];
+      const row=(rerunning && prev && prev.rerun && !prev.done) ? prev : {text:'partial',done:input==='STREAMING_AUDIO',input,src:'placeholder',duration:0.01};
+      if (row===prev) { row.rerun=false; delete row.errorText; }
+      if (row!==prev) results.push(row);
       if (input==='CUT_AFTER_CLICK') return;
       setTimeout(async()=>{
         if (closed) return;
@@ -116,7 +157,7 @@ export async function launchDouble(root) {
         url=target; drawing=url.includes('/images/');
         audio=url.includes('/generate-speech')?'tts':url.includes('/new_music')?'lyria':null;
         editor=false; thinking='Low'; menu=false; refs=[]; draft=''; busy=false;
-        background='Opaque'; ratio='1:1'; voice='Mako'; query=''; system='';
+        background='Opaque'; ratio='1:1'; voice='Mako'; query=''; system=''; deniedOnce=false; lastSubmitted=''; drawRetried=false; uploadBusyUntil=0;
         users=(threads[url]||[]).map(r=>r[0]);
         results=(threads[url]||[]).map(r=>({text:r[1],done:true}));
       },
@@ -131,7 +172,7 @@ export async function launchDouble(root) {
           '#system':[{node:()=>({value:system}),fill:value=>{system=value;}}],
 
           '#prompt':!audio || editor ? [{...item(draft),press:()=>submit('shortcut')}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>{if(audio==='lyria')return submit('button');throw new Error('generation must use the editor shortcut');}}], '.user':users.map(item),
-          '.result':results,'#viewer':viewer?[viewer]:[], '#busy':busy?[item('busy')]:[],
+          '.result':results,'button[name="rerun-button"]':results.flatMap(r=>r.rerun?[{text:'Rerun',click:()=>submit('rerun')}]:[]),'#viewer':viewer?[viewer]:[], '#busy':busy?[item('busy')]:[], '.attachment-loading':Date.now()<uploadBusyUntil?[item('Loading')]:[], '.voice-current':[{text:voice,node:()=>({innerText:voice})}], '.voice-menu':menu==='voice'?[{text:'voice-menu'}]:[], '.voice-option':menu==='voice'?['Bodi','Lumi','Fola'].map(x=>({text:x,click:()=>{voice=x;menu=false;}})):[], '.voice-commit-btn':[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);
       },
