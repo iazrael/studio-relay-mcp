@@ -286,7 +286,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   await checkBlocker(page);
   const proof={resolution:summary.resolution,...(tag?{tag,before:[...originalCards].map(fingerprint)}:{})};
   markSubmitted(tag?proof:undefined); protect(); stage('generate');
-  await click(generate);
+  await generate.click({timeout:wait,steps:10});
   const result=await until(async()=>{
     await assertProject(page,r);
     const cards=await gallery(page);
@@ -431,7 +431,7 @@ export async function runNativeImage(context) {
   await assertProject(page,r);
   signal?.throwIfAborted();
   markSubmitted(); protect(); stage('generate');
-  await click(generate);
+  await generate.click({timeout:wait,steps:10});
   const image_id=await until(async()=>{
     await assertProject(page,r);
     const current=await ids();
@@ -718,7 +718,7 @@ export async function runNativeTrim(context) {
   const newScene=item(page,/New scene/);
   await newScene.waitFor({timeout:wait});
   markSubmitted();protect();stage('generate');
-  await click(newScene);
+  await newScene.click({timeout:wait,steps:10});
   const title=await until(async()=>{
     await assertProject(page,r);
     const current=await sceneTitles();

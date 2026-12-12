@@ -72,7 +72,7 @@ if (${speech}) q('#prompt').addEventListener('keydown',event=>{
   event.preventDefault();
   void submit('shortcut');
 });
-else q('#run').onclick=()=>submit('button');
+q('#run').onclick=()=>submit('button');
 </script>`;
 }
 function html(draw,wrong,neon,modelId) { return `<!doctype html>
@@ -115,9 +115,12 @@ for (const pair of turns) {
  box.append(el('button','done','Copy'));
  history.append(box);
 }
-prompt.addEventListener('keydown',async event=>{
+prompt.addEventListener('keydown',event=>{
   if (event.key!=='Enter' || !event.${process.platform==='darwin'?'metaKey':'ctrlKey'} || event.repeat || run.disabled) return;
   event.preventDefault();
+  run.click();
+});
+run.onclick=async()=>{
   const input=prompt.value, names=files?Array.from(files.files).map(f=>f.name):[];
   if (!input) return;
   await window.recordClick({input,names,page});
@@ -171,7 +174,7 @@ prompt.addEventListener('keydown',async event=>{
     }
     busy.hidden=true; run.disabled=false;
   },350);
-});
+};
 </script>`; }
 export async function launchFixture(root) {
   const context=await chromium.launchPersistentContext(join(root,'fixture-chrome'),{

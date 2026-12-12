@@ -52,18 +52,23 @@ export class TabSlots {
   }
   async locate(context,row) {
     if(!row.target || context.epoch!==row.epoch) return;
-    try {
-      const page=await context.targetPage(row.target);
-      if(page===null) this.db.releaseGone(row);
-      return page;
-    } catch { return undefined; }
+    let page;
+    try { page=await context.targetPage(row.target); }
+    catch(error) {
+      console.warn('无法核实标签页，保留登记',row.kind,row.slot,error.name);
+      return;
+    }
+    if(page===null) this.db.releaseGone(row);
+    return page;
   }
-  async retire(context,row,page,candidate=false) {
+  async retire(context,row,page,candidateUrl=null) {
+    const candidate=candidateUrl!==null;
     if(!page || row.phase!=='bound' || context.epoch!==row.epoch) return false;
     if(!candidate && (row.active || this.db.tabHold(row))) return false;
     try {
       if(!candidate) await this.verify(page,this.db.get(row.job_id));
       if(await context.pageId(page)!==row.target || page.isClosed()) return false;
+      if(candidate && page.url()!==candidateUrl) return false;
       if(!candidate && (this.db.tabHold(row) || page.url()!==JSON.parse(this.db.get(row.job_id).result).browserResult.url))
         return false;
       if(!this.db.tabPhase(row,'closing','正在确认原标签页已关闭')) return false;
@@ -133,8 +138,13 @@ export class TabSlots {
     const retryInit=state==='uncertain' && candidate?.recovery && !candidate.accepted;
     if(candidate && candidate.row.job_id===job.id && (state==='blocked' || retryInit)) {
       const {row,page,url}=candidate;
-      const clean=(!candidate.navigated && page.url()==='about:blank') || (page.url()===url && await this.pristine(page,job).catch(()=>false));
-      if(clean && await this.retire(candidate.context,row,page,true)) return;
+      const expected=page.url();
+      let clean=!candidate.navigated && expected==='about:blank';
+      if(expected===url) {
+        try { clean=await this.pristine(page,job,candidate.baseline); }
+        catch(error) { console.warn('候选页内容无法核实，保留页面',row.kind,row.slot,error.name); }
+      }
+      if(clean && await this.retire(candidate.context,row,page,expected)) return;
       if(!retryInit || page.url()!==url) this.db.tabPhase(row,'unknown','候选页初始化未完成，请人工核实');
     }
     if(context && state==='complete') await this.reconcile(context,job.kind);

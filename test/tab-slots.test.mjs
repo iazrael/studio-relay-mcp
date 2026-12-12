@@ -334,3 +334,81 @@ test('面板关闭不能证明未编辑；无法只读核对的隐藏文本须�
   assert.equal(original.isClosed(),false);
   assert.match(db.tabDiagnostics().tabs[0].reason,/system_instructions/);
 });
+
+test('候选页在最后一次 target 核对时跳转，保留新页面',async t=>{
+  const {browser,run,db}=await fixture(t);
+  const create=browser.newPage;
+  browser.newPage=()=>{
+    const page=create(),goto=page.goto;
+    page.goto=()=>{throw new Error('导航失败');};
+    let reads=0;
+    browser.pageId=p=>{
+      if(++reads===2) goto('https://aistudio.google.com/prompts/manual');
+      return p.pageId;
+    };
+    return page;
+  };
+  assert.equal((await run('discuss','manual','shop','为社区咖啡店写一份周末营业公告')).status,'blocked');
+  assert.equal(browser.pages().length,1);
+  assert.equal(db.tabs()[0].phase,'unknown');
+});
+
+test('确认关闭实例后清除本实例登记，保留其他实例及任务',async t=>{
+  const {queue,db,run}=await fixture(t);
+  db.reserveTab('other','tts','tts:named:keep','other');
+  assert.equal((await run('discuss','menu','shop','给桂花拿铁写一行菜单介绍')).status,'complete');
+  await queue.closeBrowser();
+  assert.deepEqual(db.tabs().map(r=>r.epoch),['other']);
+  assert.equal(db.get('menu').state,'complete');
+});
+
+test('独立连接同时争抢最后一槽，只有一个预留成功',{timeout:8000},async t=>{
+  const { Worker }=await import('node:worker_threads');
+  const { once }=await import('node:events');
+  const home=await mkdtemp(join(tmpdir(),'relay-contend-'));
+  const db=new Store(home);
+  const workers=[];
+  t.after(async()=>{
+    await Promise.all(workers.map(w=>w.terminate()));
+    db.close();
+    await rm(home,{recursive:true,force:true});
+  });
+  db.bindTab(db.reserveTab('epoch','tts','a','a'),'first');
+  for(const id of ['b','c']) {
+    const worker=new Worker(`
+      const {parentPort,workerData}=require('node:worker_threads');
+      import(workerData.url).then(({Store})=>{
+        const db=new Store(workerData.home);
+        parentPort.once('message',()=>{
+          const row=db.reserveTab('epoch','tts',workerData.id,workerData.id);
+          db.close();
+          parentPort.postMessage(row?.slot);
+        });
+        parentPort.postMessage('ready');
+      });
+    `,{eval:true,workerData:{home,id,url:new URL('../src/store.mjs',import.meta.url).href}});
+    workers.push(worker);
+    await once(worker,'message');
+  }
+  const responses=workers.map(worker=>once(worker,'message'));
+  for(const worker of workers) worker.postMessage('start');
+  assert.deepEqual((await Promise.all(responses)).flat().sort(),[2,undefined]);
+  assert.equal(db.tabs().length,2);
+});
+
+test('关页超时后迟到的完成事件不释放新租约',{timeout:9000},async t=>{
+  const {queue,db,browser}=await fixture(t);
+  const page=browser.newPage(),epoch=browser.epoch;
+  const row=db.bindTab(db.reserveTab(epoch,'tts','old','old'),page.pageId);
+  const pending=Promise.withResolvers();
+  const close=page.close;
+  page.close=()=>pending.promise;
+  assert.equal(await queue.studio.slots.retire(browser,row,page,page.url()),false);
+  assert.equal(db.tabs()[0].phase,'unknown');
+  close();
+  await queue.studio.slots.reconcile(browser,'tts');
+  const next=db.reserveTab(epoch,'tts','next','next');
+  pending.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(db.tabs()[0].lease,next.lease);
+});

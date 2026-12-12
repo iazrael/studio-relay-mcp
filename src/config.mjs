@@ -98,7 +98,7 @@ export function recipe(config, kind, args={}, plan) {
   }
   if (isAudio(kind)) r.busy ??= 'button.ctrl-enter-submits:has-text("Stop")';
   if (r.submitMethod!==undefined && !['button','shortcut'].includes(r.submitMethod)) throw new Error('生成提交方式无效。');
-  return {...r,newUrl:plan?.newUrl ?? url.href,submitMethod:r.submitMethod ?? (kind==='lyria'?'button':'shortcut')};
+  return {...r,newUrl:plan?.newUrl ?? url.href,submitMethod:r.submitMethod ?? 'button'};
 }
 
 

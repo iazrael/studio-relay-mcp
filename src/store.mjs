@@ -19,7 +19,7 @@ export function acquire(root) {
 export class Store {
   constructor(root) {
     this.db = new DatabaseSync(join(root, 'relay.sqlite'));
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+    this.db.exec(`PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS jobs(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL, plan TEXT NOT NULL,
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
@@ -78,6 +78,9 @@ export class Store {
     return this.db.prepare('UPDATE studio_tabs SET phase=?,reason=? WHERE lease=? AND phase=? AND target IS ?')
       .run(phase,reason,row.lease,row.phase,row.target).changes===1;
   }
+  releaseInstance(epoch) {
+    this.db.prepare('DELETE FROM studio_tabs WHERE epoch=?').run(epoch);
+  }
   releaseGone(row) {
     return !!row.target && this.db.prepare('DELETE FROM studio_tabs WHERE lease=? AND target=? AND phase=?')
       .run(row.lease,row.target,row.phase).changes===1;
@@ -115,6 +118,13 @@ export class Store {
       if(update.changes!==1) throw new Error('标签页绑定失效，未提交。');
       this.set(id,'submitted');
     });
+  }
+  markRerun(row,id) {
+    const changed=this.db.prepare(`UPDATE jobs SET result=json_set(COALESCE(result,'{}'),'$.rerun',1)
+      WHERE id=? AND state='submitted' AND result IS NULL AND EXISTS
+      (SELECT 1 FROM studio_tabs WHERE lease=? AND target=? AND phase='bound' AND active=1 AND job_id=?)`)
+      .run(id,row.lease,row.target,id).changes;
+    if(changed!==1) throw new Error('无法确认当前轮的重试资格，已停止。');
   }
   tabHold(row) {
     if(row.phase!=='bound') return row.reason ?? '等待核实标签页';
@@ -160,7 +170,9 @@ export class Store {
   }
   next() { return this.db.prepare("SELECT * FROM jobs WHERE state IN ('queued','download_queued') ORDER BY state='download_queued' DESC, rowid LIMIT 1").get(); }
   set(id, state, result = null, error = null) {
-    this.db.prepare('UPDATE jobs SET state=?, result=?, error=? WHERE id=?').run(state,result === null ? null : JSON.stringify(result),error,id);
+    const next=result===null ? null : JSON.stringify(result);
+    this.db.prepare(`UPDATE jobs SET state=?, result=CASE WHEN json_extract(result,'$.rerun')=1
+      THEN json_set(COALESCE(?,'{}'),'$.rerun',1) ELSE ? END, error=? WHERE id=?`).run(state,next,next,error,id);
   }
   session(name) { return this.db.prepare('SELECT url FROM sessions WHERE name=?').get(name)?.url; }
   saveSession(name, url) {

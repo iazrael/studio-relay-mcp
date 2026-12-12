@@ -372,7 +372,7 @@ export async function preflight(page,r,kind) {
 
 export class Studio {
   constructor(root,config,open=launch,db) {
-    this.slots=new TabSlots(db,(page,job)=>this.verifyRetirement(page,job),(page,job)=>this.pristine(page,job));
+    this.slots=new TabSlots(db,(page,job)=>this.verifyRetirement(page,job),(page,job,baseline)=>this.pristine(page,job,baseline));
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
     this.closed=false;
@@ -415,17 +415,27 @@ export class Studio {
       throw new Error('未能确认 Chrome 已退出，请检查窗口。',{cause:error});
     }
     this.forget(context);
+    this.slots.db.releaseInstance(context.epoch);
     return {status:'closed'};
   }
   async close() {
     this.closed=true;
     this.stop.abort();
-    if (this.context) await this.context.close();
+    const context=this.context;
+    if(context) {
+      await context.close();
+      // 外接 Chrome 的 close 只断开客户端。托管 persistent context 才拥有进程。
+      if(!context.closeExternal && context.browser && !context.browser()?.isConnected())
+        this.slots.db.releaseInstance(context.epoch);
+    }
   }
-  async pristine(page,job) {
+  async pristine(page,job,baseline) {
     const r=recipe(this.config,job.kind,JSON.parse(job.args),JSON.parse(job.plan));
     const plan=JSON.parse(job.plan);
-    await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,true);
+    const bindings=optionBindings(r,plan.modelId);
+    // 初始化失败时可能尚未应用请求值。只在确认选项仍为开页初值时回收。
+    if(!baseline && Object.keys(bindings).length) return false;
+    await verifySavedOptions(page,bindings,{},baseline);
     const prompt=visible(page,r.prompt);
     return !await visible(page,r.results).count()
       && (isAudio(job.kind) || !await visible(page,r.users).count())
@@ -442,7 +452,7 @@ export class Studio {
     if(page.url()!==proof.url) changed();
     await checkPage(page,r);
     await verifyModel(page,r,job.kind);
-    await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,false,proof.optionSnapshot);
+    await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,proof.optionSnapshot);
     if(r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) changed();
     const results=visible(page,r.results);
     if(await results.count()!==proof.resultIndex+1 || (r.busy && await visible(page,r.busy).count())
@@ -620,6 +630,7 @@ export class Studio {
     if (r.attachments && await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
     const optionValues=plan.options ?? {};
     const bindings=optionBindings(r,model.id);
+    if(this.slots.candidate) this.slots.candidate.baseline=await snapshotOptions(page,bindings);
     await applyOptions(page,bindings,optionValues);
     const expectedFiles=files.map(f=>f.name).sort();
     const initialUrl=page.url();
@@ -698,23 +709,28 @@ export class Studio {
     }
     markSubmitted(undefined,row);
     stage('generate');
-    let generationError;
+    let generationError,deniedAt,rerunAt;
+    const denied='模型请求被拒绝，请检查当前账号和项目权限。';
     const onResponse=response=>{
       if (![401,403,429].includes(response.status())) return;
       const url=new URL(response.url());
       if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !url.pathname.endsWith('.MakerSuiteService/GenerateContent')) return;
       if (response.status()===429) generationError='AI Studio 显示配额或速率限制。';
-      else generationError ??= '模型请求被拒绝，请检查当前账号和项目权限。';
+      else {
+        generationError ??= denied;
+        deniedAt ??= Date.now();
+      }
     };
     page.on?.('response',onResponse);
     try {
-      if (r.submitMethod==='button') await button.click({timeout:TIME});
+      if (r.submitMethod==='button') await button.click({timeout:TIME,steps:10});
       else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
       const deadline=Date.now()+plan.timeoutMs;
       const startDeadline=Math.min(deadline,Date.now()+15000);
       let started=false;
       while (Date.now()<deadline) {
-        if (generationError) {
+        // HTTP 拒绝本身不允许重试，留出时间等当前轮的网页错误落定。
+        if (generationError && (generationError!==denied || !r.resultError || Date.now()-deniedAt>=3000)) {
           // 迟到的拒绝不得覆盖已经完成的新音频。
           const count=await results.count();
           if (generationError.includes('速率限制') || !audio || count!==beforeResult+1 || !await visible(results.nth(count-1),r.done).count()) throw new Error(generationError);
@@ -734,9 +750,44 @@ export class Studio {
           if (r.resultError && await visible(result,r.resultError).count()) {
             const detail=await text(visible(result,r.resultError).first());
             if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
-            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
             if (/unusual activity/i.test(detail)) throw new Error('AI Studio 检测到异常活动，已暂停生成。');
             const rerun=visible(result,'button[name="rerun-button"]');
+            if (/^permission denied(?:[.\s]|$)/i.test(detail.trim())) {
+              // 首次提交和重跑共用一个截止时间。绝不在恢复任务时重新进入此路径。
+              if (rerunAt) {
+                if (Date.now()-rerunAt>=750) throw new Error(denied);
+                await sleep(100,undefined,{signal:this.stop.signal});
+                continue;
+              }
+              if (busy || rc!==beforeResult+1 || await rerun.count()!==1 ||
+                await visible(result,r.done).count() || !await rerun.isEnabled({timeout:TIME})) throw new Error(denied);
+              const target=await rerun.elementHandle({timeout:TIME});
+              try {
+                await verifyModel(page,r,job.kind);
+                await checkPage(page,r,true);
+                if (isDiscuss && !r.output) throw new Error(denied);
+                const content=result.locator(r.output || 'ms-text-chunk');
+                if (await context.pageId(page)!==tabId || page.url()!==submissionUrl ||
+                  await results.count()!==rc || (users && (await users.count()!==uc ||
+                    norm(await text(users.nth(beforeUser)))!==norm(args.prompt))) ||
+                  norm(await controlValue(prompt))!==(audio?norm(args.prompt):'') ||
+                  (r.busy && await visible(page,r.busy).count()) ||
+                  await visible(result,r.done).count() || await visible(result,r.resultError).count()!==1 ||
+                  await text(visible(result,r.resultError))!==detail || await rerun.count()!==1 ||
+                  (await content.allTextContents()).some(value=>norm(value)) ||
+                  await result.locator('img,audio,video,canvas').count() ||
+                  (r.imageViewer?.image && await result.locator(r.imageViewer.image).count()) ||
+                  !await rerun.evaluate((node,original)=>node===original,target) ||
+                  (generationError && generationError!==denied) || Date.now()>=deadline) throw new Error(generationError || denied);
+                this.stop.signal.throwIfAborted();
+                db.markRerun(row,job.id);
+                rerunAt=Date.now();
+                generationError=deniedAt=undefined;
+                await target.click({timeout:Math.max(1,Math.min(TIME,deadline-rerunAt)),steps:10});
+              } finally { await target.dispose(); }
+              continue;
+            }
+            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error(denied);
             if (!busy && await rerun.count()===1 && !await visible(result,r.done).count()) {
               if (generationError) throw new Error(generationError);
               throw new Error('AI Studio 返回生成错误，请核对原任务，勿重复提交。');

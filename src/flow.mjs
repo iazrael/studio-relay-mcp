@@ -206,7 +206,7 @@ export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,mark
         throw new Error('Flow 裁剪草稿读回与请求不一致。');
       const save=await single(await readClip(),r.save);
       if (!await save.isEnabled({timeout:wait})) throw new Error('Flow 裁剪保存按钮不可用。');
-      markSubmitted(); protect(); stage('generate'); await click(save);
+      markSubmitted(); protect(); stage('generate'); await save.click({timeout:wait,steps:10});
     }
     const deadline=Date.now()+plan.timeoutMs;
     while (Date.now()<deadline) {
@@ -237,7 +237,7 @@ export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,mark
     throw new Error('Flow 结果列表已经变化，未提交。');
   const button=await single(page,r.run);
   if (!await button.isEnabled({timeout:wait})) throw new Error('Flow 生成按钮不可用。');
-  markSubmitted(); protect(); stage('generate'); await click(button);
+  markSubmitted(); protect(); stage('generate'); await button.click({timeout:wait,steps:10});
   const deadline=Date.now()+plan.timeoutMs;
   while (Date.now()<deadline) {
     await assertPage(page,r);

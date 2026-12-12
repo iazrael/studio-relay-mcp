@@ -16,6 +16,8 @@ function fixtureScript() {
   const add=(type,cls,text,where)=>{
     const node=document.createElement(type);node.className=cls;node.textContent=text;where.append(node);return node;
   };
+  window.moves=[];
+  document.addEventListener('mousemove',e=>window.moves.push([e.clientX,e.clientY]));
   const run=()=>{
     const value=promptBox.value;
     if (!value) return;
@@ -25,7 +27,22 @@ function fixtureScript() {
     add('div','user',value,historyList);
     const result=add('div','result','',historyList);
     q('#busy').hidden=false;
-    if(value==='WAITED_AFTER_CLICK') return;
+    if(value==='为雨天骑行写一份安全清单') return;
+    if(value.includes('咖啡店') || value.includes('茶馆') || value.includes('面包店')) {
+      q('#busy').hidden=true;
+      add('div','model-error','Permission denied. Please check your account permissions and project settings.',result);
+      if(value.includes('面包店')) add('div','output','今日新鲜出炉',result);
+      const retry=add('button','','Rerun this turn',result);
+      retry.name='rerun-button';
+      retry.onclick=()=>{
+        window.retries=(window.retries||0)+1;
+        if(value.includes('茶馆')) return;
+        result.replaceChildren();
+        add('div','output','本周六，桂花拿铁回归！',result);
+        add('button','done','Copy',result);
+      };
+      return;
+    }
     add('div','output','fixture result',result);
     add('button','done','Copy',result);
     q('#busy').hidden=true;
@@ -62,11 +79,10 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   chrome.on('error',error=>{startupError=error;});
   t.after(async()=>{
     try {
-      await Promise.allSettled([first?.close(),second?.close()]);
-      await control?.close().catch(()=>{});
+      await Promise.all([first?.close(),second?.close(),control?.close()]);
     } finally {
       if(!stopped && chrome.pid) {
-        const exit=once(chrome,'exit').catch(()=>{});
+        const exit=once(chrome,'exit');
         chrome.kill('SIGKILL');
         await exit;
       }
@@ -92,15 +108,15 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   const config={chromeEndpoint:endpoint,timeoutMs:1700,discuss:{
     modelId:'gemini-4-neon',calibrated:true,newUrl:origin+'/prompts/new_chat',
     sessionPath:'^/prompts/s-[a-z0-9]+$',temporaryChat:true,model:'#model',prompt:'#prompt',
-    run:'#run',users:'.user',results:'.result',done:'.done',output:'.output',busy:'#busy',
+    resultError:'.model-error',run:'#run',users:'.user',results:'.result',done:'.done',output:'.output',busy:'#busy',
   }};
   const manual=await context.newPage();
   const exactUrl=origin+'/prompts/new_chat?model=gemini-4-neon';
   await manual.goto(exactUrl);
   await manual.evaluate(()=>{window.manualMarker=true;});
-  const a={request_id:'a',session:'named-unsafe',prompt:'WAITED_AFTER_CLICK'};
-  const b={request_id:'b',session:'named-keep',prompt:'B'};
-  const c={request_id:'c',session:'named-next',prompt:'C'};
+  const a={request_id:'a',session:'named-unsafe',prompt:'为雨天骑行写一份安全清单'};
+  const b={request_id:'b',session:'named-keep',prompt:'为社区咖啡店写一条周末上新公告'};
+  const c={request_id:'c',session:'named-next',prompt:'为桂花拿铁写一段菜单介绍'};
   const submit=async(queue,args)=>{
     await queue.submit('discuss',args);
     await queue.worker;
@@ -108,7 +124,9 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   };
   const pageFor=value=>eventually(async()=>{
     for(const page of context.pages()) {
-      try {if(await page.evaluate(()=>window.testInput)===value) return page;} catch {}
+      try {if(await page.evaluate(()=>window.testInput)===value) return page;} catch(error) {
+        if(!page.isClosed()) throw error;
+      }
     }
   });
   const targetId=async page=>{
@@ -124,6 +142,11 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   const pb=await submit(first,b);
   assert.equal(pb.status,'complete',pb.error);
   const completedB=await pageFor(b.prompt);
+  assert.equal(await completedB.evaluate(()=>window.retries),1);
+  assert.equal(pb.result.rerun,1);
+  assert.equal(pb.result.text,'本周六，桂花拿铁回归！');
+  assert.ok(await completedB.evaluate(()=>new Set(moves.map(String)).size>3));
+  assert.equal(await completedB.evaluate(()=>window.testClicks),1);
   const pc=await submit(first,c);
   assert.equal(pc.status,'paused',pc.error);
   assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
@@ -146,4 +169,18 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal(await original.evaluate(()=>window.testClicks),1);
   assert.equal(await manual.evaluate(()=>window.manualMarker),true);
   assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
+  await original.close();
+  const d={request_id:'d',session:'tea',prompt:'给茶馆写一条春茶到店通知'};
+  const denied=await submit(second,d);
+  assert.equal(denied.status,'uncertain');
+  assert.equal(JSON.parse(second.db.get('d').result).rerun,1);
+  assert.match(denied.error,/模型请求被拒绝/);
+  assert.equal((await submit(second,d)).status,'uncertain');
+  assert.equal(await (await pageFor(d.prompt)).evaluate(()=>window.retries),1);
+  await (await pageFor(d.prompt)).close();
+  await second.close();
+  second=new JobQueue(root,config);
+  const e={request_id:'e',session:'bread',prompt:'给面包店写一条新品出炉公告'};
+  assert.equal((await submit(second,e)).status,'uncertain');
+  assert.equal(await (await pageFor(e.prompt)).evaluate(()=>window.retries||0),0);
 });

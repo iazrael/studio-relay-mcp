@@ -180,7 +180,7 @@ export async function launchDouble(root) {
           '#voice-query':menu==='voice'?[{fill:value=>{query=value;}}]:[],
           '#system':[{node:()=>({value:system}),fill:value=>{system=value;}}],
 
-          '#prompt':!audio || editor ? [{...item(draft),press:()=>submit('shortcut')}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>{if(audio==='lyria')return submit('button');throw new Error('generation must use the editor shortcut');}}], '.user':users.map(item),
+          '#prompt':!audio || editor ? [{...item(draft),press:()=>submit('shortcut')}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>submit('button')}], '.user':users.map(item),
           '.result':results,'button[name="rerun-button"]':results.flatMap(r=>r.rerun?[{text:'Rerun',click:()=>submit('rerun')}]:[]),'#viewer':viewer?[viewer]:[], '#busy':busy?[item('busy')]:[], '.attachment-loading':Date.now()<uploadBusyUntil?[item('Loading')]:[], '.voice-current':[{text:voice,node:()=>({innerText:voice})}], '.voice-menu':menu==='voice'?[{text:'voice-menu'}]:[], '.voice-option':menu==='voice'?['Bodi','Lumi','Fola'].map(x=>({text:x,click:()=>{voice=x;menu=false;}})):[], '.voice-commit-btn':[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);

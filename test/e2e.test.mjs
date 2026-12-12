@@ -392,7 +392,7 @@ test('TTS 有占位播放器时继续等实际音频，Lyria 使用网页按钮'
   await c.tool('lyria',{request_id:'compose',prompt:'instrumental'});
   await wait(c,'compose','complete');
   const rows=await clicks(home);
-  assert.deepEqual(rows.map(row=>row.method),['shortcut','button']);
+  assert.deepEqual(rows.map(row=>row.method),['button','button']);
 });
 
 test('外接 Chrome 下载不清理其他标签页的文件', {skip:process.env.TEST_BROWSER==='1'},async()=>{

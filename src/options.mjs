@@ -154,6 +154,7 @@ export async function verifyOptions(page,bindings,values) {
 
 // Capture even options the caller omitted: a missing default is not proof of
 // an edit. Store only a digest, never an unrequested draft/voice in the receipt.
+const separateEditor=def=>def.read && def.read!==def.control && ['text','number'].includes(def.type);
 export async function snapshotOptions(page,bindings) {
   const hashes={},unreadable=[];
   for(const [key,def] of Object.entries(bindings)) {
@@ -164,7 +165,7 @@ export async function snapshotOptions(page,bindings) {
       const raw=await valueOf(page,def);
       if(typeof raw!=='string' && typeof raw!=='boolean') throw new Error('missing value');
       const values=[def,raw];
-      if(def.read && def.read!==def.control && ['text','number'].includes(def.type) && await count(def.control))
+      if(separateEditor(def) && await count(def.control))
         values.push(await valueOf(page,{...def,read:undefined,readAttribute:undefined}));
       hashes[key]=createHash('sha256').update(JSON.stringify(values)).digest('hex');
     } catch { unreadable.push(key); }
@@ -174,7 +175,7 @@ export async function snapshotOptions(page,bindings) {
 
 // Retirement is not preflight: never open a panel, click, dismiss or write.
 // Missing baseline/readback is reason to keep the page, not permission to close.
-export async function verifySavedOptions(page,bindings,values={},draftOnly=false,baseline) {
+export async function verifySavedOptions(page,bindings,values={},baseline) {
   const changed=()=>{throw new Error('网页选项已变化或无法只读核对，未关闭原标签页。');};
   if(baseline) {
     const current=await snapshotOptions(page,bindings);
@@ -184,12 +185,11 @@ export async function verifySavedOptions(page,bindings,values={},draftOnly=false
   for(const key of new Set([...Object.keys(bindings),...Object.keys(values)])) {
     const def=bindings[key];
     if(!def) changed();
-    if(draftOnly && !['text','number'].includes(def.type)) continue;
     if(!Object.hasOwn(values,key) && baseline?.hashes[key]) continue;
     if(!Object.hasOwn(values,key) || (def.open && !def.read)) changed();
     if(def.open && await page.locator(def.control).filter({visible:true}).count()) changed();
     if(!same(def,await valueOf(page,def),values[key])) changed();
-    if(def.read && def.control!==def.read && ['text','number'].includes(def.type) &&
+    if(separateEditor(def) &&
       await page.locator(def.control).filter({visible:true}).count() &&
       !same(def,await valueOf(page,{...def,read:undefined,readAttribute:undefined}),values[key])) changed();
   }
