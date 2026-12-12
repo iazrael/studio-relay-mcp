@@ -560,3 +560,19 @@ browserTest('trim download recovery checks exact saved revision, not just equal 
     assert.equal(state.downloads,1);
     assert.equal(trace.filter(x=>x==='marked').length,1);
   }));
+
+browserTest('image attribution survives interruption before clearing Reuse prompt',()=>scenario(
+  imagePage(),'flow_image',imageArgs,async({page,run,trace})=>{
+    let recovery;
+    await assert.rejects(run({confirmResult:proof=>{
+      recovery=JSON.parse(JSON.stringify(proof));
+      throw new Error('stopped after durable receipt');
+    }}),/durable receipt/);
+    assert.equal(recovery.image_id,'fresh');
+    const editor=page.locator('.ProseMirror');
+    assert.equal(await editor.innerText(),imageArgs.prompt);
+    assert.equal((await run({recovery})).image_id,'fresh');
+    assert.equal(await editor.innerText(),imageArgs.prompt);
+    assert.equal(trace.filter(x=>x==='marked').length,1);
+    assert.equal(trace.filter(x=>x==='download').length,1);
+  },imageConfig));

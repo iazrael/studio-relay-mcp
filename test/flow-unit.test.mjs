@@ -133,7 +133,10 @@ test('Flow 恢复拒绝空证据、跨任务证据和未校准的裁剪版本',a
   assert.throws(()=>flowRecipe({flow_trim:{...binding,fps:30}},'flow_trim',trimArgs,plan),/帧率已变更/);
   assert.throws(()=>flowRecipe({flow_trim:{...binding,sceneRevision:''}},'flow_trim',trimArgs,plan),/sceneRevision/);
   const input={r,kind:'flow_trim',args:trimArgs,plan,stage:()=>{}};
-  await assert.rejects(runFlow(input),/缺少补下载证据/);
+  for(const kind of ['flow_image','flow_trim','flow_video']) {
+    for(const recovery of [null,undefined]) await assert.rejects(runFlow({...input,kind,recovery}),/缺少补下载证据/);
+  }
+  await assert.rejects(runFlow({...input,recovery:{}}),/证据不匹配/);
   await assert.rejects(runFlow({...input,recovery:{kind:'flow_trim',clip_id:'b',scene_id:'old'}}),/证据不匹配/);
   await assert.rejects(runFlow({...input,kind:'flow_image',recovery:{image_id:'old'}}),/证据不匹配/);
   await assert.rejects(runFlow({...input,kind:'flow_image',recovery:{}}),/缺少已确认的图片/);

@@ -340,26 +340,33 @@ const imageTile=(page,id)=>vis(page,'flow-image-tile')
 
 // An image is addressed by a stable project media ID, never a gallery position,
 // expiring thumbnail URL or prompt alone. Reuse prompt is only for initial attribution.
-async function downloadImage({page,r,args,plan,signal,stage,confirmResult,saveImage,recovery},image_id) {
+function imageReceipt({r,args,plan},image_id) {
   if(typeof image_id!=='string' || !image_id.trim() || /[\x00-\x1f]/.test(image_id))
     throw new Error('Flow 缺少已确认的图片 ID。');
   const character=args.character ?? plan.character;
   const receipt=fingerprint(JSON.stringify(['flow_image',r.url,args.request_id,args.prompt,plan.modelId,
     args.aspect_ratio,character,args.previous_request_id,plan.previousImage,image_id]));
-  if(recovery && (recovery.kind!=='flow_image' || recovery.receipt!==receipt))
-    throw new Error('Flow 图片任务或原素材证据不匹配。');
+  return {kind:'flow_image',image_id,receipt};
+}
+async function verifyImageTile({page,r,signal},tile,image_id) {
+  await assertProject(page,r);
+  const image=tile.locator('img[data-media-id]');
+  if(await tile.count()!==1 || await image.count()!==1 || await image.getAttribute('data-media-id',{timeout:wait})!==image_id)
+    throw new Error('Flow 无法唯一确认原图片，请在原项目检查该素材。');
+  signal?.throwIfAborted();
+}
+async function downloadImage(context,image_id) {
+  const {page,r,args,plan,stage,saveImage,recovery}=context;
+  const character=args.character ?? plan.character;
+  if(recovery) {
+    const {receipt}=imageReceipt(context,image_id);
+    if(recovery.kind!=='flow_image' || recovery.receipt!==receipt)
+      throw new Error('Flow 图片任务或原素材证据不匹配。');
+  }
   const tile=imageTile(page,image_id);
-  const verify=async()=>{
-    await assertProject(page,r);
-    const image=tile.locator('img[data-media-id]');
-    if(await tile.count()!==1 || await image.count()!==1 || await image.getAttribute('data-media-id',{timeout:wait})!==image_id)
-      throw new Error('Flow 无法唯一确认原图片，请在原项目检查该素材。');
-    signal?.throwIfAborted();
-  };
   await assertProject(page,r);
   await tile.first().waitFor({timeout:wait});
-  await verify();
-  if(!recovery) confirmResult?.({kind:'flow_image',image_id,receipt});
+  await verifyImageTile(context,tile,image_id);
   stage('download');
   const action=item(page,/Download/).filter({visible:true});
   if(await action.count()) throw new Error('Flow 已有下载菜单，请先关闭后再补取。');
@@ -367,7 +374,7 @@ async function downloadImage({page,r,args,plan,signal,stage,confirmResult,saveIm
   await click(button(tile,'More options'));
   await action.first().waitFor({timeout:wait});
   if(await action.count()!==1) throw new Error('Flow 图片下载操作不唯一。');
-  await verify();
+  await verifyImageTile(context,tile,image_id);
   return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(action)};
 }
 
@@ -437,6 +444,11 @@ export async function runNativeImage(context) {
   if(text(await bodyText(prompt))) throw new Error('Flow 草稿未清空，无法核对图片。');
   await click(button(tile,'Reuse prompt'));
   await until(async()=>text(await bodyText(prompt))===text(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
+  // The asset is attributable now. A crash clearing the temporary prompt or
+  // reloading restored ingredients must not lose the only download receipt.
+  await verifyImageTile(context,tile,image_id);
+  const proof=imageReceipt(context,image_id);
+  context.confirmResult?.(proof);
   await prompt.fill('',{timeout:wait});
   if(await chips.count()) {
     // Reuse prompt can restore the generated image's ingredients too.

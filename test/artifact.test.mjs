@@ -147,3 +147,45 @@ test('补下载指纹不一致后，重启仍保留原指纹和原身份',async 
   assert.equal(q.status(args.request_id).status,'complete');
   assert.deepEqual(await readFile(path),sample);
 });
+
+test('图片和裁剪下载故障后均从 SQLite 取回原证据，不进入提交分支',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'relay-artifacts-'));
+  const flow={ui:'google-flow',calibrated:true,projectUrl:'https://flow.google.com/project/verified'};
+  const config={flow_video:flow,flow_trim:flow};
+  const inputs=[
+    ['flow_image',{request_id:'image',prompt:'cat',aspect_ratio:'1:1'},
+      {kind:'flow_image',image_id:'original-picture',receipt:'image-task'}],
+    ['flow_trim',{request_id:'trim',clip_id:'source',start_seconds:0,end_seconds:1},
+      {kind:'flow_trim',scene_id:'original-scene',revision:'original-version',receipt:'trim-task'}],
+  ];
+  let q=new JobQueue(dir,config);
+  t.after(async()=>{try {await q.close();} finally {await rm(dir,{recursive:true,force:true});}});
+  const inputMap=new Map(inputs.map(([kind,args,proof])=>[kind,{args,proof}]));
+  q.studio.run=async(job,args,plan,db,mark,stage,confirm)=>{
+    mark(); confirm(inputMap.get(job.kind).proof); stage('download');
+    throw new Error('测试断开下载。');
+  };
+  for(const [kind,args] of inputs) q.submit(kind,args);
+  await q.worker;
+  await q.close();
+  q=new JobQueue(dir,config);
+  q.studio.run=()=>assert.fail('禁止重新提交');
+  const downloaded=[];
+  q.studio.runFlowJob=async(job,args,plan,mark,stage,confirm,proof)=>{
+    assert.equal(mark,undefined);
+    assert.deepEqual(args,inputMap.get(job.kind).args);
+    assert.deepEqual(proof,inputMap.get(job.kind).proof);
+    downloaded.push(job.id);
+    return {path:join(dir,job.id),...proof};
+  };
+  for(const [,args] of inputs) {
+    assert.equal(q.status(args.request_id).download_retryable,true);
+    assert.throws(()=>q.recoverFlow(args.request_id,false),/原 Flow 视频/);
+    await q.recoverFlow(args.request_id,true);
+    await q.worker;
+    assert.equal(q.status(args.request_id).status,'complete');
+    assert.deepEqual(JSON.parse(q.db.get(args.request_id).result).browserResult,
+      inputMap.get(q.db.get(args.request_id).kind).proof);
+  }
+  assert.deepEqual(downloaded,['image','trim']);
+});
