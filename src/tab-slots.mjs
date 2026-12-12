@@ -3,7 +3,17 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 // A managed launch owns a fresh browser process. CDP attaches instead identify
 // the lifetime of Chrome's debugger socket, not its reusable localhost port.
-export function tabIdentity(context,socketPath) {
+export function tabIdentity(context,socketPath,timeoutMs=7000) {
+  // Race only read-only work. Late CDP replies (including detach) have no
+  // access to the ledger and cannot release/rebind a slot after the deadline.
+  async function bounded(read) {
+    const stop=new AbortController();
+    try {
+      return await Promise.race([read,sleep(timeoutMs,null,{signal:stop.signal}).then(()=>{
+        throw new Error('无法及时核实 Chrome 标签页，请检查连接。');
+      })]);
+    } finally { stop.abort(); }
+  }
   const epoch=socketPath ? createHash('sha256').update(socketPath).digest('hex') : randomUUID();
   async function pageId(page) {
     const session=await context.newCDPSession(page);
@@ -24,7 +34,7 @@ export function tabIdentity(context,socketPath) {
       return null;
     } finally { await session.detach(); }
   }
-  return {epoch,pageId,targetPage};
+  return {epoch,pageId:page=>bounded(pageId(page)),targetPage:id=>bounded(targetPage(id))};
 }
 
 export class TabCapacity extends Error {
@@ -60,8 +70,10 @@ export class TabSlots {
       const stop=new AbortController();
       try {
         await Promise.race([page.close(),sleep(5000,null,{signal:stop.signal}).then(()=>{throw new Error('关闭超时');})]);
-        if(await context.targetPage(row.target)===null)
-          return this.db.releaseGone({...row,phase:'closing'});
+        if(await context.targetPage(row.target)===null) {
+          const closing={...row,phase:'closing'};
+          return candidate ? this.db.releaseGone(closing) : this.db.finishRetirement(closing);
+        }
       } finally { stop.abort(); }
     } catch {
       // Readback failed before the closing transition: never infer a clean page.
@@ -107,19 +119,23 @@ export class TabSlots {
       this.db.tabPhase(row,'unknown','未确认新页身份；请核对原窗口，必要时保存后结束专用实例');
       throw error;
     }
-    this.candidate={context,row,page,url};
+    this.candidate={context,row,page,url,recovery:job.state==='download_queued'};
     await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});
+    this.candidate.navigated=true;
     return {page,row};
   }
   async finish(context,job) {
     const candidate=this.candidate;
     this.candidate=undefined;
     const state=this.db.get(job.id).state;
-    if(candidate && candidate.row.job_id===job.id && state==='blocked') {
+    // A retry carries an old receipt, so its job stays uncertain on failure.
+    // Only the newly allocated, still-empty page is eligible for rollback.
+    const retryInit=state==='uncertain' && candidate?.recovery && !candidate.accepted;
+    if(candidate && candidate.row.job_id===job.id && (state==='blocked' || retryInit)) {
       const {row,page,url}=candidate;
-      const clean=page.url()==='about:blank' || (page.url()===url && await this.pristine(page,job).catch(()=>false));
+      const clean=(!candidate.navigated && page.url()==='about:blank') || (page.url()===url && await this.pristine(page,job).catch(()=>false));
       if(clean && await this.retire(candidate.context,row,page,true)) return;
-      this.db.tabPhase(row,'unknown','候选页初始化未完成，请人工核实');
+      if(!retryInit || page.url()!==url) this.db.tabPhase(row,'unknown','候选页初始化未完成，请人工核实');
     }
     if(context && state==='complete') await this.reconcile(context,job.kind);
   }

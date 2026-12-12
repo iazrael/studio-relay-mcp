@@ -128,6 +128,8 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal(pc.status,'paused',pc.error);
   assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
   assert.equal(await manual.evaluate(()=>window.manualMarker),true);
+  await assert.rejects(first.closeBrowser(true),/受保护或待核实/);
+  assert.equal(original.isClosed(),false);
   await first.close();
   assert.equal(original.isClosed(),false,'do not close a protected external target on MCP shutdown');
   assert.equal(completedB.isClosed(),false,'keep an opted-in named temporary session');

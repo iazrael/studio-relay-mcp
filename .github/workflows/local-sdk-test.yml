@@ -30,6 +30,9 @@ jobs:
       - run: node --test test/tab-cdp.test.mjs
         env:
           STUDIO_SLOT_CDP_TEST: '1'
+      - run: node --test --test-name-pattern='^Neon High' test/e2e.test.mjs
+        env:
+          TEST_BROWSER: '1'
   video-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

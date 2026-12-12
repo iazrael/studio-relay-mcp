@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JobQueue } from '../src/queue.mjs';
+import { tabIdentity } from '../src/tab-slots.mjs';
+import { verifySavedOptions } from '../src/options.mjs';
 import { Store } from '../src/store.mjs';
 import { resolveJobPlan } from '../src/config.mjs';
-import { config } from './fixture.mjs';
+import { config, png } from './fixture.mjs';
 import { launchDouble } from './double.mjs';
 
 async function fixture(t,cfg=config) {
@@ -172,4 +175,162 @@ test('预留中断、过期 lease 和点击边界写入失败不能释放或提�
   assert.equal(db.tabs()[1].active,1);
   assert.match(db.tabHold(db.tabs()[1]),/原任务未完成/);
   assert.ok(db.reserveTab('new-epoch','tts',key,'different'));
+});
+
+test('匿名音频仅在受管自动退休后可重新开始，人工关闭不能伪装成正常退休',async t=>{
+  const {run,browser,db,clicks}=await fixture(t);
+  assert.equal((await run('tts','a')).status,'complete');
+  const [first]=browser.pages();
+  assert.equal((await run('tts','b','named')).status,'complete');
+  assert.equal(first.isClosed(),true);
+  assert.equal(JSON.parse(db.get('a').result).browserResult.retired,true);
+  assert.equal((await run('tts','a')).status,'complete'); // replay, not a new generation
+  assert.equal((await run('tts','c')).status,'complete');
+  const current=browser.pages().find(page=>page.pageId===JSON.parse(db.get('c').result).browserResult.tabId);
+  assert.notEqual(current.pageId,first.pageId);
+  current.close();
+  assert.equal((await run('tts','d')).status,'blocked');
+  const [named]=browser.pages();
+  named.close();
+  assert.equal((await run('tts','e','named')).status,'blocked');
+  assert.deepEqual((await clicks()).map(r=>r.input),['a','b','c']);
+});
+
+test('按 URL 补下载导航失败只回收新空白页；同号重试可实际取回图片，零次生成',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'relay-recovery-'));
+  const url='https://aistudio.google.com/images/s-saved';
+  await writeFile(join(home,'fixture-turns.json'),JSON.stringify({[url]:[['saved prompt','saved reply']]}));
+  const browser=await launchDouble(home);
+  const cfg={...config,draw:{...config.draw,sessionPath:'^/images/s-[a-z]+$'}};
+  const queue=new JobQueue(home,cfg,async()=>browser);
+  t.after(async()=>{await queue.close();await rm(home,{recursive:true,force:true});});
+  const args={request_id:'retry',session:'saved',prompt:'saved prompt'};
+  const proof={url,tabId:'gone',epoch:'old',resumable:true,resultIndex:0,
+    imageKey:createHash('sha256').update(Buffer.from(png,'base64')).digest('hex')};
+  queue.db.submit('draw',args,()=>resolveJobPlan(cfg,'draw',args));
+  queue.db.set('retry','uncertain',{browserResult:proof});
+  const create=browser.newPage;
+  browser.newPage=()=>{
+    const page=create();
+    page.goto=()=>{throw new Error('模拟首次导航失败');};
+    return page;
+  };
+  queue.retryDownload('retry');await queue.worker;
+  assert.equal(queue.status('retry').status,'uncertain');
+  assert.deepEqual(JSON.parse(queue.db.get('retry').result).browserResult,proof);
+  assert.equal(browser.pages().length,0);
+  assert.equal(queue.db.tabs().length,0);
+  browser.newPage=create;
+  queue.retryDownload('retry');await queue.worker;
+  const status=queue.status('retry');
+  assert.equal(status.status,'complete',status.error);
+  assert.equal(await readFile(status.result.path,'base64'),png);
+  await assert.rejects(readFile(join(home,'clicks.jsonl')),{code:'ENOENT'});
+});
+
+test('人工修改 system 草稿后，换会话及整窗关闭都不能丢掉原文',async t=>{
+  const options={system_instructions:{type:'text',control:'#system',default:''}};
+  const {queue,run,browser}=await fixture(t,{...config,discuss:{...config.discuss,options}});
+  assert.equal((await run('discuss','a','a')).status,'complete');
+  const [page]=browser.pages();
+  await page.locator('#system').fill('manual text');
+  await assert.rejects(queue.closeBrowser(),/网页选项/);
+  assert.equal((await run('discuss','b','b')).status,'complete');
+  assert.equal(page.isClosed(),false);
+  assert.equal(await page.locator('#system').evaluate(node=>node.value),'manual text');
+  assert.equal((await run('discuss','c','c')).status,'paused');
+  await assert.rejects(queue.closeBrowser(),/受保护/);
+});
+
+test('退休只读检查：无基线或需打开面板时不能操作任何控件',async()=>{
+  let touched=false;
+  const page={locator(){touched=true;throw new Error('不能打开面板');}};
+  const def={type:'text',control:'#system'};
+  await assert.rejects(verifySavedOptions(page,{system:def},{}),/只读核对/);
+  await assert.rejects(verifySavedOptions(page,{system:{...def,open:'#open'}},{system:''}),/只读核对/);
+  assert.equal(touched,false);
+});
+
+test('只迁移升级前未决无回执任务，已释放的新任务不能变成历史阻塞',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'relay-tab-legacy-'));
+  const db=new Store(home);
+  const seed=id=>{
+    const args={request_id:id,prompt:id};
+    db.submit('tts',args,()=>resolveJobPlan(config,'tts',args));
+    db.set(id,'submitted');
+  };
+  seed('old');
+  db.db.exec('DROP TABLE legacy_tab_holds');
+  db.close();
+  const browser=await launchDouble(home);
+  const manual=browser.newPage();
+  let closed=false;
+  browser.closeExternal=()=>{closed=true;};
+  const q=new JobQueue(home,config,async()=>browser);
+  t.after(async()=>{await q.close();await rm(home,{recursive:true,force:true});});
+  assert.equal(q.status('old').status,'uncertain');
+  assert.deepEqual(q.db.tabDiagnostics().legacy.map(x=>x.request_id),['old']);
+  q.submit('discuss',{request_id:'safe',session:'safe',prompt:'safe'});
+  await q.worker;
+  assert.equal(q.status('safe').status,'complete');
+  await assert.rejects(q.closeBrowser(true),/历史任务/);
+  assert.equal(closed,false);
+  assert.equal(manual.isClosed(),false);
+  const args={request_id:'new',prompt:'new'};
+  q.db.submit('tts',args,()=>resolveJobPlan(config,'tts',args));
+  q.db.set('new','preparing');
+  const row=q.db.bindTab(q.db.reserveTab(browser.epoch,'tts',JSON.parse(q.db.get('new').plan).sessionKey,'new'),'target');
+  q.db.submitTab(row,'new');
+  q.db.releaseGone(row);
+  await q.close();
+  const reopened=new Store(home);
+  try {
+    assert.equal(reopened.get('new').state,'uncertain');
+    assert.deepEqual(reopened.tabDiagnostics().legacy.map(x=>x.request_id),['old']);
+  } finally { reopened.close(); }
+});
+
+test('半开 CDP：目标查询和 detach 卡住均有截止时间', {timeout:2000},async()=>{
+  const pending=()=>new Promise(()=>{});
+  const ctx={pages:()=>[],browser:()=>({isConnected:()=>true,newBrowserCDPSession:async()=>({send:pending,detach:async()=>{}})}),
+    newCDPSession:async()=>({send:async()=>({targetInfo:{targetId:'t'}}),detach:pending})};
+  const api=tabIdentity(ctx,'/devtools/browser/test',30);
+  await assert.rejects(api.targetPage('gone'),/及时核实/);
+  await assert.rejects(api.pageId({}),/及时核实/);
+});
+
+test('未配置 default 的可读选项：匿名→具名→匿名正常换页；未请求的值被改也不误关',async t=>{
+  const draw={...config.draw,options:{aspect_ratio:{type:'select',control:'#ratio',read:'#ratio'},
+    background:{type:'select',control:'#background',read:'#background'}}};
+  const tts={...config.tts,options:{voice:{type:'picker',open:'#open',control:'#hidden-search',read:'.voice-current'}}};
+  const {run,db,browser}=await fixture(t,{...config,draw,tts});
+  for(const kind of ['draw','tts']) {
+    for(const key of ['a','b','c']) {
+      const status=await run(kind,kind+key,key==='b'?'named':undefined);
+      assert.equal(status.status,'complete',status.error);
+      assert.equal(status.result.optionSnapshot,undefined);
+    }
+    const proof=JSON.parse(db.get(kind+'a').result).browserResult;
+    assert.equal(proof.retired,true);
+    assert.deepEqual(proof.optionSnapshot.unreadable,[]);
+    assert.ok(Object.keys(proof.optionSnapshot.hashes).length>0);
+  }
+  const current=browser.pages().find(page=>page.pageId===JSON.parse(db.get('drawc').result).browserResult.tabId);
+  const named=browser.pages().find(page=>page.pageId===JSON.parse(db.get('drawb').result).browserResult.tabId);
+  named.close();
+  await current.locator('#ratio').click();
+  await current.getByRole('option',{name:/9:16/}).click();
+  assert.equal((await run('draw','d','other')).status,'complete');
+  assert.equal(current.isClosed(),false);
+  assert.equal((await run('draw','e','third')).status,'paused');
+});
+
+test('面板关闭不能证明未编辑；无法只读核对的隐藏文本须说明具体原因',async t=>{
+  const options={system_instructions:{type:'text',control:'#not-visible',open:'#open',dismiss:'#close'}};
+  const {run,browser,db}=await fixture(t,{...config,discuss:{...config.discuss,options}});
+  assert.equal((await run('discuss','a','a')).status,'complete');
+  const [original]=browser.pages();
+  assert.equal((await run('discuss','b','b')).status,'complete');
+  assert.equal(original.isClosed(),false);
+  assert.match(db.tabDiagnostics().tabs[0].reason,/system_instructions/);
 });

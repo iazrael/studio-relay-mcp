@@ -25,6 +25,12 @@ export class Store {
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(
         name TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE);
+      -- One-time snapshot BEFORE startup recovery. Never infer legacy ownership
+      -- from the absence of a slot later: a known target can legitimately vanish.
+      CREATE TABLE IF NOT EXISTS legacy_tab_holds AS
+        SELECT id FROM jobs WHERE kind IN ('discuss','draw','tts','lyria')
+          AND state IN ('submitted','uncertain','download_queued','download_held')
+          AND json_extract(result,'$.browserResult') IS NULL;
       CREATE TABLE IF NOT EXISTS studio_tabs(
         epoch TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot IN (1,2)),
         lease TEXT NOT NULL UNIQUE, session_key TEXT NOT NULL, target TEXT,
@@ -76,6 +82,20 @@ export class Store {
     return !!row.target && this.db.prepare('DELETE FROM studio_tabs WHERE lease=? AND target=? AND phase=?')
       .run(row.lease,row.target,row.phase).changes===1;
   }
+  finishRetirement(row) {
+    // Only our own verified, intentional close may end a default model session.
+    // A missing target after disconnect or manual closure is NOT this evidence.
+    return this.transaction(()=>{
+      if(!this.releaseGone(row)) return false;
+      if(row.session_key.startsWith(row.kind+':model:')) {
+        this.db.prepare(`UPDATE jobs SET result=json_set(result,'$.browserResult.retired',json('true'))
+          WHERE id=? AND state='complete' AND json_extract(result,'$.browserResult.resumable')=0
+          AND json_extract(result,'$.browserResult.epoch')=? AND json_extract(result,'$.browserResult.tabId')=?`)
+          .run(row.job_id,row.epoch,row.target);
+      }
+      return true;
+    });
+  }
   // The serial worker never points a lease at a later job before its predecessor
   // completes. Neither restart nor a write to jobs.result erases this association.
   submitTab(row,id,recovery=false) {
@@ -102,6 +122,8 @@ export class Store {
     if(job?.state!=='complete') return '原任务未完成，请核对原编号或补下载';
     const proof=JSON.parse(job.result ?? '{}').browserResult;
     if(!proof) return '缺少原网页凭证';
+    if(proof.optionSnapshot?.unreadable?.length)
+      return '无法只读核对选项 '+proof.optionSnapshot.unreadable.join(', ')+'，请在原窗口保存并手动结束会话';
     if(!proof.resumable && row.session_key.startsWith(row.kind+':named:')) return '具名会话不能重开，请在原浏览器保存并手动结束';
     const queued=this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND json_extract(plan,'$.sessionKey')=?
       AND state IN ('queued','held','preparing','submitted','uncertain','download_queued','download_held') LIMIT 1`)
@@ -109,12 +131,14 @@ export class Store {
     if(queued) return '仍有依赖此页的任务：'+queued.id;
   }
   legacyPending() {
-    return this.db.prepare(`SELECT json_extract(result,'$.browserResult.tabId') AS target FROM jobs
+    return this.db.prepare(`SELECT id,kind,json_extract(result,'$.browserResult.tabId') AS target FROM jobs
       WHERE kind IN ('draw','tts','lyria','discuss') AND state IN ('uncertain','download_held','download_queued','submitted')
-      AND json_extract(result,'$.browserResult') IS NOT NULL AND json_extract(result,'$.browserResult.epoch') IS NULL`).all();
+      AND (id IN (SELECT id FROM legacy_tab_holds) OR (json_extract(result,'$.browserResult') IS NOT NULL
+        AND json_extract(result,'$.browserResult.epoch') IS NULL))`).all();
   }
   tabDiagnostics() {
-    return {tabs:this.tabs().map(row=>({
+    const legacy=this.legacyPending().map(({id,kind})=>({request_id:id,tool:kind,reason:'升级前未决任务，请在原独立 Chrome 人工核对'}));
+    return {legacy,tabs:this.tabs().map(row=>({
       instance:createHash('sha256').update(row.epoch).digest('hex').slice(0,12),
       tool:row.kind,slot:row.slot,phase:row.phase,active:Boolean(row.active),request_id:row.job_id,
       reason:this.tabHold(row) ?? '关闭前仍需校验原页'

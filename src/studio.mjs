@@ -6,7 +6,7 @@ import { join, basename, relative, isAbsolute, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, sessionKey, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
-import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { applyOptions, verifyOptions, verifySavedOptions, snapshotOptions, optionBindings } from './options.mjs';
 import { inspectNative } from './flow-native.mjs';
 import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
@@ -424,6 +424,8 @@ export class Studio {
   }
   async pristine(page,job) {
     const r=recipe(this.config,job.kind,JSON.parse(job.args),JSON.parse(job.plan));
+    const plan=JSON.parse(job.plan);
+    await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,true);
     const prompt=visible(page,r.prompt);
     return !await visible(page,r.results).count()
       && (isAudio(job.kind) || !await visible(page,r.users).count())
@@ -434,11 +436,14 @@ export class Studio {
   async verifyRetirement(page,job) {
     const args=JSON.parse(job.args);
     const r=recipe(this.config,job.kind,args,JSON.parse(job.plan));
+    const plan=JSON.parse(job.plan);
     const {browserResult:proof,text:answer}=JSON.parse(job.result);
     const changed=()=>{throw new Error('原标签页内容已变化，未关闭。');};
     if(page.url()!==proof.url) changed();
     await checkPage(page,r);
     await verifyModel(page,r,job.kind);
+    await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,false,proof.optionSnapshot);
+    if(r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) changed();
     const results=visible(page,r.results);
     if(await results.count()!==proof.resultIndex+1 || (r.busy && await visible(page,r.busy).count())
       || (r.attachments && await visible(page,r.attachments).count())) changed();
@@ -512,6 +517,7 @@ export class Studio {
     }
     if (await visible(result,r.done).count()!==1 || (r.busy && await visible(page,r.busy).count())) throw new Error('本轮网页结果还未就绪。');
     if(await context.pageId(page)!==row.target || page.url()!==browserResult.url) throw new Error('原标签页已变化。');
+    if(this.slots.candidate?.row.lease===row.lease && !row.legacy) this.slots.candidate.accepted=true;
     if(!row.legacy) this.slots.db.submitTab(row,job.id,true);
     stage('download');
     const file=await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey);
@@ -566,7 +572,9 @@ export class Studio {
     if (previous && JSON.parse(previous.plan).modelId!==model.id) throw new Error('同一会话不能切换模型，请使用新的会话名。');
     const previousResult=previous && JSON.parse(previous.result);
     let prior=previousResult?.browserResult;
-    if (!prior && isDiscuss && previous) {
+    const retired=prior?.retired===true && args.session===undefined && !prior.resumable;
+    if(retired) prior=undefined;
+    if (!prior && !retired && isDiscuss && previous) {
       const url=db.session(args.session);
       if (!url) throw new Error('原会话标签页已关闭，无法接续。请使用新的会话名。');
       prior={url,resumable:true};
@@ -611,11 +619,11 @@ export class Studio {
     if (initialDraft && !canReplace) throw new Error('输入框已有草稿，未覆盖。');
     if (r.attachments && await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
     const optionValues=plan.options ?? {};
-    const bindings=Object.keys(optionValues).length ? optionBindings(r,model.id) : {};
+    const bindings=optionBindings(r,model.id);
     await applyOptions(page,bindings,optionValues);
     const expectedFiles=files.map(f=>f.name).sort();
     const initialUrl=page.url();
-    let uploaded=false,filled=false,button,submissionUrl,tabId;
+    let uploaded=false,filled=false,button,submissionUrl,tabId,optionSnapshot;
     try {
       if (files.length) {
         if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
@@ -653,6 +661,7 @@ export class Studio {
         if (norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('提交前历史变化。');
       }
       await verifyOptions(page,bindings,optionValues);
+      optionSnapshot=await snapshotOptions(page,bindings);
       await checkPage(page,r);
       await verifyModel(page,r,job.kind);
       submissionUrl=page.url();
@@ -744,7 +753,7 @@ export class Studio {
               if (resumable) sessionUrl(url,r);
               if (!resumable && !audio && !r.temporaryChat && isDiscuss) throw new Error('Google 未显示可恢复的独立对话地址。');
               const output={model:model.label,modelId:model.id,session:args.session ?? null,resumable};
-              const browserResult={url,tabId,epoch:row.epoch,resultIndex:index,resumable,audioKey:media?.key,output};
+              const browserResult={url,tabId,epoch:row.epoch,optionSnapshot,resultIndex:index,resumable,audioKey:media?.key,output};
               if (job.kind==='draw') browserResult.imageKey=await imageProof(result,r);
               if (isDiscuss) {
                 const value=norm(await text(r.output ? await one(result,r.output) : result));

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 const waitMs=6000;
 const keyPattern=/^[a-z][a-z0-9_]{0,47}$/;
 export const optionKinds=['select','toggle','text','number','picker'];
@@ -148,5 +149,48 @@ export async function verifyOptions(page,bindings,values) {
       if (same(def,actual,value)) continue;
     } catch { /* Convert locator/customer data into a bounded, named error. */ }
     throw new Error('网页未确认本轮选项：'+key+'，未提交生成。');
+  }
+}
+
+// Capture even options the caller omitted: a missing default is not proof of
+// an edit. Store only a digest, never an unrequested draft/voice in the receipt.
+export async function snapshotOptions(page,bindings) {
+  const hashes={},unreadable=[];
+  for(const [key,def] of Object.entries(bindings)) {
+    try {
+      const count=selector=>page.locator(selector).filter({visible:true}).count();
+      if((def.open && (!def.read || await count(def.control))) || await count(def.read ?? def.control)!==1)
+        throw new Error('unobservable');
+      const raw=await valueOf(page,def);
+      if(typeof raw!=='string' && typeof raw!=='boolean') throw new Error('missing value');
+      const values=[def,raw];
+      if(def.read && def.read!==def.control && ['text','number'].includes(def.type) && await count(def.control))
+        values.push(await valueOf(page,{...def,read:undefined,readAttribute:undefined}));
+      hashes[key]=createHash('sha256').update(JSON.stringify(values)).digest('hex');
+    } catch { unreadable.push(key); }
+  }
+  return {hashes,unreadable};
+}
+
+// Retirement is not preflight: never open a panel, click, dismiss or write.
+// Missing baseline/readback is reason to keep the page, not permission to close.
+export async function verifySavedOptions(page,bindings,values={},draftOnly=false,baseline) {
+  const changed=()=>{throw new Error('网页选项已变化或无法只读核对，未关闭原标签页。');};
+  if(baseline) {
+    const current=await snapshotOptions(page,bindings);
+    if(baseline.unreadable.length || current.unreadable.length ||
+      JSON.stringify(current.hashes)!==JSON.stringify(baseline.hashes)) changed();
+  }
+  for(const key of new Set([...Object.keys(bindings),...Object.keys(values)])) {
+    const def=bindings[key];
+    if(!def) changed();
+    if(draftOnly && !['text','number'].includes(def.type)) continue;
+    if(!Object.hasOwn(values,key) && baseline?.hashes[key]) continue;
+    if(!Object.hasOwn(values,key) || (def.open && !def.read)) changed();
+    if(def.open && await page.locator(def.control).filter({visible:true}).count()) changed();
+    if(!same(def,await valueOf(page,def),values[key])) changed();
+    if(def.read && def.control!==def.read && ['text','number'].includes(def.type) &&
+      await page.locator(def.control).filter({visible:true}).count() &&
+      !same(def,await valueOf(page,{...def,read:undefined,readAttribute:undefined}),values[key])) changed();
   }
 }
