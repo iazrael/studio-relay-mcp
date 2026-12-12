@@ -514,30 +514,38 @@ async function seek(page,r,frame,total,signal) {
   throw new Error('Flow 播放头未精确读回目标帧，未分割。');
 }
 
-async function settlePosts(page,origin,action,{quietMs=600,initialMs=1500}={}) {
+export async function settlePosts(page,origin,action,{quietMs=600,initialMs=1500,timeoutMs=20000,signal}={}) {
+  signal?.throwIfAborted();
   const isSave=req=>req.method()==='POST' && URL.parse(req.url())?.origin===origin;
   const pending=new Set();
-  let seen=0, ready=false, timer, done;
+  let seen=0, ready=false, timer, limit, done;
+  const settled=new Promise(resolve=>{done=resolve;});
+  const interrupted=()=>done(new Error('Flow 保存等待中断，请核对原场景，勿重复操作。'));
   const arm=()=>{
     clearTimeout(timer);
     if(!ready || pending.size) return;
-    timer=setTimeout(()=>done?.(),seen?quietMs:initialMs);
+    timer=setTimeout(done,seen?quietMs:initialMs);
   };
   const onReq=req=>{ if(isSave(req)){ seen++; pending.add(req); clearTimeout(timer); } };
   const onEnd=req=>{ if(pending.delete(req)) arm(); };
-  const settled=new Promise(resolve=>{
-    done=()=>{ page.off('request',onReq); page.off('requestfinished',onEnd); page.off('requestfailed',onEnd); clearTimeout(timer); resolve(); };
-    page.on('request',onReq); page.on('requestfinished',onEnd); page.on('requestfailed',onEnd);
-  });
+  page.on('request',onReq); page.on('requestfinished',onEnd); page.on('requestfailed',onEnd);
+  page.on('close',interrupted); page.on('crash',interrupted);
+  signal?.addEventListener('abort',interrupted,{once:true});
   try {
+    // The action has its own deadline. Do not race it against a timer and
+    // release the queue while a previous scene mutation could still be running.
     const result=await action();
     ready=true;
+    limit=setTimeout(()=>done(new Error('Flow 保存等待超时，请核对原场景，勿重复操作。')),timeoutMs);
     arm();
-    await settled;
+    const error=await settled;
+    if(error) throw error;
     return result;
-  } catch (error) {
-    done?.();
-    throw error;
+  } finally {
+    clearTimeout(limit); clearTimeout(timer);
+    page.off('request',onReq); page.off('requestfinished',onEnd); page.off('requestfailed',onEnd);
+    page.off('close',interrupted); page.off('crash',interrupted);
+    signal?.removeEventListener('abort',interrupted);
   }
 }
 
@@ -564,10 +572,10 @@ async function cutOutside(page,r,sceneId,at,total,side,signal) {
       const measured=total*left.width/(left.width+right.width);
       return Math.abs(measured-at)<=0.5 && await playhead(page,r.fps,'Total duration')===total ? parts : null;
     },{timeoutMs:20000,signal,error:'Flow 未保存本次分割。'});
-  });
+  },{signal});
   const removeIndex=side==='left'?0:1;
-  const dropped=await parts.clips[removeIndex].elementHandle();
-  const retained=await parts.clips[1-removeIndex].elementHandle();
+  const dropped=await parts.clips[removeIndex].elementHandle({timeout:wait});
+  const retained=await parts.clips[1-removeIndex].elementHandle({timeout:wait});
   try {
     await dropped.click({timeout:wait});
     await until(()=>dropped.evaluate(e=>e.isConnected && e.closest('.clip')?.classList.contains('selected')),
@@ -590,7 +598,7 @@ async function cutOutside(page,r,sceneId,at,total,side,signal) {
           && await retained.evaluate(e=>e.isConnected && document.querySelector('flow-scene-timeline .clip-body')===e)
           && !await dropped.evaluate(e=>e.isConnected);
       },{timeoutMs:20000,signal,error:'Flow 未确认预期的片段已经保留。'});
-    });
+    },{signal});
     return expected;
   } finally {
     await Promise.all([dropped.dispose(),retained.dispose()]);
@@ -607,7 +615,7 @@ export async function runNativeTrim({page,r,args,signal,markSubmitted,protect,st
   const sceneTitles=()=>vis(page,scenes).evaluateAll(els=>els.map(x=>x.getAttribute('aria-label') ?? ''));
   const previous=await sceneTitles();
   if(previous.includes('') || new Set(previous).size!==previous.length) throw new Error('Flow 现有场景无法唯一核对。');
-  await source.tile.hover();
+  await source.tile.hover({timeout:wait});
   await click(button(source.tile,'More options'));
   await item(page,/Add to scene/).waitFor({timeout:wait});
   await click(item(page,/Add to scene/));
@@ -647,7 +655,7 @@ export async function runNativeTrim({page,r,args,signal,markSubmitted,protect,st
   await settlePosts(page,new URL(r.url).origin,async()=>{
     await click(await one(page,'button[aria-label="Done editing scene"]'));
     await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.replace(/\/$/,'')===projectPath(r),{timeout:15000});
-  });
+  },{signal});
   let confirmed=false;
   for(let attempt=0;attempt<3 && !confirmed;attempt++){
     if(attempt>0) await sleep(1800,undefined,{signal});
