@@ -37,6 +37,9 @@ export function expectedModel(recipe,kind) {
   if (typeof id!=='string' || !profiles || !Object.hasOwn(profiles,id)) throw new Error('不支持此工具配置的模型。');
   return {id,label:profiles[id]};
 }
+export function sessionKey(kind,args,modelId) {
+  return kind+':'+(args.session===undefined?'model:'+modelId:'named:'+args.session);
+}
 export function generationTimeout(config,r,kind) {
   const normal=config.timeoutMs ?? 240000;
   // The full-song model can take longer than the old 30-second clip.
@@ -70,15 +73,31 @@ export function recipe(config, kind, args={}, plan) {
   for (const k of ['model','prompt','run','results','done',...(isAudio(kind)?['opener']:['users'])]) {
     if (typeof r[k] !== 'string' || !r[k].trim()) throw new Error('未配置页面定位：'+k);
   }
-  if (kind!=='discuss' && !r.download) throw new Error('未配置结果内的下载按钮。');
+  if (kind==='draw') {
+    r.sessionPath ??= '^/prompts/[^/]+$';
+    if (url.pathname==='/prompts/new_chat') {
+      if (r.fileInput===undefined && r.uploadButton===undefined && r.attachments===undefined) {
+        r.fileInput='input[data-test-upload-file-input]';
+        r.attachments='ms-prompt-box .composer-attachments-shelf ms-prompt-media span.name';
+        r.attachmentsBusy='ms-prompt-box .composer-attachments-shelf [data-test-id="status"]:has-text("Loading")';
+        r.attachmentRemove='ms-prompt-box .composer-attachments-shelf ms-prompt-media button[aria-label="Remove media"]';
+      }
+      r.imageViewer ??= {image:'img.loaded-image',dialog:'mat-dialog-container:has(img.main-media-item)',
+        download:'button[aria-label="Download"]',close:'button[aria-label="Close"]'};
+    }
+    if (r.imageViewer && !['image','dialog','download','close'].every(k=>typeof r.imageViewer[k]==='string' && r.imageViewer[k].trim())) throw new Error('图片查看器需要校准图片、弹窗、下载和关闭控件。');
+  }
+  if (kind!=='discuss' && !r.download && !r.imageViewer) throw new Error('未配置结果内的下载按钮。');
   const model=expectedModel(r,kind);
   if (r.temporaryChat!==undefined && typeof r.temporaryChat!=='boolean') throw new Error('temporaryChat 必须是布尔值。');
-  if (kind === 'discuss' && (typeof r.sessionPath !== 'string' || !r.sessionPath.startsWith('^') || !r.sessionPath.endsWith('$'))) throw new Error('对话页面需要限定保存地址的正则。');
+  if (!isAudio(kind) && (typeof r.sessionPath !== 'string' || !r.sessionPath.startsWith('^') || !r.sessionPath.endsWith('$'))) throw new Error('对话页面需要限定保存地址的正则。');
   if (kind==='discuss' || kind==='lyria' || args.model || settings.modelId) {
     // Apply defaults to older configs too; explicit pins and per-call choices win.
     url.searchParams.set('model',model.id);
   }
-  return {...r,newUrl:plan?.newUrl ?? url.href};
+  if (isAudio(kind)) r.busy ??= 'button.ctrl-enter-submits:has-text("Stop")';
+  if (r.submitMethod!==undefined && !['button','shortcut'].includes(r.submitMethod)) throw new Error('生成提交方式无效。');
+  return {...r,newUrl:plan?.newUrl ?? url.href,submitMethod:r.submitMethod ?? (kind==='lyria'?'button':'shortcut')};
 }
 
 
@@ -86,6 +105,8 @@ export function recipe(config, kind, args={}, plan) {
 export function resolveJobPlan(config, kind, args) {
   const r=recipe(config,kind,args);
   const model=expectedModel(r,kind);
+  const refs=args.reference_jobs ?? [];
+  if (refs.length+(args.references?.length ?? 0)>4 || new Set(refs).size!==refs.length || refs.includes(args.request_id)) throw new Error('参考图最多四张，且不能重复或引用当前任务。');
   const options=resolveOptions(r,model.id,args.options);
   if (kind==='draw' && String(options.background).trim().toLowerCase()==='transparent' &&
       options.output_format!==undefined && !['png','auto'].includes(String(options.output_format).trim().toLowerCase())) {
@@ -93,6 +114,7 @@ export function resolveJobPlan(config, kind, args) {
   }
   return {
     modelId:model.id,
+    sessionKey:sessionKey(kind,args,model.id),
     thinkingLevel:r.thinkingLevel ?? null,
     options,
     newUrl:r.newUrl,

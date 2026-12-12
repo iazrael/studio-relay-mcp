@@ -41,7 +41,7 @@ export class Store {
     this.db.prepare("INSERT INTO jobs VALUES(?,?,?,?,'queued',NULL,NULL,?)").run(id,kind,body,plan,new Date().toISOString());
     return this.get(id);
   }
-  next() { return this.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1").get(); }
+  next() { return this.db.prepare("SELECT * FROM jobs WHERE state IN ('queued','download_queued') ORDER BY state='download_queued' DESC, rowid LIMIT 1").get(); }
   set(id, state, result = null, error = null) {
     this.db.prepare('UPDATE jobs SET state=?, result=?, error=? WHERE id=?').run(state,result === null ? null : JSON.stringify(result),error,id);
   }
@@ -49,10 +49,9 @@ export class Store {
   saveSession(name, url) {
     this.db.prepare('INSERT INTO sessions VALUES(?,?) ON CONFLICT(name) DO UPDATE SET url=excluded.url').run(name,url);
   }
-  hasUncertainSession(name, id) {
-    return !!this.db.prepare("SELECT 1 FROM jobs WHERE kind='discuss' AND id<>? AND state='uncertain' AND json_extract(args,'$.session')=? LIMIT 1").get(id,name);
-  }
-  hasTemporarySession(name) {
-    return !!this.db.prepare("SELECT 1 FROM jobs WHERE kind='discuss' AND state='complete' AND json_extract(result,'$.resumable')=0 AND json_extract(args,'$.session')=? LIMIT 1").get(name);
+  latestSessionJob(kind,key,name,id) {
+    return this.db.prepare(`SELECT * FROM jobs WHERE kind=? AND id<>?
+      AND (json_extract(plan,'$.sessionKey')=? OR (kind='discuss' AND json_extract(plan,'$.sessionKey') IS NULL AND json_extract(args,'$.session')=?))
+      AND state IN ('submitted','complete','uncertain','download_queued') ORDER BY rowid DESC LIMIT 1`).get(kind,id,key,name ?? null);
   }
 }

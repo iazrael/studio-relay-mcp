@@ -35,9 +35,18 @@
     "results": "",
     "done": "",
     "download": "",
-    "fileInput": "",
-    "uploadButton": "",
-    "attachments": "",
+    "sessionPath": "^/prompts/[^/]+$",
+    "temporaryChat": true,
+    "fileInput": "input[data-test-upload-file-input]",
+    "attachments": "ms-prompt-box .composer-attachments-shelf ms-prompt-media span.name",
+    "attachmentsBusy": "ms-prompt-box .composer-attachments-shelf [data-test-id=\"status\"]:has-text(\"Loading\")",
+    "attachmentRemove": "ms-prompt-box .composer-attachments-shelf ms-prompt-media button[aria-label=\"Remove media\"]",
+    "imageViewer": {
+      "image": "img.loaded-image",
+      "dialog": "mat-dialog-container:has(img.main-media-item)",
+      "download": "button[aria-label=\"Download\"]",
+      "close": "button[aria-label=\"Close\"]"
+    },
     "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
     "blocker": "",
     "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
@@ -46,6 +55,13 @@
         "type": "select",
         "control": "mat-select[aria-label=\"Aspect ratio\"]",
         "read": "mat-select[aria-label=\"Aspect ratio\"] .mat-mdc-select-value"
+      },
+      "background": {
+        "type": "select",
+        "control": "[aria-label=Background] button[aria-checked=true]",
+        "read": "[aria-label=Background] button[aria-checked=true] .toggle-label",
+        "menu": "[aria-label=Background]",
+        "choice": ".toggle-label"
       },
       "resolution": {
         "type": "select",
@@ -64,7 +80,8 @@
     "results": "ms-audio-footer ms-music-player",
     "done": "button[aria-label=\"Download\"]",
     "download": "button[aria-label=\"Download\"]",
-    "blocker": "mat-dialog-container",
+    "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
+    "blocker": "mat-dialog-container:not(:has(input[aria-label=\"Search voices\"]))",
     "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
     "options": {
       "voice": {
@@ -82,6 +99,8 @@
   "lyria": {
     "calibrated": true,
     "newUrl": "https://aistudio.google.com/new_music?model=lyria-3.5",
+    "submitMethod": "button",
+    "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
     "model": "ms-model-selector button span.title",
     "opener": "button.empty-state__title-button",
     "prompt": "textarea[aria-label=\"Prompt input\"]",

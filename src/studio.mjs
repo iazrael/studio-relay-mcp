@@ -1,11 +1,12 @@
 import { chromium } from 'playwright';
-import { mkdir, realpath, stat, readFile, link, rm, mkdtemp } from 'node:fs/promises';
+import { mkdir, realpath, stat, lstat, readFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
 import { join, basename, relative, isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels, manualChromeProfile } from './config.mjs';
+import { expectedModel, isAudio, localChrome, studioUrl, recipe, sessionKey, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
 
 const TIME = 7000;
@@ -33,7 +34,9 @@ export async function launch(root,config={}) {
         throw new Error('unexpected Chrome debugger address');
       }
       browser=await chromium.connectOverCDP(socket.href,{timeout:TIME});
+      await restoreCdpDownloads(browser);
     } catch (error) {
+      if (browser) await browser.close();
       throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开。',{cause:error});
     }
     const [context]=browser.contexts();
@@ -42,6 +45,11 @@ export async function launch(root,config={}) {
       throw new Error('独立 Chrome 没有唯一的默认浏览器上下文。');
     }
     const pages=new Set();
+    async function pageId(page) {
+      const session=await context.newCDPSession(page);
+      try { return (await session.send('Target.getTargetInfo')).targetInfo.targetId; }
+      finally { await session.detach(); }
+    }
     return {
       async newPage() {
         const page=await context.newPage();
@@ -49,10 +57,17 @@ export async function launch(root,config={}) {
         page.once('close',()=>pages.delete(page));
         return page;
       },
+      pageId,
+      withDownload:(...args)=>withCdpDownload(browser,...args),
+      async findPage(id,url) {
+        if (!id) return;
+        for (const page of context.pages()) {
+          if (page.url()===url && await pageId(page)===id) return page;
+        }
+      },
       isConnected:()=>browser.isConnected(),
       onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
       preservePage(page) { pages.delete(page); },
-      reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
       async closeExternal() {
         const session=await browser.newBrowserCDPSession();
         const stop=new AbortController();
@@ -100,6 +115,7 @@ async function checkPage(page,r,afterSubmit=false) {
     }
   }
   if (r.accessBlocker && await visible(page,r.accessBlocker).count()) throw new Error('当前账号无法使用指定模型，请检查套餐或模型权限。');
+  if (await visible(page,'mat-snack-bar-container:has-text("Failed to access Drive"):has-text("exceeded quota")').count()) throw new Error('Google Drive 配额已用尽，参考图或对话无法保存。');
   if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new Error('AI Studio 显示配额或速率限制。');
   if (r.blocker && await visible(page,r.blocker).count()) throw new Error('AI Studio 显示验证、弹窗或错误，任务已停止。');
 }
@@ -139,11 +155,11 @@ function imageExt(b) {
   if (b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP' && b.length>20) return 'webp';
   throw new Error('文件不是可识别的 PNG、JPEG 或 WebP。');
 }
-async function uploadFiles(root,refs) {
+async function uploadFiles(root,refs,folder='inputs') {
   if (!refs.length) return [];
-  const dir = await realpath(join(root,'inputs'));
+  const dir = await realpath(join(root,folder));
   return Promise.all(refs.map(async name => {
-    if (basename(name)!==name || /^\./.test(name)) throw new Error('参考图只能用 inputs 目录下的文件名。');
+    if (basename(name)!==name || /^\./.test(name)) throw new Error('参考图只能使用校验过的文件名。');
     const real=await realpath(join(dir,name));
     const rel=relative(dir,real);
     if (rel!==name || isAbsolute(rel) || rel.startsWith('..')) throw new Error('不接受软链接或目录外的参考图。');
@@ -156,10 +172,10 @@ async function uploadFiles(root,refs) {
   }));
 }
 // A download event means the transfer started, not that saveAs completed.
-async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
+async function saveBeforeDeadline(download,tmp,timeout,signal,cleanup) {
   let timer, expired=false, onAbort;
   const saved=Promise.resolve().then(()=>download.saveAs(tmp)).finally(async()=>{
-    if (expired) await rm(scratch,{recursive:true,force:true});
+    if (expired) await cleanup();
   });
   try {
     await Promise.race([saved,new Promise((_,reject)=>{
@@ -180,19 +196,95 @@ async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
   }
 }
 
-async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent) {
-  const button=await one(result,r.download);
-  if (!audio) {
+async function imageProof(result,r) {
+  const image=await one(result,r.imageViewer?.image ?? 'img');
+  const key=await image.evaluate(async el=>{
+    const src=el.currentSrc || el.src;
+    if (!/^data:image\/|^blob:/.test(src ?? '')) return null;
+    const response=await fetch(src);
+    if (!response.ok) return null;
+    const bytes=await response.arrayBuffer();
+    if (!bytes.byteLength) return null;
+    const digest=await crypto.subtle.digest('SHA-256',bytes);
+    return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+  },undefined,{timeout:TIME});
+  if (!key) throw new Error('无法确认本轮图片内容。');
+  return key;
+}
+
+async function imageViewer(page,result,r,action) {
+  const cfg=r.imageViewer;
+  if (!cfg) {
     const image=visible(result,'img');
     if (await image.count()===1) await image.hover({timeout:TIME});
+    return action(await one(result,r.download));
   }
-  const [download] = await Promise.all([page.waitForEvent('download',{timeout:25000}),button.click({timeout:TIME})]);
+  if (await visible(page,cfg.dialog).count()) throw new Error('已有图片查看器，请先关闭。');
+  let dialog;
+  try {
+    await (await one(result,cfg.image)).click({timeout:TIME});
+    dialog=await one(page,cfg.dialog);
+  } catch (error) {
+    throw new Error('未能打开本轮图片查看器。',{cause:error});
+  }
+  let closed=false;
+  async function close() {
+    try {
+      await (await one(dialog,cfg.close)).click({timeout:TIME});
+      await dialog.waitFor({state:'hidden',timeout:TIME});
+      closed=true;
+    } catch (error) {
+      throw new Error('关闭图片查看器失败；请关闭放大图后用原编号补下载。',{cause:error});
+    }
+  }
+  try {
+    let button;
+    try { button=await one(dialog,cfg.download); }
+    catch (error) { throw new Error('图片查看器中未找到唯一的下载按钮。',{cause:error}); }
+    return await action(button,close);
+  } finally {
+    if (!closed && await dialog.count()) await close();
+  }
+}
+
+async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context) {
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
   const tmp=join(scratch,'artifact');
+  const cleanup=async()=>{
+    if (!context.withDownload) {
+      await rm(scratch,{recursive:true,force:true});
+      return;
+    }
+    await rm(tmp,{force:true});
+    try { await rmdir(scratch); }
+    catch (error) {
+      if (error.code==='ENOTEMPTY') console.error('保留 Chrome 下载目录中的其他文件：'+scratch);
+      else if (error.code!=='ENOENT') throw error;
+    }
+  };
   try {
-    await saveBeforeDeadline(download,tmp,scratch,transferTimeout,signal);
+    const capture=async save=>{
+      let download;
+      try {
+        await Promise.all([
+          page.waitForEvent('download',{timeout:25000}).then(value=>{download=value;}),
+          button.click({timeout:TIME}).catch(error=>{throw new Error('点击下载按钮失败。',{cause:error});}),
+        ]);
+      } catch (error) {
+        if (error.message==='点击下载按钮失败。') throw error;
+        throw new Error('未收到浏览器下载事件。',{cause:error});
+      }
+      const transfer=save ? {saveAs:file=>save(download,file),cancel:()=>download.cancel()} : download;
+      try { await saveBeforeDeadline(transfer,tmp,transferTimeout,signal,cleanup); }
+      catch (error) {
+        if (error.message.includes('下载传输超时') || error.message.includes('MCP 已关闭')) throw error;
+        throw new Error('浏览器文件传输失败。',{cause:error});
+      }
+    };
+    if (context.withDownload) await context.withDownload(scratch,capture);
+    else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
     let format;
@@ -204,12 +296,19 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal
       finally { closeSync(fd); }
     }
     if (transparent) await requireTransparentPng(await readFile(tmp));
+    await afterSave?.();
     const path=join(dir,id+'.'+format);
     // Never overwrite an older artifact, including when the user changed databases.
     try { await link(tmp,path); }
-    catch (error) { if (error.code!=='EEXIST') throw error; throw new Error('产物路径已存在，未覆盖原文件。'); }
+    catch (error) {
+      if (error.code!=='EEXIST') throw error;
+      const existing=await lstat(path);
+      if (!existing.isFile() || existing.size!==bytes || !(await readFile(path)).equals(await readFile(tmp))) {
+        throw new Error('产物路径已存在且内容不同，未覆盖原文件。');
+      }
+    }
     return {path,bytes,format};
-  } finally { await rm(scratch,{recursive:true,force:true}); }
+  } finally { await cleanup(); }
 }
 
 async function openEditor(page,r,kind) {
@@ -221,12 +320,36 @@ async function openEditor(page,r,kind) {
   }
 }
 
+async function audioProof(result) {
+  const player=result.locator('audio');
+  if (await player.count()!==1) return null;
+  return player.evaluate(async el=>{
+    const src=el.currentSrc || el.src;
+    if (!src || el.readyState<1 || !Number.isFinite(el.duration) || el.duration<=0.02) return null;
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(src));
+    return {key:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join(''),duration:el.duration};
+  },undefined,{timeout:TIME});
+}
+
+async function waitForRun(page,r) {
+  const until=Date.now()+TIME;
+  const run=await one(page,r.run);
+  for (;;) {
+    await checkPage(page,r);
+    if ((!r.attachmentsBusy || !await visible(page,r.attachmentsBusy).count()) && await run.isEnabled({timeout:TIME})) return run;
+    if (Date.now()>=until) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
+    await sleep(100);
+  }
+}
+
 export async function preflight(page,r,kind) {
   await checkPage(page,r);
   await verifyModel(page,r,kind);
   await openEditor(page,r,kind);
   for (const key of ['prompt','run']) await one(page,r[key]);
   await setThinking(page,r);
+  if (kind==='draw' && r.fileInput && await page.locator(r.fileInput).count()!==1) throw new Error('参考图上传控件不唯一。');
+  if (kind==='draw' && r.uploadButton) await one(page,r.uploadButton);
   if ((!isAudio(kind) && await visible(page,r.users).count()) || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
 }
 
@@ -279,152 +402,255 @@ export class Studio {
     this.stop.abort();
     if (this.context) await this.context.close();
   }
-  async run(job,args,plan,db,markSubmitted,stage) {
+  async sessionPage(key,browserResult,r) {
+    const context=await this.browserContext();
+    let page=this.pages.get(key);
+    if (page?.isClosed()) page=undefined;
+    // A named persistent chat can be restored even after Chrome has been closed.
+    let target;
+    if (browserResult) {
+      const url=studioUrl(browserResult.url).href;
+      if (page && page.url()!==url) throw new Error('会话标签页已被切换。');
+      page ??= await context.findPage?.(browserResult.tabId,url);
+      if (!page && !browserResult.resumable) throw new Error('原会话标签页已关闭，无法接续。请使用新的会话名。');
+      if (browserResult.resumable) target=sessionUrl(url,r);
+    } else {
+      target=r.newUrl;
+      if (page && page.url()!==target) throw new Error('会话标签页已被切换。');
+    }
+    if (!page) {
+      page=await context.newPage();
+      await page.goto(target,{waitUntil:'domcontentloaded',timeout:20000});
+    }
+    this.pages.set(key,page);
+    await page.bringToFront();
+    if (page.url()!==(browserResult?.url ?? target)) {
+      await checkPage(page,r);
+      throw new Error('页面跳转到了不同的会话地址。');
+    }
+    return {context,page};
+  }
+  async saveArtifact(job,plan,r,context,page,result) {
+    const audio=isAudio(job.kind);
+    const transparent=job.kind==='draw' && String(plan.options?.background).trim().toLowerCase()==='transparent';
+    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context);
+    return job.kind==='draw' ? imageViewer(page,result,r,action) : action(await one(result,r.download));
+  }
+  async retryDownload(job,args,plan,browserResult,stage) {
+    const r=recipe(this.config,job.kind,args,plan);
+    const key=plan.sessionKey ?? sessionKey(job.kind,args,plan.modelId);
+    stage('browser');
+    const {context,page}=await this.sessionPage(key,browserResult,r);
+    await checkPage(page,r);
+    await verifyModel(page,r,job.kind);
+    const results=visible(page,r.results);
+    const result=results.nth(browserResult.resultIndex);
+    const prompt=await one(page,r.prompt);
+    if (isAudio(job.kind)) {
+      if (norm(await controlValue(prompt))!==norm(args.prompt) || (await audioProof(result))?.key!==browserResult.audioKey) {
+        throw new Error('原标签页的音频已变化，无法安全补下载。');
+      }
+    } else {
+      const users=visible(page,r.users);
+      if (await users.count()!==browserResult.resultIndex+1 || await results.count()!==browserResult.resultIndex+1
+        || norm(await text(users.nth(browserResult.resultIndex)))!==norm(args.prompt)) {
+        throw new Error('原对话的图片归属已变化，无法安全补下载。');
+      }
+      if (await imageProof(result,r)!==browserResult.imageKey) throw new Error('本轮图片内容已变化，无法安全补下载。');
+    }
+    if (await visible(result,r.done).count()!==1 || (r.busy && await visible(page,r.busy).count())) throw new Error('本轮网页结果还未就绪。');
+    stage('download');
+    const file=await this.saveArtifact(job,plan,r,context,page,result);
+    return {...browserResult.output,...file,browserResult};
+  }
+  async run(job,args,plan,db,markSubmitted,stage,confirmResult) {
     stage('preflight');
     const r={...recipe(this.config,job.kind,args,plan),temporaryChat:plan.temporaryChat};
     const model=expectedModel(r,job.kind);
-    const isChat=job.kind==='discuss';
+    const isDiscuss=job.kind==='discuss';
     const audio=isAudio(job.kind);
-    const key=isChat ? 'chat:'+args.session : job.kind;
-    let saved=isChat && db.session(args.session);
-    if (isChat && db.hasUncertainSession(args.session,job.id)) throw new Error('该会话存在未确认提交；先在网页核对，后续请用新会话名。');
-    if (isChat && db.hasTemporarySession(args.session)) {
-      throw new Error('此会话无法在当前模式续聊，请使用新的会话名。');
+    const key=plan.sessionKey ?? sessionKey(job.kind,args,model.id);
+    const previous=db.latestSessionJob(job.kind,key,args.session,job.id);
+    if (previous && previous.state!=='complete') throw new Error('该会话存在未处理的任务；请先检查原编号或补下载。');
+    if (previous && JSON.parse(previous.plan).modelId!==model.id) throw new Error('同一会话不能切换模型，请使用新的会话名。');
+    const previousResult=previous && JSON.parse(previous.result);
+    let prior=previousResult?.browserResult;
+    if (!prior && isDiscuss && previous) {
+      const url=db.session(args.session);
+      if (!url) throw new Error('原会话标签页已关闭，无法接续。请使用新的会话名。');
+      prior={url,resumable:true};
     }
-    if (saved) saved=sessionUrl(saved,r);
-    stage('browser');
-    const context=await this.browserContext();
-    let page=this.pages.get(key);
-    if (!page || page.isClosed()) {
-      // 限制内存：关闭最旧的已保存会话标签，不丢站点会话。
-      if (this.pages.size>=5) {
-        const [old, oldPage]=this.pages.entries().next().value;
-        await oldPage.close(); this.pages.delete(old);
+    let files=[];
+    if (job.kind==='draw') {
+      files=await uploadFiles(this.root,args.references ?? []);
+      for (const id of args.reference_jobs ?? []) {
+        const ref=db.get(id);
+        const result=ref?.kind==='draw' && ref.state==='complete' && JSON.parse(ref.result);
+        if (!result?.path || !['png','jpg','webp'].includes(result.format) || result.path!==join(this.root,'outputs',id+'.'+result.format)) throw new Error('参考任务没有可用的已完成图片。');
+        files.push(...await uploadFiles(this.root,[basename(result.path)],'outputs'));
       }
-      page=await context.newPage(); this.pages.set(key,page);
+      if (new Set(files.map(file=>file.name)).size!==files.length) throw new Error('参考图文件名重复。');
     }
-    await page.bringToFront();
-    if (!saved || page.url()!==saved) await page.goto(saved || r.newUrl,{waitUntil:'domcontentloaded',timeout:20000});
+    stage('browser');
+    const {context,page}=await this.sessionPage(key,prior,r);
     await checkPage(page,r);
     stage('prepare');
-    if (saved && page.url()!==saved) throw new Error('页面跳转到了不同会话。');
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
     await openEditor(page,r,job.kind);
+    const users=audio ? null : visible(page,r.users);
+    const results=visible(page,r.results);
+    const prompt=await one(page,r.prompt);
+    const beforeUser=users ? await users.count() : 0;
+    const beforeResult=await results.count();
+    const previousPrompt=previous && norm(JSON.parse(previous.args).prompt);
+    const oldAudio=audio && prior ? await audioProof(results.nth(prior.resultIndex)) : null;
+    if (prior && audio) {
+      if (norm(await controlValue(prompt))!==previousPrompt || oldAudio?.key!==prior.audioKey || beforeResult!==prior.resultIndex+1) {
+        throw new Error('音频标签页已被改动，无法安全接续。');
+      }
+    } else if (prior) {
+      if (beforeUser<1 || beforeUser!==beforeResult || (prior.resultIndex!==undefined && beforeUser!==prior.resultIndex+1)
+        || norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('原对话历史与已确认轮次不一致。');
+    } else if (beforeUser || beforeResult) {
+      throw new Error('新会话已有历史，无法安全提交。');
+    }
+    const initialDraft=norm(await controlValue(prompt));
+    const canReplace=audio && prior && initialDraft===previousPrompt;
+    if (initialDraft && !canReplace) throw new Error('输入框已有草稿，未覆盖。');
+    if (r.attachments && await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
     const optionValues=plan.options ?? {};
     const bindings=Object.keys(optionValues).length ? optionBindings(r,model.id) : {};
     await applyOptions(page,bindings,optionValues);
-    const users=audio ? null : visible(page,r.users);
-    const results=visible(page,r.results);
-    const beforeUser=users ? await users.count() : 0;
-    const beforeResult=await results.count();
-    if (saved ? (beforeUser<1 || beforeUser!==beforeResult) : (beforeUser!==0 || beforeResult!==0)) {
-      throw new Error('页面历史数量不符合预期，避免串会话或重复提交。');
-    }
-    let expectedFiles=[];
-    if (job.kind==='draw' && args.references.length) {
-      const files=await uploadFiles(this.root,args.references);
-      if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
-      if (await visible(page,r.attachments).count()) throw new Error('页面已有附件。');
-      await checkPage(page,r);
-      await verifyModel(page,r,job.kind);
-      if (r.uploadButton) {
-        const button=await one(page,r.uploadButton);
-        const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:TIME}),button.click({timeout:TIME})]);
-        await chooser.setFiles(files,{timeout:TIME});
-      } else {
-        const input=page.locator(r.fileInput);
-        if (await input.count()!==1) throw new Error('上传控件不唯一。');
-        await input.setInputFiles(files,{timeout:TIME});
-      }
-      const chips=visible(page,r.attachments);
-      await chips.nth(files.length-1).waitFor({timeout:TIME});
-      const labels=(await chips.allInnerTexts()).map(norm).sort();
-      expectedFiles=files.map(f=>f.name).sort();
-      if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('网页附件名称与请求不一致。');
-    } else if (r.attachments && await visible(page,r.attachments).count()) {
-      throw new Error('页面存在未请求附件。');
-    }
-    const prompt=await one(page,r.prompt);
-    if (norm(await controlValue(prompt))) throw new Error('输入框已有草稿，未覆盖。');
-    await prompt.fill(args.prompt,{timeout:TIME});
-    if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('网页输入与请求不一致。');
-    await verifyOptions(page,bindings,optionValues);
-    await checkPage(page,r);
-    await verifyModel(page,r,job.kind);
-    if (saved && page.url()!==saved) throw new Error('提交前会话发生跳转。');
-    if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
-    if (r.attachments) {
-      const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
-      if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('提交前附件被改动。');
-    }
-    if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
-    if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
-    const button=await one(page,r.run);
-    if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键。');
-    const audioPage=audio ? page.url() : undefined;
-    const complete=(result)=>{
-      if (this.context===context && context.reclaimPage) {
-        context.reclaimPage(page);
-        this.pages.set(key,page);
-      }
-      return result;
-    };
-    markSubmitted(); // 先同步写入磁盘；此后任何断线或错误都不重发。
-    if (context.preservePage) {
-      context.preservePage(page);
-      this.pages.delete(key);
-    }
-    stage('generate');
-    // Use AI Studio's editor shortcut exactly once; never fall back to clicking Run.
-    await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
-    const deadline=Date.now()+plan.timeoutMs;
-    while (Date.now()<deadline) {
-      await checkPage(page,r,true);
-      if ((saved || audioPage) && page.url()!==(saved || audioPage)) throw new Error('生成期间发生了会话跳转。');
-      const uc=users ? await users.count() : beforeUser+1;
-      const rc=await results.count();
-      if (uc>beforeUser+1 || rc>beforeResult+1) throw new Error('网页新增了多条消息或结果；无法安全确定归属。');
-      if (uc===beforeUser+1) {
-        if (users && norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
-        if (rc===beforeResult+1) {
-          const result=results.nth(beforeResult);
-          if (r.resultError) {
-            const error=visible(result,r.resultError);
-            if (await error.count()) {
-              const detail=await text(error.first());
-              if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
-              if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
-              throw new Error('AI Studio 返回生成错误。');
-            }
-          }
-          // done 必须选中本条回复结束后才出现的元素（例如底部的复制按钮）。
-          if (await visible(result,r.done).count()===1 && (!r.busy || await visible(page,r.busy).count()===0)) {
-            await verifyModel(page,r,job.kind);
-            if (audio) {
-              if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('音频编辑器内容与本次请求不一致。');
-              const player=result.locator('audio');
-              if (await player.count()!==1) throw new Error('本轮音频播放器不唯一。');
-            }
-            if (!isChat) {
-              stage('download');
-              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,job.kind==='draw' && String(optionValues.background).trim().toLowerCase()==='transparent')});
-            }
-            const value=norm(await text(r.output ? await one(result,r.output) : result));
-            if (!value) throw new Error('回复是空的。');
-            const thinking=r.thinkingLevel ? {thinkingLevel:thinkingLabels[r.thinkingLevel][0]} : {};
-            if (!saved && r.temporaryChat && studioUrl(page.url()).pathname===studioUrl(r.newUrl).pathname) {
-              return complete({model:model.label,modelId:model.id,session:args.session,text:value,resumable:false,...thinking});
-            }
-            const url=sessionUrl(page.url(),r);
-            if (saved && url!==saved) throw new Error('保存地址与原会话不同。');
-            db.saveSession(args.session,url);
-            return complete({model:model.label,modelId:model.id,session:args.session,text:value,resumable:true,...thinking});
-          }
+    const expectedFiles=files.map(f=>f.name).sort();
+    const initialUrl=page.url();
+    let uploaded=false,filled=false,button,submissionUrl,tabId;
+    try {
+      if (files.length) {
+        if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
+        uploaded=true;
+        if (r.uploadButton) {
+          const button=await one(page,r.uploadButton);
+          const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:TIME}),button.click({timeout:TIME})]);
+          await chooser.setFiles(files,{timeout:TIME});
+        } else {
+          const input=page.locator(r.fileInput);
+          if (await input.count()!==1) throw new Error('上传控件不唯一。');
+          await input.setInputFiles(files,{timeout:TIME});
+        }
+        const until=Date.now()+TIME;
+        while (await visible(page,r.attachments).count()<files.length) {
+          await checkPage(page,r);
+          if (Date.now()>=until) throw new Error('参考图附件未在网页出现。');
+          await sleep(100);
         }
       }
-      await sleep(250,undefined,{signal:this.stop.signal});
+      if (norm(await controlValue(prompt))!==initialDraft) throw new Error('提交准备期间草稿已改变。');
+      filled=true;
+      await prompt.fill(args.prompt,{timeout:TIME});
+      button=await waitForRun(page,r);
+      await verifyOptions(page,bindings,optionValues);
+      await checkPage(page,r);
+      await verifyModel(page,r,job.kind);
+      submissionUrl=page.url();
+      if (submissionUrl!==(prior?.url ?? r.newUrl)) throw new Error('提交前会话发生跳转。');
+      if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
+      if (r.attachments) {
+        const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
+        if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('网页附件与请求不一致。');
+      }
+      if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
+      if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
+      if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
+      tabId=await context.pageId?.(page);
+    } catch (error) {
+      if ((uploaded || filled) && !page.isClosed() && page.url()===initialUrl
+        && (!users || await users.count()===beforeUser) && await results.count()===beforeResult) {
+        try {
+          if (filled && norm(await controlValue(prompt))===norm(args.prompt)) await prompt.fill(initialDraft,{timeout:TIME});
+          if (uploaded && r.attachmentRemove) {
+            const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
+            if (labels.length && new Set(labels).size===labels.length && labels.every(name=>expectedFiles.includes(name))) {
+              const controls=visible(page,r.attachmentRemove);
+              for (let count=labels.length; count>0 && await controls.count()===count; count--) {
+                await controls.first().click({timeout:TIME});
+              }
+            }
+          }
+        } catch (cleanupError) {
+          throw new Error('生成前准备失败，且本轮草稿或附件清理失败。',{cause:new AggregateError([error,cleanupError])});
+        }
+      }
+      throw error;
     }
-    throw new Error('点击后超时：请在网页核对，不要自动重发。');
+    markSubmitted();
+    context.preservePage?.(page);
+    stage('generate');
+    let generationError;
+    const onResponse=response=>{
+      if (![401,403,429].includes(response.status())) return;
+      const url=new URL(response.url());
+      if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !url.pathname.endsWith('.MakerSuiteService/GenerateContent')) return;
+      generationError=response.status()===429?'AI Studio 显示配额或速率限制。':'模型请求被拒绝，请检查当前账号和项目权限。';
+    };
+    page.on?.('response',onResponse);
+    try {
+      if (r.submitMethod==='button') await button.click({timeout:TIME});
+      else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
+      const deadline=Date.now()+plan.timeoutMs;
+      const startDeadline=Math.min(deadline,Date.now()+15000);
+      let started=false;
+      while (Date.now()<deadline) {
+        if (generationError) throw new Error(generationError);
+        await checkPage(page,r,true);
+        if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
+        const uc=users ? await users.count() : 0;
+        const rc=await results.count();
+        const busy=r.busy && await visible(page,r.busy).count();
+        if (busy || rc!==beforeResult || (users && uc!==beforeUser)) started=true;
+        if (uc>beforeUser+1 || rc>beforeResult+1) throw new Error('网页新增了多条消息或结果；无法安全确定归属。');
+        const index=audio ? rc-1 : beforeResult;
+        if (index>=0 && (audio || (uc===beforeUser+1 && rc===beforeResult+1))) {
+          const result=results.nth(index);
+          if (users && norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
+          if (r.resultError && await visible(result,r.resultError).count()) {
+            const detail=await text(visible(result,r.resultError).first());
+            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
+            if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
+            throw new Error('AI Studio 返回生成错误。');
+          }
+          if (!busy && await visible(result,r.done).count()===1) {
+            const media=audio ? await audioProof(result) : null;
+            if (media && media.key!==oldAudio?.key) started=true;
+            if (!audio || (media && media.key!==oldAudio?.key)) {
+              await verifyModel(page,r,job.kind);
+              if (audio && norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('音频编辑器内容与本次请求不一致。');
+              const url=studioUrl(page.url()).href;
+              const resumable=!audio && new URL(url).pathname!==new URL(r.newUrl).pathname;
+              if (resumable) sessionUrl(url,r);
+              if (!resumable && !audio && !r.temporaryChat && isDiscuss) throw new Error('Google 未显示可恢复的独立对话地址。');
+              const output={model:model.label,modelId:model.id,session:args.session ?? null,resumable};
+              const browserResult={url,tabId,resultIndex:index,resumable,audioKey:media?.key,output};
+              if (job.kind==='draw') browserResult.imageKey=await imageProof(result,r);
+              if (isDiscuss) {
+                const value=norm(await text(r.output ? await one(result,r.output) : result));
+                if (!value) throw new Error('回复是空的。');
+                const thinking=r.thinkingLevel ? {thinkingLevel:thinkingLabels[r.thinkingLevel][0]} : {};
+                if (resumable) db.saveSession(args.session,url);
+                return {...output,text:value,...thinking,browserResult};
+              }
+              confirmResult(browserResult);
+              stage('download');
+              return {...output,...await this.saveArtifact(job,plan,r,context,page,result),browserResult};
+            }
+          }
+        }
+        if (!started && Date.now()>=startDeadline) throw new Error('未观察到网页开始生成；请核对原标签页，勿重复提交。');
+        await sleep(250,undefined,{signal:this.stop.signal});
+      }
+      throw new Error('提交后等候超时；请在网页核对，勿重复提交。');
+    } finally {
+      page.off?.('response',onResponse);
+    }
   }
 }

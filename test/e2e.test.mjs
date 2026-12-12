@@ -59,7 +59,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status','list_options','browser_close']);
+  assert.deepEqual(tools.map(t=>t.name),['discuss','draw','tts','lyria','job_status','job_retry_download','list_options','browser_close']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
@@ -79,7 +79,7 @@ test('参考图进入正确轮次，产物下载到本地而不是返回旧图',
   const {result}=await wait(client,'d1','complete');
   assert.equal(result.format,'png');
   assert.equal(await readFile(result.path,'base64'),png);
-  assert.deepEqual((await clicks()).at(-1),{input:'drawing',names:['ref.png']});
+  assert.deepEqual((await clicks()).at(-1).names,['ref.png']);
 });
 
 test('不会上传 inputs 外的软链接',async()=>{
@@ -111,7 +111,7 @@ test('模型不正确则不点击',async()=>{
   assert.deepEqual(await clicks(wrong),[]);
 });
 
-test('Neon High 排除思考节点，返回临时回复并拒绝误续聊', {skip:process.env.TEST_BROWSER!=='1'}, async()=>{
+test('Neon High 排除思考节点，临时对话在原标签页续聊', {skip:process.env.TEST_BROWSER!=='1'}, async()=>{
   const home=join(root,'neon');
   let c=await start(home,{FIXTURE_NEON:'1'});
   await ask(c,'n1','temporary','portrait');
@@ -121,6 +121,8 @@ test('Neon High 排除思考节点，返回临时回复并拒绝误续聊', {ski
   assert.equal(result.text,'preview 1: portrait');
   assert.equal(result.resumable,false);
   assert.ok(result.timings_ms.generate>=0);
+  await ask(c,'n-live','temporary','同一标签页继续');
+  assert.equal((await wait(c,'n-live','complete')).result.text,'preview 2: portrait | 同一标签页继续');
   await c.close();
   c=await start(home,{FIXTURE_NEON:'1'});
   assert.deepEqual((await ask(c,'n1','temporary','portrait')).structuredContent.result,result);
@@ -132,7 +134,7 @@ test('Neon High 排除思考节点，返回临时回复并拒绝误续聊', {ski
   assert.equal((await wait(c,'n4','complete')).result.resumable,true);
   await ask(c,'n5','saved-neon','saved continuation');
   assert.equal((await wait(c,'n5','complete')).result.text,'preview 2: SAVED_NEON | saved continuation');
-  assert.deepEqual((await clicks(home)).map(c=>c.input),['portrait','PERMISSION_DENIED','SAVED_NEON','saved continuation']);
+  assert.deepEqual((await clicks(home)).map(c=>c.input),['portrait','同一标签页继续','PERMISSION_DENIED','SAVED_NEON','saved continuation']);
 });
 
 test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', async()=>{
@@ -162,7 +164,7 @@ test('坏音频不完成，下载超时清理半成品且不堵下一单', {skip
   assert.match((await wait(c,'truncated','uncertain')).error,/音频数据不完整/);
   const stalled={request_id:'stalled',text:'STALL_DOWNLOAD'};
   await c.tool('tts',stalled);
-  await c.tool('tts',{request_id:'next-speech',text:'next speech'});
+  await c.tool('tts',{request_id:'next-speech',session:'another-speech',text:'next speech'});
   assert.match((await wait(c,'stalled','uncertain')).error,/下载传输超时/);
   assert.equal((await c.tool('tts',stalled)).structuredContent.status,'uncertain');
   assert.equal((await wait(c,'next-speech','complete')).result.format,'wav');
@@ -178,7 +180,7 @@ test('Chrome 在点击后断开，原请求不重发，下一单重新连接', {
   await c.tool('lyria',request);
   assert.match((await wait(c,'disconnected','uncertain')).error,/等待生成/);
   assert.equal((await c.tool('lyria',request)).structuredContent.status,'uncertain');
-  await c.tool('lyria',{request_id:'new-music',prompt:'music after reconnect'});
+  await c.tool('lyria',{request_id:'new-music',session:'another-music',prompt:'music after reconnect'});
   assert.equal((await wait(c,'new-music','complete')).result.format,'mp3');
   assert.deepEqual((await clicks(home)).map(row=>row.input),['DISCONNECT_AFTER_CLICK','music after reconnect']);
 });
@@ -237,7 +239,7 @@ test('调用可覆盖默认 Neon / High，已保存的会话不能切换模型',
   assert.equal(b.thinkingLevel,'Medium');
   assert.equal((await c.tool('discuss',{...request,thinking_level:'low'})).isError,true);
   await ask(c,'wrong-model-for-session','advanced','do not send on model mismatch');
-  assert.match((await wait(c,'wrong-model-for-session','blocked')).error,/指定模型/);
+  assert.match((await wait(c,'wrong-model-for-session','blocked')).error,/切换模型/);
   await c.tool('discuss',{...request,request_id:'carbon-next',prompt:'continue on original model',thinking_level:'xhigh'});
   const next=(await wait(c,'carbon-next','complete')).result;
   assert.equal(next.thinkingLevel,'XHigh');
@@ -303,9 +305,9 @@ test('MCP 网页选项单次覆盖、无效值不提交，透明输出必须有�
   await c.tool('draw',image);
   assert.equal((await wait(c,'clear','complete')).effective.options.background,'Transparent');
   assert.equal((await c.tool('draw',{...image,options:{aspect_ratio:'9:16',background:'Transparent'}})).structuredContent.status,'complete');
-  await c.tool('draw',{request_id:'fake',prompt:'FORCE_OPAQUE',options:{background:'Transparent'}});
+  await c.tool('draw',{request_id:'fake',session:'invalid-transparency',prompt:'FORCE_OPAQUE',options:{background:'Transparent'}});
   assert.match((await wait(c,'fake','uncertain')).error,/透出区域/);
-  await c.tool('draw',{request_id:'bad-ratio',prompt:'no click',options:{aspect_ratio:'2:13'}});
+  await c.tool('draw',{request_id:'bad-ratio',session:'invalid-ratio',prompt:'no click',options:{aspect_ratio:'2:13'}});
   assert.match((await wait(c,'bad-ratio','blocked')).error,/aspect_ratio/);
   await c.tool('draw',{request_id:'default',prompt:'ordinary asset'});
   assert.equal((await wait(c,'default','complete')).effective.options.background,'Opaque');
@@ -341,7 +343,86 @@ test('Run 禁用时不按提交快捷键；可提交时只按一次', {skip:proc
   await ask(c,'kbd-blocked','no-run','DISABLED_RUN');
   assert.match((await wait(c,'kbd-blocked','blocked')).error,/未发送提交快捷键/);
   assert.deepEqual(await clicks(home),[]);
-  await ask(c,'kbd-ok','kbd-session','keyboard submit');
+  await ask(c,'kbd-ok','no-run','keyboard submit');
   await wait(c,'kbd-ok','complete');
   assert.deepEqual((await clicks(home)).map(row=>row.input),['keyboard submit']);
+});
+
+test('生图与两个音频工具接续本工具的同名会话并隔离其他会话',async()=>{
+  const home=join(root,'media-sessions');
+  const c=await start(home);
+  for (const [kind,field] of [['draw','prompt'],['tts','text'],['lyria','prompt']]) {
+    for (const [suffix,session] of [['1','project'],['2','project'],['3','separate']]) {
+      const request_id=kind+'-'+suffix;
+      assert.equal((await c.tool(kind,{request_id,session,[field]:'Test '+request_id})).isError,false);
+      assert.equal((await wait(c,request_id,'complete')).result.session,session);
+    }
+  }
+  const rows=await clicks(home);
+  for (let i=0;i<rows.length;i+=3) {
+    assert.equal(rows[i].page,rows[i+1].page);
+    assert.notEqual(rows[i].page,rows[i+2].page);
+  }
+});
+
+test('图片查看器下载失败后用原编号补取，本轮只生成一次', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'retry-viewer');
+  const c=await start(home,{FIXTURE_FAST_DOWNLOAD:'1'});
+  const request={request_id:'preview-retry',prompt:'RETRY_VIEWER'};
+  await c.tool('draw',request);
+  const failed=await wait(c,request.request_id,'uncertain');
+  assert.equal(failed.download_retryable,true);
+  await c.tool('job_retry_download',{request_id:request.request_id});
+  const {result}=await wait(c,request.request_id,'complete');
+  assert.equal(await readFile(result.path,'base64'),png);
+  assert.deepEqual((await clicks(home)).map(row=>row.input),['RETRY_VIEWER']);
+  assert.equal((await readFile(join(home,'viewer.log'),'utf8')).trim(),'open\ndownload\nclose\nopen\ndownload\nclose');
+  await c.tool('draw',{request_id:'preview-next',prompt:'续图',reference_jobs:[request.request_id]});
+  await wait(c,'preview-next','complete');
+  assert.deepEqual((await clicks(home)).at(-1).names,['preview-retry.png']);
+});
+
+test('TTS 有占位播放器时继续等实际音频，Lyria 使用网页按钮',async()=>{
+  const home=join(root,'streaming-audio');
+  const c=await start(home);
+  await c.tool('tts',{request_id:'stream',text:'STREAMING_AUDIO'});
+  await wait(c,'stream','complete');
+  await c.tool('lyria',{request_id:'compose',prompt:'instrumental'});
+  await wait(c,'compose','complete');
+  const rows=await clicks(home);
+  assert.deepEqual(rows.map(row=>row.method),['shortcut','button']);
+});
+
+test('外接 Chrome 下载不清理其他标签页的文件', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'other-chrome-download');
+  const c=await start(home,{FIXTURE_OTHER_DOWNLOAD:'1'});
+  await c.tool('draw',{request_id:'image',prompt:'One image'});
+  await wait(c,'image','complete');
+  const output=join(home,'outputs');
+  const partial=(await readdir(output)).find(name=>name.startsWith('.partial-'));
+  assert.ok(partial);
+  assert.equal(await readFile(join(output,partial,'another-download'),'utf8'),'another tab');
+  assert.deepEqual(await readdir(join(output,partial)),['another-download']);
+});
+
+test('同编号已有同内容文件时恢复结果，有冲突时保留旧文件', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'existing-download');
+  const output=join(home,'outputs');
+  await mkdir(output,{recursive:true});
+  await writeFile(join(output,'same.png'),Buffer.from(png,'base64'));
+  await writeFile(join(output,'conflict.png'),'preexisting');
+  const c=await start(home);
+  await c.tool('draw',{request_id:'same',prompt:'Same content'});
+  await wait(c,'same','complete');
+  await c.tool('draw',{request_id:'conflict',prompt:'Conflicting file'});
+  assert.match((await wait(c,'conflict','uncertain')).error,/内容不同/);
+  assert.equal(await readFile(join(output,'conflict.png'),'utf8'),'preexisting');
+});
+
+test('TTS 生成请求被拒时立即报告权限错误', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'tts-denied');
+  const c=await start(home);
+  await c.tool('tts',{request_id:'denied',text:'TTS_DENIED'});
+  assert.match((await wait(c,'denied','uncertain')).error,/模型请求被拒绝/);
+  assert.equal((await clicks(home)).length,1);
 });

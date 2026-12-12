@@ -4,9 +4,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { root,configPath,manualChromeProfile,studioUrl,readConfig,recipe,localChrome } from './config.mjs';
+import { root,configPath,manualChromeProfile,studioUrl,readConfig,recipe,localChrome,expectedModel } from './config.mjs';
 import { launch, preflight } from './studio.mjs';
 import { acquire } from './store.mjs';
+import { listOptions } from './options.mjs';
 
 const unlock=acquire(root);
 let context, input;
@@ -38,7 +39,16 @@ try {
     await page.goto(target.href,{waitUntil:'domcontentloaded'});
     if (check) {
       await preflight(page,r,kind);
-      console.log('入口、当前模型和执行控件通过检查；未发送提示词。');
+      const keys=listOptions(r,expectedModel(r,kind).id).map(option=>option.key);
+      console.log('入口、当前模型和执行控件通过检查。未发送提示词。');
+      console.log('已校准选项：'+(keys.join('、') || '无')+'。');
+      if (kind==='draw') {
+        const upload=(r.fileInput || r.uploadButton) && r.attachments;
+        console.log(upload ? '已检查参考图上传入口，文件名和上传完成状态在实际调用时验证。' : '参考图上传尚未完成校准，请检查上传入口和附件名称定位。');
+        if (!keys.includes('aspect_ratio')) console.log('未配置画幅选项 aspect_ratio。');
+        if (!keys.includes('background')) console.log('未配置透明背景选项 background。');
+      }
+      if (kind==='tts' && !keys.includes('voice')) console.log('未配置音色选项 voice。');
     } else if (inspect) {
       if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请先运行 npm run setup 手动登录。');
       console.error('用 Playwright Inspector 的 Pick Locator 记录定位。完成后点 Resume。');

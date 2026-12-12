@@ -14,7 +14,7 @@ const origin='https://aistudio.google.com';
 const audio={...ui,opener:'#open',download:'a.download'};
 export const config={timeoutMs:9000,
   discuss:{...ui,newUrl:origin+'/prompts/new_chat',sessionPath:'^/prompts/s-[a-z0-9]+$'},
-  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',fileInput:'#files',attachments:'.attachment'},
+  draw:{...ui,newUrl:origin+'/images/new',download:'a.download',imageViewer:{image:'img',dialog:'#viewer',download:'#viewer-download',close:'#viewer-close'},fileInput:'#files',attachments:'.attachment'},
   tts:{...audio,newUrl:origin+'/generate-speech'},
   lyria:{...audio,newUrl:origin+'/new_music'}
 };
@@ -29,7 +29,10 @@ export function taggedMp3() {
 function audioHtml(kind,modelId) {
   const speech=kind==='tts';
   const name=speech?'Gemini 3.8 Flash TTS':modelId==='lyria-3-clip-preview'?'Lyria 3 Clip Preview':'Lyria 3.5';
-  const media=speech?'audio/wav;base64,'+wav:'audio/mpeg;base64,'+taggedMp3().toString('base64');
+  const speechBytes=Buffer.concat([Buffer.from(wav,'base64').subarray(0,44),Buffer.alloc(1600,128)]);
+  speechBytes.writeUInt32LE(speechBytes.length-8,4);
+  speechBytes.writeUInt32LE(speechBytes.length-44,40);
+  const media=speech?'audio/wav;base64,'+speechBytes.toString('base64'):'audio/mpeg;base64,'+taggedMp3().toString('base64');
   return `<!doctype html><meta charset="utf-8">
 <div id="model">${name}</div>
 <button id="open">Open editor</button>
@@ -40,16 +43,16 @@ function audioHtml(kind,modelId) {
 <script>
 const q=selector=>document.querySelector(selector);
 q('#open').onclick=()=>{q('#editor').hidden=false; q('#open').hidden=true;};
-q('#prompt').addEventListener('keydown',async event=>{
-  if (event.key!=='Enter' || !event.${process.platform==='darwin'?'metaKey':'ctrlKey'} || event.repeat || q('#run').disabled) return;
-  event.preventDefault();
+const page=crypto.randomUUID();
+let serial=0;
+async function submit(method) {
   const input=q('#prompt').value;
   q('#busy').hidden=false;
-  await window.recordClick({input,names:[]});
+  await window.recordClick({input,names:[],page,method});
   const box=document.createElement('div');
   box.className='result';
   const player=document.createElement('audio');
-  player.src='data:${media}';
+  player.src=input==='STREAMING_AUDIO'?'data:audio/wav;base64,${wav}':'data:${media}#'+(++serial);
   const link=document.createElement('a');
   link.className='done download';
   link.textContent='Download';
@@ -57,8 +60,19 @@ q('#prompt').addEventListener('keydown',async event=>{
   link.download=${JSON.stringify(speech?'result.wav':'result.mp3')};
   box.append(player,link);
   q('#outputs').append(box);
+  if (input==='STREAMING_AUDIO') {
+    await new Promise(resolve=>setTimeout(resolve,400));
+    player.src='data:${media}#'+(++serial);
+    link.href=player.src;
+  }
   q('#busy').hidden=true;
+}
+if (${speech}) q('#prompt').addEventListener('keydown',event=>{
+  if (event.key!=='Enter' || !event.${process.platform==='darwin'?'metaKey':'ctrlKey'} || event.repeat || q('#run').disabled) return;
+  event.preventDefault();
+  void submit('shortcut');
 });
+else q('#run').onclick=()=>submit('button');
 </script>`;
 }
 function html(draw,wrong,neon,modelId) { return `<!doctype html>
@@ -74,6 +88,7 @@ ${neon&&!draw?'<button id="thinking">Low</button><button role="option" hidden>Hi
 ${draw?'<input type="file" id="files" multiple><div id="attached"></div>':''}
 <button id="run">Run</button><div id="busy" hidden>Generating</div>
 <script>
+const page=crypto.randomUUID();
 const draw=${draw};
 const neon=${neon};
 const q=s=>document.querySelector(s),el=(tag,cls,value)=>{
@@ -105,8 +120,9 @@ prompt.addEventListener('keydown',async event=>{
   event.preventDefault();
   const input=prompt.value, names=files?Array.from(files.files).map(f=>f.name):[];
   if (!input) return;
-  await window.recordClick({input,names});
+  await window.recordClick({input,names,page});
   prompt.value='';
+  if (files) { files.value=''; q('#attached').replaceChildren(); }
   if (!draw && (!neon || input==='SAVED_NEON') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-','')+location.search);
   history.append(el('div','user',input));
   busy.hidden=false; run.disabled=true;
@@ -131,6 +147,16 @@ prompt.addEventListener('keydown',async event=>{
       const download=el('a','download done','Download');
       download.href='data:image/png;base64,${png}'; download.download='original.png';
       box.append(image,download);
+      image.onclick=()=>{
+        const viewer=el('div','','');
+        viewer.id='viewer';
+        const save=el('a','','Download');
+        save.id='viewer-download'; save.href=download.href; save.download=download.download;
+        const close=el('button','','Close');
+        close.id='viewer-close'; close.onclick=()=>viewer.remove();
+        viewer.append(save,close);
+        document.body.append(viewer);
+      };
     } else {
       if (neon && location.pathname.endsWith('/new_chat')) {
         const dialog=el('mat-dialog-container','','Save your conversations in Google Drive');

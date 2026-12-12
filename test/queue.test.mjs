@@ -65,7 +65,7 @@ test('坏产物和下载超时不会阻塞本地队列，也不重发',async()=>
   try {
     q.submit('lyria',{request_id:'damaged',prompt:'TRUNCATED_MP3'});
     q.submit('tts',{request_id:'stalled',prompt:'STALL_DOWNLOAD'});
-    q.submit('tts',{request_id:'after',prompt:'valid'});
+    q.submit('tts',{request_id:'after',session:'another-speech',prompt:'valid'});
     assert.match((await awaitTerminal(q,'damaged')).error,/音频数据不完整/);
     assert.match((await awaitTerminal(q,'stalled')).error,/下载传输超时/);
     assert.equal((await awaitTerminal(q,'after')).status,'complete');
@@ -78,7 +78,7 @@ test('点击后 Chrome 断线，下一单重连',async()=>{
   const q=new JobQueue(home,config,launchDouble);
   try {
     q.submit('lyria',{request_id:'disconnected',prompt:'DISCONNECT_AFTER_CLICK'});
-    q.submit('lyria',{request_id:'after',prompt:'next generation'});
+    q.submit('lyria',{request_id:'after',session:'another-music',prompt:'next generation'});
     assert.equal((await awaitTerminal(q,'disconnected')).status,'uncertain');
     assert.equal((await awaitTerminal(q,'after')).status,'complete');
   } finally { await q.close(); await rm(home,{recursive:true,force:true}); }

@@ -20,23 +20,46 @@ export async function launchDouble(root) {
   }
   function newPage() {
     if (!connected) throw new Error('Browser has disconnected');
+    const pageId=randomUUID();
+    let viewer, failedViewer=false;
+    const responseListeners=new Set();
     let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded;
     const withOptions=process.env.FIXTURE_OPTIONS==='1';
     let background='Opaque', ratio='1:1', voice='Mako', query='', system='';
     const item=(value)=>({text:value});
+    const viewerEvent=event=>appendFile(join(root,'viewer.log'),event+'\n');
+    const downloadRow=r=>({click:()=>downloaded({
+      saveAs:async path=>{
+        if (r.input==='RETRY_VIEWER' && !failedViewer) {
+          failedViewer=true;
+          throw new Error('test transient transfer error');
+        }
+        if (r.input==='STALL_DOWNLOAD') {
+          await writeFile(path,Buffer.from('partial'));
+          return new Promise(()=>{});
+        }
+        const bytes=r.input==='BAD_AUDIO' ? Buffer.from(png,'base64')
+          : r.input==='TRUNCATED_MP3' ? Buffer.from('ffe318c4','hex')
+          : withOptions && drawing ? imageFixture(background==='Transparent' && r.input!=='FORCE_OPAQUE'?0:255)
+          : audio==='lyria' ? taggedMp3()
+          : Buffer.from(audio==='tts'?wav:png,'base64');
+        return writeFile(path,bytes);
+      },
+      cancel:()=>appendFile(join(root,'cancellations.log'),r.input+'\n'),
+    })});
     class Locator {
       constructor(read) { this.read=read; }
       filter() { return this; }
       count() { return this.read().length; }
       nth(index) { return new Locator(()=>this.read().slice(index,index+1)); }
       first() { return this.nth(0); }
-      async waitFor() { if (!this.count()) throw new Error('missing locator'); }
+      async waitFor({state}={}) { if (state==='hidden' ? this.count() : !this.count()) throw new Error('missing locator'); }
       innerText() { return this.read()[0].text; }
       allInnerTexts() { return this.read().map(r=>r.text); }
       evaluate(fn,arg) { return fn(this.read()[0]?.node?.() ?? {value:draft},arg); }
       fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value; }
       setInputFiles(files) { refs=files.map(f=>f.name); }
-      click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
+      async click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
       isEnabled() { return this.read()[0]?.enabled !== false && Boolean(this.count()); }
       press(key) {
         if (key!=='ControlOrMeta+Enter' || !this.read()[0]?.press) throw new Error('unexpected shortcut');
@@ -46,36 +69,34 @@ export async function launchDouble(root) {
         return new Locator(()=>this.read().flatMap(r=>{
           if (selector==='.output') return [item(r.text)];
           if (selector==='.done' && r.done) return [item('Done')];
-          if (selector==='audio' && r.done && audio) return [item('Audio')];
-          if (selector==='a.download' && r.done) return [{ click:()=>downloaded({
-            saveAs:async path=>{
-              if (r.input==='STALL_DOWNLOAD') {
-                await writeFile(path,Buffer.from('partial'));
-                return new Promise(()=>{});
-              }
-              const bytes=r.input==='BAD_AUDIO' ? Buffer.from(png,'base64')
-                : r.input==='TRUNCATED_MP3' ? Buffer.from('ffe318c4','hex')
-                : withOptions && drawing ? imageFixture(background==='Transparent' && r.input!=='FORCE_OPAQUE'?0:255)
-                : audio==='lyria' ? taggedMp3()
-                : Buffer.from(audio==='tts'?wav:png,'base64');
-              return writeFile(path,bytes);
-            },
-            cancel:()=>appendFile(join(root,'cancellations.log'),r.input+'\n'),
-          }) }];
+          if (selector==='audio' && r.done && audio) return [{node:()=>({src:r.src,readyState:4,duration:r.duration})}];
+          if (selector==='img' && r.done && drawing) return [{node:()=>({src:'data:image/png;base64,'+png}),click:async()=>{viewer=r;await viewerEvent('open');}}];
+          if (selector==='a.download' && r.done) return [downloadRow(r)];
+          if (r===viewer && selector==='#viewer-close') return [{click:async()=>{viewer=undefined;await viewerEvent('close');}}];
+          if (r===viewer && selector==='#viewer-download') return [{click:async()=>{await viewerEvent('download');downloadRow(r).click();}}];
           return [];
         }));
       }
     }
-    async function submit() {
+    async function submit(method) {
       const input=draft, names=refs.slice();
       const applied=withOptions?{background,ratio,voice,system}:undefined;
-      await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names,...(applied?{applied}:{})})+'\n');
+      await appendFile(join(root,'clicks.jsonl'),JSON.stringify({input,names,page:pageId,method,...(applied?{applied}:{})})+'\n');
       if (closed) return;
+      if (input==='TTS_DENIED') {
+        for (const listener of responseListeners) listener({
+          status:()=>403,
+          url:()=>'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent',
+        });
+        return;
+      }
       if (input==='DISCONNECT_AFTER_CLICK') { close(); throw new Error('Browser has disconnected'); }
       if (!drawing && !audio && new URL(url).pathname.endsWith('/new_chat')) url=url.replace(/new_chat(?=\?|$)/,'s-'+randomUUID().replaceAll('-',''));
       if (!audio) draft='';
+      refs=[];
       busy=true; users.push(input);
-      const row={text:'partial',done:false,input}; results.push(row);
+      const row={text:'partial',done:input==='STREAMING_AUDIO',input,src:'placeholder',duration:0.01};
+      results.push(row);
       if (input==='CUT_AFTER_CLICK') return;
       setTimeout(async()=>{
         if (closed) return;
@@ -84,11 +105,13 @@ export async function launchDouble(root) {
           threads[url]=users.map((u,i)=>[u,i===users.length-1?value:results[i].text]);
           await writeFile(file,JSON.stringify(threads));
         }
-        Object.assign(row,{text:value,done:true}); busy=false;
+        Object.assign(row,{text:value,done:true,src:randomUUID(),duration:0.1}); busy=false;
       },60);
     }
     const page={
       url:()=>url, isClosed:()=>closed, bringToFront:()=>{},
+      on(event,listener) { if (event==='response') responseListeners.add(listener); },
+      off(event,listener) { if (event==='response') responseListeners.delete(listener); },
       goto(target) {
         url=target; drawing=url.includes('/images/');
         audio=url.includes('/generate-speech')?'tts':url.includes('/new_music')?'lyria':null;
@@ -107,8 +130,8 @@ export async function launchDouble(root) {
           '#voice-query':menu==='voice'?[{fill:value=>{query=value;}}]:[],
           '#system':[{node:()=>({value:system}),fill:value=>{system=value;}}],
 
-          '#prompt':!audio || editor ? [{...item(draft),press:submit}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>{throw new Error('generation must use the editor shortcut');}}], '.user':users.map(item),
-          '.result':results, '#busy':busy?[item('busy')]:[],
+          '#prompt':!audio || editor ? [{...item(draft),press:()=>submit('shortcut')}] : [], '#open':[{click:()=>{editor=true;}}], '#run':[{enabled:draft!=='DISABLED_RUN' && !busy,click:()=>{if(audio==='lyria')return submit('button');throw new Error('generation must use the editor shortcut');}}], '.user':users.map(item),
+          '.result':results,'#viewer':viewer?[viewer]:[], '#busy':busy?[item('busy')]:[],
           '#files':drawing?[item('files')]:[], '.attachment':refs.map(item)
         })[selector] || []);
       },
@@ -132,5 +155,12 @@ export async function launchDouble(root) {
     pages.add(page);
     return page;
   }
-  return {newPage,close,isConnected:()=>connected,onDisconnect(callback){onDisconnect=callback;}};
+  const context={newPage,close,isConnected:()=>connected,onDisconnect(callback){onDisconnect=callback;}};
+  if (process.env.FIXTURE_OTHER_DOWNLOAD==='1') {
+    context.withDownload=async (scratch,action)=>{
+      await writeFile(join(scratch,'another-download'),'another tab');
+      return action((download,target)=>download.saveAs(target));
+    };
+  }
+  return context;
 }

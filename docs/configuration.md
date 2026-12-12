@@ -1,5 +1,7 @@
 # 高级配置与维护
 
+> 基准：d8607eb / 2026-12-12
+
 第一次使用请从 [README 的 TTS 快速开始](../README.md#快速开始先生成一句语音) 走一遍。这里是配置其他模型、排查任务和维护项目的说明。
 
 ## macOS 手动登录
@@ -15,7 +17,7 @@ open -na "Google Chrome" --args --user-data-dir="$HOME/.zcode-chrome-profile" \
   --profile-directory="Profile 1" --remote-debugging-port=9223
 ```
 
-MCP 在新标签中运行，停止时保留原有标签及等待人工核对的提交。Chrome 或调试连接断开后，新任务会重新连接；已经点击生成的任务不会自动重发。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
+MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已经提交过的标签会保留，MCP 重连后可以找回原标签。已经提交的任务不会自动重发。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
 
 连续校准多个工具时，可以让这个独立 Chrome 保持打开。每次检查只关闭自己打开的标签。
 
@@ -30,7 +32,7 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 1. 运行 `STUDIO_INSPECT=1 npm run setup`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Neon；单次调用的 `model` 优先于 `studio.json` 的 `modelId`。
 2. 在两个界面各手动完成一轮测试，使用 Inspector 的 **Pick Locator** 或 Chrome 开发者工具标记下列控件。配置值接受 Playwright 定位字符串（如 `button[aria-label="Run"]` 或 `role=button[name="Run"]`），**不是**一整段 `page.getByRole(...)` 代码。
-3. 确认选择器再把对应 `calibrated` 改为 `true`。先用 `STUDIO_CHECK=1 npm run setup -- discuss` 或 `STUDIO_CHECK=1 npm run setup -- draw` 检查入口和模型，不会点击生成；再试一条不带任何个人数据的短提示。遇到 Google 登录、验证、配额或界面变化就停，不绕过。
+3. 确认选择器再把对应 `calibrated` 改为 `true`。先用 `STUDIO_CHECK=1 npm run setup -- discuss` 或 `STUDIO_CHECK=1 npm run setup -- draw` 检查入口、模型、上传入口及选项绑定摘要，不会点击生成；再试一条不带任何个人数据的短提示。遇到 Google 登录、验证、配额或界面变化就停，不绕过。
 
 升级后，已存在的 `lyria.newUrl` 中旧的 `model=lyria-3-clip-preview` 会在运行时改用 `lyria-3.5`，不会改写你的配置文件。若要固定 30 秒短片模型，在 `studio.json` 的 `lyria` 段设置 `"modelId": "lyria-3-clip-preview"`，也可仅在本次调用传 `"model": "lyria-3-clip-preview"`。模型不匹配就停止，不会静默回退。Lyria 3.5 的生成等待默认至少 8 分钟，可用 `lyria.timeoutMs` 单独覆盖，下载超时不变。
 
@@ -45,8 +47,10 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 | `done`, `output`, `busy` | `done` 是**本条结果内部、完成后才出现**的唯一元素，不能用加载中就出现的容器；`output` 是文本正文（对话可选）；`busy` 是页面级生成状态（推荐）。 |
 | `thinking`, `thinkingLevel` | `thinking` 是思考等级控件；校准后默认 High，可用配置 `thinkingLevel` 或调用参数 `thinking_level` 覆盖（`low` / `medium` / `high` / `xhigh`）。未校准时不改网页默认；显式指定但无法核验时不提交。 |
 | `sessionPath`, `temporaryChat` | `sessionPath` 是已保存对话的独立路径正则，必须有 `^` 和 `$`。启用 `temporaryChat` 后，出现 Google Drive 保存提示时选择临时聊天。若回复完成后仍停在新建入口，返回 `resumable:false`；有合格独立地址时仍可续聊。 |
-| `download` | 本条生成结果内可触发 Chrome 下载的按钮。音频从新出现的本轮播放器下载。 |
-| `fileInput` 或 `uploadButton`, `attachments` | 参考图上传入口（直接文件框或点击后的原生选择器任选其一），以及逐个显示完整文件名的元素。页面若用多级菜单或不显示文件名，该配置需要额外适配，不建议放宽校验。 |
+| `download` | 本条音频结果内可触发 Chrome 下载的按钮。下载前会等待本轮播放器就绪。 |
+| `imageViewer` | 生图查看器的 `image`、`dialog`、`download` 和 `close`。依次放大图片、下载并等待文件写入，再关闭查看器。标准 Nano Banana 入口有默认定位。 |
+| `submitMethod` | `shortcut` 或 `button`。默认由 Lyria 点击 Generate，其他工具在编辑器内使用快捷键。 |
+| `fileInput` 或 `uploadButton`, `attachments` | 参考图上传入口（直接文件框或点击后的原生选择器任选其一），以及逐个显示完整文件名的元素。可用 `attachmentsBusy` 标记仍在上传的附件，通过 `attachmentRemove` 校准删除按钮，供提交前失败时清理本轮附件。页面若用多级菜单或不显示文件名，该配置需要额外适配，不建议放宽校验。 |
 | `blocker` | 登录弹层、验证、限额或错误通知的可见控件，可写多个 CSS 选择器。 |
 | `accessBlocker`, `quotaBlocker`, `resultError` | 可选定位，分别用于账号权限提示、配额提示、本轮回复内的错误。 |
 
@@ -61,19 +65,26 @@ MCP 在新标签中运行，停止时保留原有标签及等待人工核对的�
 
 ## 工具和任务状态
 
-生成前先核对输入和 Run 按钮状态，再在编辑器中按一次网页快捷键（Mac：⌘ + Enter，其它系统：Ctrl + Enter）。不再点击 Run；快捷键无响应或提交结果不明时，不会补点或重发。
+四个生成工具都支持同一会话接续。每轮使用新的 `request_id`，续用原 `session`。生图、语音和音乐可以省略 `session`，按工具及模型使用各自的默认会话。显式会话名可以隔离项目，切换模型时使用新的会话名。
 
-- `discuss`: `{"request_id":"discussion-01","session":"game-art","prompt":"给我两种墓园视差方案"}`。若结果为 `resumable:true`，续聊时保持 `session` 不变、新建 `request_id`。若结果为 `resumable:false`，文本可直接用于下一步，下一次对话请使用新 `session`。
-- `draw`: `{"request_id":"image-01","prompt":"生成一张墓园远景","references":["ref.png"]}`。参考图放在 `.studio/inputs`；纯文生图省略 `references`。完成后返回 `.studio/outputs` 内的原图路径。
-- `tts` 的 `text` 会直接填入单人朗读稿，使用网页的新建默认声音。示例 `{"request_id":"speech-01","text":"你好，欢迎来到江南。"}`。
-- `lyria` 的 `prompt` 填写曲风、乐器和氛围等要求。示例 `{"request_id":"music-01","prompt":"短篇纯器乐配乐，古筝、竹笛、轻雨打击乐"}`。
-- `job_status`: `{"request_id":"image-01"}`。查询时沿用同一编号，建议每 2–5 秒查一次。入队时固定实际模型、思考等级和超时，查询返回 `effective`；改配置不会改变已入队任务。音频完成后，`result` 会提供本地路径、格式和字节数。
+- `discuss` 和 `draw` 在原对话中发送后续提示词。有保存地址时，`resumable:true` 表示可以从该地址恢复。临时对话返回 `resumable:false`，同一标签仍打开时可以接续。
+- `tts` 和 `lyria` 在同一个编辑器标签页上生成下一段音频。编辑器每轮使用本次的文案或音乐提示词。原标签关闭后请使用新会话名。
+- `job_status` 用原 `request_id` 查进度。完成时返回本地路径、格式和大小。状态为 `uncertain` 且带 `download_retryable:true` 时，用 `job_retry_download` 和原编号只补下载。
+- `blocked` 表示未发送生成操作。修正原因后可以用新编号提交。`uncertain` 表示提交结果不明，或结果已出现但本地文件未确认。请保留原标签，避免重复提交。同一会话有待处理任务时会暂停接续。
 
-`blocked`：没点击生成。修好问题、检查有没有保留的草稿，再用新编号提交。
+### 从角色卡继续生成分镜
 
-`uncertain`：可能已经点击，必须人工核对网页，**不要换编号重试**；同一对话的后续调用也会拦截。
+先用 `draw` 生成角色卡，等 `job_status` 返回 `complete` 后，再发后一条。可以在同一对话继续使用角色设定，也可以通过 `reference_jobs` 显式带上已完成图片。来自 `.studio/inputs` 的文件仍使用 `references`。
 
-`complete`：当前轮拿到了完成标记，并返回了文字、图片或音频文件。生成等待与下载分开计时：下载事件最多等 25 秒，文件传输默认再等 90 秒（`downloadTimeoutMs`，毫秒）；超时会取消下载、清理临时文件，并让队列继续，不重新生成。`timings_ms` 分阶段记录毫秒耗时。失败信息带阶段，便于区分打开网页、准备提交、生成和下载问题。
+```json
+{"request_id":"cast-01","session":"science-short","prompt":"生成阿科和脂肪君的竖屏角色卡","options":{"aspect_ratio":"9:16"}}
+```
+
+```json
+{"request_id":"shot-01","session":"science-short","prompt":"保持角色外形，画出跑步机上的开场分镜","reference_jobs":["cast-01"],"options":{"aspect_ratio":"9:16"}}
+```
+
+下载等待分为浏览器下载事件（最多 25 秒）和文件传输（默认 90 秒，可配置 `downloadTimeoutMs`）。外部 Chrome 下载时临时把文件定向到本轮任务目录，完成后恢复浏览器的默认下载行为。请使用专用的调试窗口，避免在同一实例并行进行其他下载。
 
 服务只排一个网页动作，同一数据目录仅能开一个实例。关掉 MCP 客户端可以停止服务；异常强杀后若留下 `.studio/server.lock`，确认其中的 PID 已退出再删除锁文件，**不要删除 `relay.sqlite`**。数据库会在本地保留提示词及输出；只给可信 MCP 客户端使用。网页模型输出是不受信内容，不要当成工具指令执行。
 

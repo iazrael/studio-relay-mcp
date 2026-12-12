@@ -23,6 +23,7 @@
 | `tts` | Gemini 3.8 Flash TTS | 单人朗读音频 |
 | `lyria` | Lyria 3.5，可显式选 Lyria 3 Clip Preview | 音乐文件 |
 | `job_status` | 不调用模型 | 查询进度、文字或本地文件路径 |
+| `job_retry_download` | 不调用模型 | 用原编号补取已确认的网页产物 |
 | `list_options` | 不调用模型 | 查看本机为该网页校准的可选参数 |
 | `browser_close` | 不调用模型 | 全部任务结束后关闭独立 Chrome |
 
@@ -72,13 +73,13 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 让客户端调用 **`tts`**：`{"request_id":"hello-tts-01","text":"你好，欢迎来到江南。"}`。然后用 **`job_status`** 查询 `{"request_id":"hello-tts-01"}`。看到 `complete` 后，打开 `result.path` 返回的本地音频试听。这才算第一次跑通。
 
-先用同一个 MCP 客户端连续跑任务，任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
+连续任务沿用原 `session`，每轮提交新的 `request_id`。生图、语音和音乐也可省略 `session`，使用当前工具和模型的默认会话。任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
 
 ## 使用边界
 
 - **不走 API 不等于免费或不限额。** 模型能否使用取决于账号、套餐或项目；网页改版也可能需要重新校准。
 - 只使用专用 Chrome 配置。不要分享或提交 `.studio/`、登录资料或私有配置。提示词和参考图会送到 Google AI Studio，不是离线生成。
-- 如果任务返回 `uncertain`，生成按钮可能已经点过。先用原编号查询并检查网页，**不要换编号重发**。
+- 如果任务返回 `uncertain`，生成按钮可能已经点过。先用原编号查询并检查网页。若 `download_retryable:true`，用 `job_retry_download` 补下载。**不要换编号重发**。
 
 可按任务指定音色、画幅、分辨率、透明背景或对话设置，参见 [网页选项与校准](docs/web-options.md)。更多内容见 [高级配置、模型参数、任务状态与测试](docs/configuration.md)。遇到问题可 [提 Issue](https://github.com/iazrael/studio-relay-mcp/issues)，附 macOS、Chrome、MCP 客户端版本及失败阶段；不要贴 Cookie、登录资料或私密输入。
 

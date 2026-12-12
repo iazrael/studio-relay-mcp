@@ -25,21 +25,21 @@ const effective=z.object({
 const jobOutput=z.object({
   job_id:id, kind:z.enum(['discuss','draw','tts','lyria']),
   status:z.enum(['queued','preparing','submitted','complete','blocked','uncertain']),
-  effective, result:z.record(z.string(),z.unknown()).optional(), error:z.string().optional(),
+  effective, download_retryable:z.boolean().optional(), result:z.record(z.string(),z.unknown()).optional(), error:z.string().optional(),
 });
 
 const definitions={
-  discuss:['默认 Neon。切换模型或临时对话请使用新会话名。',z.strictObject({
+  discuss:['默认 Neon。同一会话接续；切换模型请使用新会话名。',z.strictObject({
     request_id:id,session:id,prompt,model:model('discuss'),thinking_level:z.enum(thinkingLevels).optional(),options:optionsField,
   })],
-  draw:['在 AI Studio 网页生成并下载图片。参考图仅接受 inputs 目录下的文件名。',z.strictObject({
-    request_id:id,prompt,model:model('draw'),references:refs,options:optionsField,
+  draw:['在 AI Studio 网页生成并下载图片。同名会话接续。参考图可用 inputs 文件名或已完成的生图编号。',z.strictObject({
+    request_id:id,session:id.optional(),prompt,model:model('draw'),references:refs,reference_jobs:z.array(id).max(4).optional(),options:optionsField,
   })],
   tts:['在 AI Studio 网页生成单人朗读音频。',z.strictObject({
-    request_id:id,text:prompt,model:model('tts'),options:optionsField,
+    request_id:id,session:id.optional(),text:prompt,model:model('tts'),options:optionsField,
   })],
   lyria:['在 AI Studio 网页生成并下载音乐，默认 Lyria 3.5。',z.strictObject({
-    request_id:id,prompt,model:model('lyria'),options:optionsField,
+    request_id:id,session:id.optional(),prompt,model:model('lyria'),options:optionsField,
   })],
 };
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
@@ -52,12 +52,13 @@ const safeReply=call=>{
   try { return wrap(call()); }
   catch (error) { return errorReply(error); }
 };
-function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references,options}) {
+function normalize(kind,{request_id,session,prompt,text,model,thinking_level,references,reference_jobs,options}) {
   return {
     request_id,
-    ...(kind==='discuss'?{session}:{}),
+    ...(session===undefined?{}:{session}),
     prompt:kind==='tts'?text:prompt,
     ...(kind==='draw'?{references}:{}),
+    ...(reference_jobs?.length?{reference_jobs}:{}),
     ...(model===undefined?{}:{model}),
     ...(thinking_level===undefined?{}:{thinking_level}),
     ...(options && Object.keys(options).length?{options:Object.fromEntries(Object.entries(options).sort(([a],[b])=>a.localeCompare(b,'en')))}:{}),
@@ -74,6 +75,10 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     description:'查询任务和本地产物。uncertain 表示可能已点击，不要重复生成。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
   },({request_id})=>safeReply(()=>queue().status(request_id)));
+  server.registerTool('job_retry_download',{
+    description:'只补取原编号已经确认的网页结果。不会再次生成。',
+    inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
+  },({request_id})=>safeReply(()=>queue().retryDownload(request_id)));
   server.registerTool('list_options',{
     description:'查看本地已校准的网页选项名称、类型和默认值。不猜测账号当前可用的实际选项。',
     inputSchema:z.strictObject({tool:z.enum(['discuss','draw','tts','lyria']),model:z.string().max(100).optional()}),
