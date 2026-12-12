@@ -1,11 +1,12 @@
 import { chromium } from 'playwright';
 import { mkdir, realpath, stat, lstat, readFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
-import { join, basename, relative, isAbsolute } from 'node:path';
+import { join, basename, relative, isAbsolute, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, sessionKey, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
 
@@ -36,7 +37,7 @@ export async function launch(root,config={}) {
       browser=await chromium.connectOverCDP(socket.href,{timeout:TIME});
       await restoreCdpDownloads(browser);
     } catch (error) {
-      if (browser) await browser.close();
+      if (browser?.isConnected()) await browser.close();
       throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开。',{cause:error});
     }
     const [context]=browser.contexts();
@@ -65,6 +66,7 @@ export async function launch(root,config={}) {
           if (page.url()===url && await pageId(page)===id) return page;
         }
       },
+      reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
       isConnected:()=>browser.isConnected(),
       onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
       preservePage(page) { pages.delete(page); },
@@ -247,13 +249,13 @@ async function imageViewer(page,result,r,action) {
   }
 }
 
-async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context) {
+async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false) {
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
   const tmp=join(scratch,'artifact');
   const cleanup=async()=>{
-    if (!context.withDownload) {
+    if (!context?.withDownload) {
       await rm(scratch,{recursive:true,force:true});
       return;
     }
@@ -269,7 +271,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
       let download;
       try {
         await Promise.all([
-          page.waitForEvent('download',{timeout:25000}).then(value=>{download=value;}),
+          page.waitForEvent('download',{timeout:video?Math.max(25000,transferTimeout):25000}).then(value=>{download=value;}),
           button.click({timeout:TIME}).catch(error=>{throw new Error('点击下载按钮失败。',{cause:error});}),
         ]);
       } catch (error) {
@@ -283,7 +285,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         throw new Error('浏览器文件传输失败。',{cause:error});
       }
     };
-    if (context.withDownload) await context.withDownload(scratch,capture);
+    if (context?.withDownload) await context.withDownload(scratch,capture);
     else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
@@ -292,7 +294,15 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
       format=audioFormat(await readFile(tmp));
     } else {
       const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
-      try { readSync(fd,prefix,0,prefix.length,0); format=imageExt(prefix); }
+      try {
+        readSync(fd,prefix,0,prefix.length,0);
+        if (video) {
+          if (prefix.length<16 || prefix.toString('ascii',4,8)!=='ftyp' ||
+              !/^(isom|iso[2-9]|mp4[12]|avc1|dash|M4V )$/.test(prefix.toString('ascii',8,12)))
+            throw new Error('Flow 下载的文件不是已识别的 MP4。');
+          format='mp4';
+        } else format=imageExt(prefix);
+      }
       finally { closeSync(fd); }
     }
     if (transparent) await requireTransparentPng(await readFile(tmp));
@@ -463,7 +473,35 @@ export class Studio {
     const file=await this.saveArtifact(job,plan,r,context,page,result);
     return {...browserResult.output,...file,browserResult};
   }
+  async runFlowJob(job,args,plan,markSubmitted,stage) {
+    const r=flowRecipe(this.config,job.kind,args,plan);
+    const [input]=await uploadFiles(this.root,args.start_frame?[args.start_frame]:[]);
+    const frame=input && {...input,name:job.id+extname(input.name)};
+    const key='flow:'+r.url;
+    stage('browser');
+    const context=await this.browserContext();
+    let page=this.pages.get(key);
+    if (!page || page.isClosed()) {
+      if (this.pages.size>=5) {
+        const [old,oldPage]=this.pages.entries().next().value;
+        await oldPage.close(); this.pages.delete(old);
+      }
+      page=await context.newPage(); this.pages.set(key,page);
+    }
+    await page.bringToFront();
+    if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+    const result=await runFlow({page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
+      protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
+      frame,
+      saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true),
+    });
+    if (this.context===context && context.reclaimPage) {
+      context.reclaimPage(page);this.pages.set(key,page);
+    }
+    return result;
+  }
   async run(job,args,plan,db,markSubmitted,stage,confirmResult) {
+    if (flowKinds.includes(job.kind)) return this.runFlowJob(job,args,plan,markSubmitted,stage);
     stage('preflight');
     const r={...recipe(this.config,job.kind,args,plan),temporaryChat:plan.temporaryChat};
     const model=expectedModel(r,job.kind);

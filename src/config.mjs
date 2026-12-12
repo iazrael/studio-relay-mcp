@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { flowKinds, flowPlan } from './flow.mjs';
 import { resolveOptions } from './options.mjs';
 
 export const root = resolve(process.env.STUDIO_HOME || '.studio');
@@ -103,6 +104,7 @@ export function recipe(config, kind, args={}, plan) {
 
 // Validate at submission and snapshot execution choices, not browser credentials.
 export function resolveJobPlan(config, kind, args) {
+  if (flowKinds.includes(kind)) return flowPlan(config,kind,args);
   const r=recipe(config,kind,args);
   const model=expectedModel(r,kind);
   const refs=args.reference_jobs ?? [];

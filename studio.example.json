@@ -109,5 +109,19 @@
     "done": "button[aria-label=\"Download\"]",
     "download": "button[aria-label=\"Download\"]",
     "blocker": "mat-dialog-container"
+  },
+  "flow_video": {
+    "calibrated": false,
+    "ui": "google-flow",
+    "projectUrl": "https://flow.google.com/project/REPLACE_ME",
+    "fps": 24,
+    "timeoutMs": 480000
+  },
+  "flow_trim": {
+    "calibrated": false,
+    "ui": "google-flow",
+    "projectUrl": "https://flow.google.com/project/REPLACE_ME",
+    "fps": 24,
+    "timeoutMs": 120000
   }
 }
