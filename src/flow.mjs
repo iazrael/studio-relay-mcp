@@ -22,9 +22,14 @@ export function flowRecipe(config,kind,args,plan) {
   if (r?.calibrated!==true) throw new Error('Flow 网页未校准，参见 docs/flow.md。');
   const url=flowUrl(r.projectUrl).href;
   if (plan && plan.newUrl!==url) throw new Error('Flow 项目配置已变更，未重定向任务。');
+  if(plan?.flowUi && plan.flowUi!==(r.ui==='google-flow'?'google-flow':'custom'))
+    throw new Error('Flow 网页操作模式已变更，请检查原配置。');
   if (r.ui==='google-flow') {
     const fps=r.fps??24;
     if(!Number.isInteger(fps)||fps<1||fps>60) throw new Error('Flow 时间码帧率无效。');
+    if(kind==='flow_trim' && r.sceneRevision!==undefined) sel(r,'sceneRevision');
+    if(kind==='flow_trim' && plan?.trimFps!==undefined && plan.trimFps!==fps)
+      throw new Error('Flow 裁剪帧率已变更，请检查原配置。');
     return {...r,url,fps};
   }
   for (const key of ['ready','blocker',...(kind==='flow_video'
@@ -79,6 +84,8 @@ export function flowPlan(config,kind,args) {
     throw new Error('裁剪范围无效，结束秒数必须大于起点。');
   }
   return {modelId:chosen,thinkingLevel:null,temporaryChat:false,newUrl:r.url,options,
+    flowUi:r.ui==='google-flow'?'google-flow':'custom',
+    ...(kind==='flow_trim' && r.ui==='google-flow'?{trimFps:r.fps}:{}),
     timeoutMs:timeout(r.timeoutMs??config.timeoutMs,480000),downloadTimeoutMs:timeout(config.downloadTimeoutMs,90000)};
 }
 const norm=s=>String(s??'').trim().replace(/\r\n/g,'\n');
@@ -126,7 +133,9 @@ export async function flowCheck(page,r,kind) {
   }
 }
 export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,saveImage,frame}) {
-  if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage});
+  if(!recovery && typeof markSubmitted!=='function') throw new Error('缺少补下载证据，不能重新生成或剪辑。');
+  if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
+  if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage,recovery,confirmResult});
   if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
   await assertStill(page,r);
   stage('prepare');

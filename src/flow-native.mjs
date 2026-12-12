@@ -335,7 +335,45 @@ async function imageSettings(page,args,plan,apply) {
   }
 }
 
-export async function runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage}) {
+const imageTile=(page,id)=>vis(page,'flow-image-tile')
+  .filter({has:page.locator('img[data-media-id='+JSON.stringify(id)+']')});
+
+// An image is addressed by a stable project media ID, never a gallery position,
+// expiring thumbnail URL or prompt alone. Reuse prompt is only for initial attribution.
+async function downloadImage({page,r,args,plan,signal,stage,confirmResult,saveImage,recovery},image_id) {
+  if(typeof image_id!=='string' || !image_id.trim() || /[\x00-\x1f]/.test(image_id))
+    throw new Error('Flow 缺少已确认的图片 ID。');
+  const character=args.character ?? plan.character;
+  const receipt=fingerprint(JSON.stringify(['flow_image',r.url,args.request_id,args.prompt,plan.modelId,
+    args.aspect_ratio,character,args.previous_request_id,plan.previousImage,image_id]));
+  if(recovery && (recovery.kind!=='flow_image' || recovery.receipt!==receipt))
+    throw new Error('Flow 图片任务或原素材证据不匹配。');
+  const tile=imageTile(page,image_id);
+  const verify=async()=>{
+    await assertProject(page,r);
+    const image=tile.locator('img[data-media-id]');
+    if(await tile.count()!==1 || await image.count()!==1 || await image.getAttribute('data-media-id',{timeout:wait})!==image_id)
+      throw new Error('Flow 无法唯一确认原图片，请在原项目检查该素材。');
+    signal?.throwIfAborted();
+  };
+  await assertProject(page,r);
+  await tile.first().waitFor({timeout:wait});
+  await verify();
+  if(!recovery) confirmResult?.({kind:'flow_image',image_id,receipt});
+  stage('download');
+  const action=item(page,/Download/).filter({visible:true});
+  if(await action.count()) throw new Error('Flow 已有下载菜单，请先关闭后再补取。');
+  await tile.hover({timeout:wait});
+  await click(button(tile,'More options'));
+  await action.first().waitFor({timeout:wait});
+  if(await action.count()!==1) throw new Error('Flow 图片下载操作不唯一。');
+  await verify();
+  return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(action)};
+}
+
+export async function runNativeImage(context) {
+  const {page,r,args,plan,markSubmitted,protect,stage,signal,recovery}=context;
+  if(recovery) return downloadImage(context,recovery.image_id);
   stage('prepare');
   const prompt=await ordinaryEditor(page,r);
   const chips=vis(page,'button[aria-label="Ingredient"] img, button[aria-label="Image ingredient"] img');
@@ -343,7 +381,7 @@ export async function runNativeImage({page,r,args,plan,markSubmitted,protect,sta
   await imageSettings(page,args,plan,true);
   const tiles=vis(page,'flow-image-tile');
   const ids=()=>tiles.evaluateAll(els=>els.map(el=>el.querySelector('img')?.getAttribute('data-media-id')));
-  const tileFor=id=>tiles.filter({has:page.locator('img[data-media-id='+JSON.stringify(id)+']')});
+  const tileFor=id=>imageTile(page,id);
   const references=[];
   const character=args.character ?? plan.character;
   if(character) {
@@ -407,13 +445,7 @@ export async function runNativeImage({page,r,args,plan,markSubmitted,protect,sta
     await tile.waitFor({timeout:wait});
     if(await chips.count()) throw new Error('Flow 复用提示词后仍有参考素材，请检查草稿。');
   }
-  await tile.hover({timeout:wait});
-  await click(button(tile,'More options'));
-  const action=item(page,/Download/);
-  await action.waitFor({timeout:wait});
-  await assertProject(page,r);
-  stage('download');
-  return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(action)};
+  return downloadImage(context,image_id);
 }
 
 export async function checkNative(page,r,kind) {
@@ -605,10 +637,62 @@ async function cutOutside(page,r,sceneId,at,total,side,signal) {
   }
 }
 
-export async function runNativeTrim({page,r,args,signal,markSubmitted,protect,stage,saveVideo}) {
+// Scene IDs are mutable. A title and equal duration alone cannot rule out a
+// different edit. Recovery requires a calibrated revision that changes on every edit.
+async function readSceneRevision(page,r) {
+  if(!r.sceneRevision) return null;
+  const node=vis(page,r.sceneRevision);
+  if(await node.count()!==1) return null;
+  const version=text(await bodyText(node));
+  return version ? fingerprint(JSON.stringify([r.sceneRevision,version])) : null;
+}
+const trimReceipt=(r,args,id,titleHash,revision)=>fingerprint(JSON.stringify([
+  'flow_trim',r.url,args.request_id,args.clip_id,args.start_seconds,args.end_seconds,r.fps,id,titleHash,revision,
+]));
+
+async function downloadScene({page,r,args,signal,stage,confirmResult,saveVideo,recovery},id,titleHash,frames) {
+  const action=await one(page,'button[aria-label="Download scene"]');
+  const revision=await readSceneRevision(page,r);
+  if(recovery && (!revision || revision!==recovery.revision))
+    throw new Error('Flow 裁剪副本版本不同或无法核对，未下载。');
+  if(fingerprint(await (await one(page,'input[aria-label="Editable text"]')).inputValue({timeout:wait}))!==titleHash ||
+      (await geometry(page)).clips.length!==1 || await playhead(page,r.fps,'Total duration')!==frames)
+    throw new Error('Flow 裁剪副本标题、片段或时长已变化。');
+  if(revision && revision!==await readSceneRevision(page,r))
+    throw new Error('Flow 裁剪副本版本在核对时变化，未下载。');
+  await checkBlocker(page);
+  if(nativeRoute(page,r,'scene')!==id) throw new Error('Flow 裁剪副本地址已变化。');
+  signal?.throwIfAborted();
+  if(!recovery && revision) confirmResult?.({kind:'flow_trim',clip_id:args.clip_id,scene_id:id,titleHash,revision,
+    receipt:trimReceipt(r,args,id,titleHash,revision)});
+  stage('download');
+  return {clip_id:args.clip_id,scene_id:id,scene_url:page.url(),start_seconds:args.start_seconds,end_seconds:args.end_seconds,
+    duration_seconds:frames/r.fps,...await saveVideo(action)};
+}
+
+async function recoverScene(context,frames) {
+  const {page,r,args,signal,recovery}=context;
+  const {scene_id:id,revision,titleHash}=recovery;
+  if(recovery.kind!=='flow_trim' || typeof id!=='string' || !/^[a-z0-9_-]+$/i.test(id) ||
+    !r.sceneRevision || !revision || !titleHash || recovery.clip_id!==args.clip_id ||
+    recovery.receipt!==trimReceipt(r,args,id,titleHash,revision))
+    throw new Error('Flow 原裁剪任务、帧率或副本版本证据不匹配。');
+  await assertProject(page,r);
+  signal?.throwIfAborted();
+  await page.goto(new URL(projectPath(r)+'/scene/'+id,r.url).href,{waitUntil:'domcontentloaded',timeout:15000});
+  if(nativeRoute(page,r,'scene')!==id) throw new Error('Flow 未打开原裁剪副本。');
+  await vis(page,timeline+' '+clipBody).first().waitFor({timeout:10000});
+  await until(async()=>await playhead(page,r.fps,'Total duration')>0,
+    {signal,timeoutMs:10000,error:'Flow 未加载原裁剪副本时长。'});
+  return downloadScene(context,id,titleHash,frames);
+}
+
+export async function runNativeTrim(context) {
+  const {page,r,args,signal,markSubmitted,protect,stage,recovery}=context;
   stage('prepare');
   if(!/^[a-z0-9_-]+$/i.test(args.clip_id)) throw new Error('Flow 视频 ID 无效。');
   const start=framesFor(args.start_seconds,r.fps), end=framesFor(args.end_seconds,r.fps);
+  if(recovery) return recoverScene(context,end-start);
   const source=await findAsset(page,r,args.clip_id);
   if(start>=end || end>source.frames) throw new Error('Flow 裁剪范围超出源视频。');
   const scenes='flow-grid-tile-container:has(flow-scene-tile)';
@@ -671,7 +755,5 @@ export async function runNativeTrim({page,r,args,signal,markSubmitted,protect,st
     if(current.clips.length===1 && d===end-start && total===end-start) confirmed=true;
   }
   if(!confirmed) throw new Error('Flow 重开场景后未确认目标裁剪时长。');
-  stage('download');
-  return {clip_id:args.clip_id,scene_id:id,scene_url:sceneUrl,start_seconds:args.start_seconds,end_seconds:args.end_seconds,
-    duration_seconds:total/r.fps,...await saveVideo(await one(page,'button[aria-label="Download scene"]'))};
+  return downloadScene(context,id,fingerprint(title),end-start);
 }

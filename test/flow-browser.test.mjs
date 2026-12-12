@@ -41,9 +41,9 @@ async function scenario(html,kind,input,testFn,customConfig=config){
     await context.route(url,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:html}));
     const page=await context.newPage();await page.goto(url);
     const plan=flowPlan(customConfig,kind,input),r=flowRecipe(customConfig,kind,input,plan),trace=[];
-    const run=()=>runFlow({page,r,kind,args:input,plan,stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),
+    const run=(extra={})=>runFlow({page,r,kind,args:input,plan,stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),
       protect:()=>trace.push('protected'),saveImage:async()=>({path:"fresh.png"}),saveVideo:async(card)=>({path:await card.getAttribute('data-id')+'.mp4'}),
-      signal:new AbortController().signal});
+      signal:new AbortController().signal,...extra});
     await testFn({page,run,trace});
   } finally {await context.close();}
 }
@@ -148,6 +148,7 @@ async function nativeScenario(opts,kind,input,testFn){
           .clip.selected .clip-body{outline:2px solid blue;}
         </style></head><body>
           <input aria-label="Editable text" value="${sc.title}">
+          ${opts.versioned?'<span id="revision">'+(sc.revision??'r1')+'</span>':''}
           <button aria-label="Done editing scene" id="donebtn">Done</button>
           <div class="playback-controls">
             <span class="timecode-label"><span class="timecode-value" id="cur">00:00:00</span></span>
@@ -361,7 +362,7 @@ async function nativeScenario(opts,kind,input,testFn){
     const run=(extra={})=>runFlow({
       page,r,kind,args:input,plan,frame,...extra,
       stage:s=>trace.push(s),markSubmitted:extra.markSubmitted??(()=>trace.push('marked')),protect:()=>trace.push('protected'),
-      saveVideo:async action=>{await action.click(); return {path:'out.mp4',bytes:1024,format:'mp4'};},
+      saveVideo:extra.saveVideo??(async action=>{await action.click(); return {path:'out.mp4',bytes:1024,format:'mp4'};}),
       signal:new AbortController().signal,
     });
     await testFn({page,run,trace,state});
@@ -408,7 +409,7 @@ browserTest('native video refuses wrong receipt, multiple results, and mismatche
 });
 
 browserTest('native trim iterates seek from 00:05:21 to exact 00:06:00, splits in copy, reloads and preserves original',()=>nativeScenario({seekSkew:true},'flow_trim',nativeTrimArgs,async({run,trace,state})=>{
-  const out=await run();
+  const out=await run({confirmResult:()=>assert.fail('无版本证据不应标记可补取')});
   assert.equal(out.clip_id,'clip-orig');
   assert.equal(out.scene_id,'scene-copy-1');
   assert.equal(out.scene_url,url+'/scene/scene-copy-1');
@@ -500,3 +501,62 @@ browserTest('Flow image does not download an unrelated new image',()=>scenario(i
   await assert.rejects(run,/图片提示词/);
   assert.ok(!trace.includes('download'));
 },imageConfig));
+
+browserTest('image transfer failure retains one confirmed ID; retry reads only that image without changing drafts',()=>scenario(
+  imagePage(),'flow_image',imageArgs,async({page,run,trace})=>{
+    let recovery;
+    await assert.rejects(run({confirmResult:proof=>{recovery=proof;},saveImage:async()=>{
+      assert.equal(recovery?.kind,'flow_image');
+      assert.equal(recovery.image_id,'fresh');
+      throw new Error('transfer interrupted');
+    }}),/transfer interrupted/);
+    await page.evaluate(()=>{
+      document.querySelector('#dl').hidden=true;
+      document.querySelector('.ProseMirror').innerText='existing draft';
+      document.querySelector('[aria-label="Start generation"]').remove();
+      document.querySelector('[aria-label="Reuse prompt"]').remove();
+    });
+    const result=await run({recovery});
+    assert.equal(result.image_id,'fresh');
+    assert.equal(result.character,'Ada');
+    assert.equal(await page.locator('.ProseMirror').innerText(),'existing draft');
+    assert.equal(trace.filter(x=>x==='marked').length,1);
+    await assert.rejects(run({recovery:{...recovery,image_id:'other'}}),/证据不匹配/);
+    await page.evaluate(()=>{
+      document.querySelector('#dl').hidden=true;
+      const tile=document.querySelector('#fresh');
+      tile.after(tile.cloneNode(true));
+    });
+    await assert.rejects(run({recovery}),/唯一确认原图片/);
+    assert.equal(trace.filter(x=>x==='download').length,2);
+  },imageConfig));
+
+browserTest('trim download recovery checks exact saved revision, not just equal length, and never edits a second scene',()=>nativeScenario(
+  {versioned:true},'flow_trim',nativeTrimArgs,async({page,run,trace,state})=>{
+    const r={...flowRecipe(nativeConfig,'flow_trim',nativeTrimArgs),sceneRevision:'#revision'};
+    let recovery;
+    await assert.rejects(run({r,confirmResult:p=>{recovery=p;},saveVideo:async()=>{
+      assert.equal(recovery?.kind,'flow_trim');
+      assert.equal(recovery.scene_id,'scene-copy-1');
+      assert.ok(recovery.revision);
+      throw new Error('transfer interrupted');
+    }}),/transfer interrupted/);
+    const resume=async(overrides={})=>{
+      await page.goto(url);
+      return run({r,recovery,...overrides});
+    };
+    assert.equal((await resume()).duration_seconds,6);
+    await assert.rejects(resume({recovery:{...recovery,scene_id:'scene-orig'}}),/证据不匹配/);
+    await assert.rejects(resume({r:{...r,fps:30}}),/证据不匹配/);
+    const scene=state.scenes.find(s=>s.id===recovery.scene_id);
+    scene.revision='replacement-same-duration';
+    await assert.rejects(resume(),/版本不同/);
+    scene.revision='r1';
+    scene.clips[0].frames=120;
+    await assert.rejects(resume(),/时长已变化/);
+    assert.equal(state.newScenes,1);
+    assert.equal(state.splitClicks,1);
+    assert.equal(state.deleteClicks,1);
+    assert.equal(state.downloads,1);
+    assert.equal(trace.filter(x=>x==='marked').length,1);
+  }));

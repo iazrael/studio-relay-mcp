@@ -122,3 +122,20 @@ test('native Flow URL, recipe, plan, route and timecode validation',()=>{
   assert.throws(()=>nativeRoute({url:()=>'https://flow.google.com/project/other/scene/sc-1'},r,'scene'),/未打开指定项目/);
   assert.throws(()=>nativeRoute({url:()=>url+'/edit/ed-2'},r,'scene'),/未打开指定项目/);
 });
+
+test('Flow 恢复拒绝空证据、跨任务证据和未校准的裁剪版本',async()=>{
+  const binding={calibrated:true,ui:'google-flow',projectUrl:url,fps:24};
+  const local={flow_trim:binding,flow_video:binding};
+  const plan=flowPlan(local,'flow_trim',trimArgs);
+  const r=flowRecipe(local,'flow_trim',trimArgs,plan);
+  assert.equal(plan.trimFps,24);
+  assert.throws(()=>flowRecipe(config,'flow_trim',trimArgs,plan),/模式已变更/);
+  assert.throws(()=>flowRecipe({flow_trim:{...binding,fps:30}},'flow_trim',trimArgs,plan),/帧率已变更/);
+  assert.throws(()=>flowRecipe({flow_trim:{...binding,sceneRevision:''}},'flow_trim',trimArgs,plan),/sceneRevision/);
+  const input={r,kind:'flow_trim',args:trimArgs,plan,stage:()=>{}};
+  await assert.rejects(runFlow(input),/缺少补下载证据/);
+  await assert.rejects(runFlow({...input,recovery:{kind:'flow_trim',clip_id:'b',scene_id:'old'}}),/证据不匹配/);
+  await assert.rejects(runFlow({...input,kind:'flow_image',recovery:{image_id:'old'}}),/证据不匹配/);
+  await assert.rejects(runFlow({...input,kind:'flow_image',recovery:{}}),/缺少已确认的图片/);
+  await assert.rejects(runFlow({...input,r:{...r,ui:'legacy'},recovery:{}}),/仅可在原生/);
+});
