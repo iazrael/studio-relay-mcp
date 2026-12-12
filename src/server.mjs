@@ -5,6 +5,7 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 import { z } from 'zod';
 import { root, readConfig, modelIds, thinkingLevels, expectedModel } from './config.mjs';
 import { JobQueue } from './queue.mjs';
+import { flowKinds } from './flow.mjs';
 import { listOptions } from './options.mjs';
 
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
@@ -22,13 +23,23 @@ const effective=z.object({
   temporaryChat:z.boolean(),
   options:z.record(z.string(),optionScalar),
 });
+const tools=['discuss','draw','tts','lyria',...flowKinds];
 const jobOutput=z.object({
-  job_id:id, kind:z.enum(['discuss','draw','tts','lyria']),
+  job_id:id, kind:z.enum(tools),
   status:z.enum(['queued','preparing','submitted','complete','blocked','uncertain']),
   effective, result:z.record(z.string(),z.unknown()).optional(), error:z.string().optional(),
 });
 
 const definitions={
+  flow_video:['在已校准的 Google Flow 项目生成并下载一个视频；画幅、模型和时长必须在网页读回。',z.strictObject({
+    request_id:id,prompt,model:z.string().trim().min(1).max(100),
+    aspect_ratio:z.enum(['9:16','16:9']),duration_seconds:z.number().int().min(3).max(15),
+    resolution:z.string().trim().min(1).max(40).optional(),
+  })],
+  flow_trim:['在已校准的 Flow Scenebuilder 裁剪指定片段（源片相对秒数），不重新生成。',z.strictObject({
+    request_id:id,clip_id:z.string().min(1).max(200),
+    start_seconds:z.number().finite().min(0),end_seconds:z.number().finite().positive(),
+  })],
   discuss:['默认 Neon。切换模型或临时对话请使用新会话名。',z.strictObject({
     request_id:id,session:id,prompt,model:model('discuss'),thinking_level:z.enum(thinkingLevels).optional(),options:optionsField,
   })],
@@ -68,7 +79,7 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
   const server=new McpServer({name:'studio-relay-mcp',version:'0.2.0'});
   for (const [kind,[description,inputSchema]] of Object.entries(definitions)) {
     server.registerTool(kind,{description:description+' 返回任务编号，用 job_status 查看结果。',inputSchema,outputSchema:jobOutput},
-      input=>safeReply(()=>queue().submit(kind,normalize(kind,input))));
+      input=>safeReply(()=>queue().submit(kind,flowKinds.includes(kind)?input:normalize(kind,input))));
   }
   server.registerTool('job_status',{
     description:'查询任务和本地产物。uncertain 表示可能已点击，不要重复生成。',
@@ -76,10 +87,12 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
   },({request_id})=>safeReply(()=>queue().status(request_id)));
   server.registerTool('list_options',{
     description:'查看本地已校准的网页选项名称、类型和默认值。不猜测账号当前可用的实际选项。',
-    inputSchema:z.strictObject({tool:z.enum(['discuss','draw','tts','lyria']),model:z.string().max(100).optional()}),
+    inputSchema:z.strictObject({tool:z.enum(tools),model:z.string().max(100).optional()}),
     annotations:{readOnlyHint:true},
   },({tool,model})=>safeReply(()=>{
     const r=config[tool] ?? {};
+    if (flowKinds.includes(tool)) return {tool,model:model??null,calibrated:r.calibrated===true,
+      options:tool==='flow_video'?listOptions(r,model):[]};
     const chosen=expectedModel({...r,...(model?{modelId:model}:{})},tool);
     return {tool,model:chosen.id,calibrated:r.calibrated===true,options:listOptions(r,chosen.id)};
   }));

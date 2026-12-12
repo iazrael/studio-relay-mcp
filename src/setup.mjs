@@ -5,9 +5,11 @@ import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { root,configPath,manualChromeProfile,studioUrl,readConfig,recipe,localChrome } from './config.mjs';
+import { flowKinds, flowUrl, flowRecipe, flowCheck } from './flow.mjs';
 import { launch, preflight } from './studio.mjs';
 import { acquire } from './store.mjs';
 
+const targetUrl=value=>URL.parse(value)?.origin==='https://flow.google.com'?flowUrl(value,{home:true}):studioUrl(value);
 const unlock=acquire(root);
 let context, input;
 try {
@@ -20,7 +22,7 @@ try {
   if (!check && !inspect && endpoint) {
     console.log('请在 chromeEndpoint 对应的独立 Chrome 中手动登录 Google AI Studio，然后运行网页检查。');
   } else if (!check && !inspect && process.platform==='darwin') {
-    const target=studioUrl(process.argv[2] || 'https://aistudio.google.com/apps');
+    const target=targetUrl(process.argv[2] || 'https://aistudio.google.com/apps');
     const profile=join(root,manualChromeProfile);
     await mkdir(profile,{recursive:true,mode:0o700});
     await promisify(execFile)('/usr/bin/open',[
@@ -30,15 +32,16 @@ try {
     console.log('请在这扇独立的 Chrome 中手动登录 Google AI Studio。进入工作台后用 Chrome 菜单退出该实例，再运行网页检查。');
   } else {
     const kind=process.argv[2];
-    if (check && !['discuss','draw','tts','lyria'].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss|draw|tts|lyria');
-    const r=check ? recipe(config,kind) : undefined;
-    const target=studioUrl(r?.newUrl || process.argv[2] || 'https://aistudio.google.com/apps');
+    const isFlow=flowKinds.includes(kind);
+    if (check && !['discuss','draw','tts','lyria',...flowKinds].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss|draw|tts|lyria|flow_video|flow_trim');
+    const r=check ? (isFlow?flowRecipe(config,kind):recipe(config,kind)) : undefined;
+    const target=targetUrl(r?.url || r?.newUrl || process.argv[2] || 'https://aistudio.google.com/apps');
     context=await launch(root,config);
     const page=await context.newPage();
     await page.goto(target.href,{waitUntil:'domcontentloaded'});
     if (check) {
-      await preflight(page,r,kind);
-      console.log('入口、当前模型和执行控件通过检查；未发送提示词。');
+      if (isFlow) await flowCheck(page,r,kind); else await preflight(page,r,kind);
+      console.log(isFlow?'Flow 页面结构通过检查；未提交生成、设置参数或保存裁剪。':'入口、当前模型和执行控件通过检查；未发送提示词。');
     } else if (inspect) {
       if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请先运行 npm run setup 手动登录。');
       console.error('用 Playwright Inspector 的 Pick Locator 记录定位。完成后点 Resume。');

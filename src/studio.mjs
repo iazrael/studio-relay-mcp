@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
 
 const TIME = 7000;
@@ -180,9 +181,9 @@ async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
   }
 }
 
-async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent) {
+async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent,video=false) {
   const button=await one(result,r.download);
-  if (!audio) {
+  if (!audio && !video) {
     const image=visible(result,'img');
     if (await image.count()===1) await image.hover({timeout:TIME});
   }
@@ -200,7 +201,15 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal
       format=audioFormat(await readFile(tmp));
     } else {
       const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
-      try { readSync(fd,prefix,0,prefix.length,0); format=imageExt(prefix); }
+      try {
+        readSync(fd,prefix,0,prefix.length,0);
+        if (video) {
+          if (prefix.length<16 || prefix.toString('ascii',4,8)!=='ftyp' ||
+              !/^(isom|iso[2-9]|mp4[12]|avc1|dash|M4V )$/.test(prefix.toString('ascii',8,12)))
+            throw new Error('Flow 下载的文件不是已识别的 MP4。');
+          format='mp4';
+        } else format=imageExt(prefix);
+      }
       finally { closeSync(fd); }
     }
     if (transparent) await requireTransparentPng(await readFile(tmp));
@@ -279,7 +288,32 @@ export class Studio {
     this.stop.abort();
     if (this.context) await this.context.close();
   }
+  async runFlowJob(job,args,plan,markSubmitted,stage) {
+    const r=flowRecipe(this.config,job.kind,args,plan);
+    const key='flow:'+r.url;
+    stage('browser');
+    const context=await this.browserContext();
+    let page=this.pages.get(key);
+    if (!page || page.isClosed()) {
+      if (this.pages.size>=5) {
+        const [old,oldPage]=this.pages.entries().next().value;
+        await oldPage.close(); this.pages.delete(old);
+      }
+      page=await context.newPage(); this.pages.set(key,page);
+    }
+    await page.bringToFront();
+    if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+    const result=await runFlow({page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
+      protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
+      saveVideo:(card,recipe)=>downloadResult(page,card,recipe,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,true),
+    });
+    if (this.context===context && context.reclaimPage) {
+      context.reclaimPage(page);this.pages.set(key,page);
+    }
+    return result;
+  }
   async run(job,args,plan,db,markSubmitted,stage) {
+    if (flowKinds.includes(job.kind)) return this.runFlowJob(job,args,plan,markSubmitted,stage);
     stage('preflight');
     const r={...recipe(this.config,job.kind,args,plan),temporaryChat:plan.temporaryChat};
     const model=expectedModel(r,job.kind);

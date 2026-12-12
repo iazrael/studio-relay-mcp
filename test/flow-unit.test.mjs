@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { flowPlan, flowRecipe, flowUrl, runFlow } from '../src/flow.mjs';
+const url='https://flow.google.com/project/approved';
+const options=Object.fromEntries(['mode','model','aspect_ratio','duration','outputs'].map(k=>[k,{type:'select',control:k}]));
+const video={calibrated:true,projectUrl:url,ready:'ready',blocker:'blocker',prompt:'prompt',run:'run',
+  results:'result',resultIdAttribute:'data-id',receipt:'receipt',pending:'pending',done:'done',download:'download',
+  resultError:'error',options,timeoutMs:1};
+const trim={calibrated:true,projectUrl:url,ready:'ready',blocker:'blocker',scene:'scene',openScene:'open-scene',
+  clips:'clip',clipIdAttribute:'data-id',start:'start',end:'end',save:'save',savedStart:'saved-start',savedEnd:'saved-end',
+  trimCommit:'draft'};
+const config={flow_video:video,flow_trim:trim};
+const args={prompt:'hello',model:'Omni Flash 1.2',aspect_ratio:'9:16',duration_seconds:10};
+const trimArgs={clip_id:'b',start_seconds:1.5,end_seconds:5};
+class HTMLInputElement {constructor(type,value,min='',max='',step=''){Object.assign(this,{type,value,min,max,step});}}
+function mock({locked=false,wrong=false,noNew=false,drift=false}={}){
+  const tree=(value,children={},attrs={})=>({dom:{value},children,attrs});
+  const list=n=>({
+    filter(){return this;},first(){return list(n.slice(0,1));},
+    async waitFor(){if(!n.length)throw Error('mock missing');},async count(){return n.length;},
+    async all(){return n.map(x=>list([x]));},
+    locator(x){return list(n.flatMap(e=>e.children[x]??[]));},
+    async getAttribute(x){return n[0].attrs[x]??null;},
+    async evaluate(fn,arg){const h=globalThis.HTMLInputElement;globalThis.HTMLInputElement=HTMLInputElement;try{return fn(n[0].dom,arg);}finally{globalThis.HTMLInputElement=h;}},
+    async fill(v){n[0].dom.value=v;n[0].onFill?.();},
+    async selectOption({label}){n[0].dom.selectedOptions=[{label}];},
+    async isEnabled(){return true;},
+    async click(){n[0].onClick?.();}
+  });
+  const result=(id,prompt)=>tree('',{receipt:[tree(prompt)],done:[tree('done')],download:[tree('download')]},{'data-id':id});
+  let clicks=0, saves=0;
+  const children={ready:[tree('ready')],prompt:[tree('')],run:[tree('run')],result:[result('old',args.prompt)]};
+  if(locked) children.blocker=[tree('locked')];
+  for(const k of Object.keys(options)) children[k]=[{...tree(''),dom:{tagName:'SELECT',selectedOptions:[{label:'old'}]}}];
+  if(drift) children.prompt[0].onFill=()=>{children.model[0].dom.selectedOptions=[{label:'wrong'}];};
+  children.run[0].onClick=()=>{clicks++;if(!noNew)children.result.unshift(result('new',wrong?'different':args.prompt));};
+  const clip=id=>{
+    const start={...tree(''),dom:new HTMLInputElement('number','0','0','8')};
+    const end={...tree(''),dom:new HTMLInputElement('number','8','0','8')};
+    const a=tree('0'), b=tree('8'), save=tree('save');
+    save.onClick=()=>{saves++;a.dom.value=start.dom.value;b.dom.value=end.dom.value;};
+    return tree('',{start:[start],end:[end],'saved-start':[a],'saved-end':[b],save:[save]},{'data-id':id});
+  };
+  const first=clip('a'), second=clip('b');
+  children.scene=[tree('',{clip:[first,second]})];
+  const body=list([tree('',children)]);
+  return {page:{url:()=>url,locator:s=>body.locator(s)}, counts:()=>[clicks,saves],
+    first:()=>['saved-start','saved-end'].map(k=>first.children[k][0].dom.value)};
+}
+async function run(m,kind,input,trace){
+  const plan=flowPlan(config,kind,input),r=flowRecipe(config,kind,input,plan);
+  return runFlow({page:m.page,r,kind,args:input,plan,
+    markSubmitted:()=>trace.push('mark'),protect:()=>trace.push('protect'),stage:s=>trace.push(s),
+    signal:new AbortController().signal,
+    saveVideo:async card=>({path:await card.getAttribute('data-id')+'.mp4'}),
+  });
+}
+test('rejects foreign project host and changed queued project',()=>{
+  assert.throws(()=>flowUrl('https://flow.google.com.bad/project/approved'),/官方网页/);
+  assert.throws(()=>flowRecipe(config,'flow_video',args,{newUrl:url+'2'}),/变更/);
+});
+test('generation refuses a model setting without a calibrated binding',()=>{
+  assert.throws(()=>flowPlan(config,'flow_video',{...args,resolution:'720p'}),/resolution/);
+});
+test('generation marks before single submit, attributes result to this job',async()=>{
+  const m=mock(),t=[];
+  assert.deepEqual(await run(m,'flow_video',args,t),{clip_id:'new',model:args.model,path:'new.mp4'});
+  assert.deepEqual(t,['prepare','mark','protect','generate','download']);assert.deepEqual(m.counts(),[1,0]);
+});
+test('blocker and settings drift both prevent submission',async()=>{
+  for(const [cfg,reason] of [[{locked:true},/已停止/],[{drift:true},/model/]]){
+    const m=mock(cfg),t=[];await assert.rejects(run(m,'flow_video',args,t),reason);
+    assert.deepEqual(m.counts(),[0,0]);assert.ok(!t.includes('mark'));
+  }
+});
+test('wrong prompt is never downloaded',async()=>{
+  const m=mock({wrong:true}),t=[];await assert.rejects(run(m,'flow_video',args,t),/不能与本次请求/);
+  assert.deepEqual(m.counts(),[1,0]);assert.ok(!t.includes('download'));
+});
+test('old identical prompt cannot be mistaken for newly generated media',async()=>{
+  const m=mock({noNew:true}),t=[];await assert.rejects(run(m,'flow_video',args,t),/未确认结果/);
+  assert.deepEqual(m.counts(),[1,0]);assert.ok(!t.includes('download'));
+});
+test('trim only saves the selected clip, and same bounds are a no-op',async()=>{
+  const m=mock(),t=[];assert.deepEqual(await run(m,'flow_trim',trimArgs,t),trimArgs);
+  assert.deepEqual(m.first(),['0','8']);assert.deepEqual(m.counts(),[0,1]);
+  assert.deepEqual(await run(m,'flow_trim',trimArgs,t),{...trimArgs,unchanged:true});
+  assert.equal(t.filter(x=>x==='mark').length,1);
+});
