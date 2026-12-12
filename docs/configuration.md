@@ -72,6 +72,7 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 - 重启后的历史排队任务为 `paused`，仅查询、检查网页或补取其他产物不会启动它们。`resume_action: submit_same_request` 表示尚未提交，用相同工具、原编号和原参数继续；`job_retry_download` 表示只补下载。接续同一会话时按原顺序恢复。`uncertain` 不适用此规则，不能自动重发。
 - `job_status` 用原 `request_id` 查进度。完成时返回本地路径、格式和大小。状态为 `uncertain` 且带 `download_retryable:true` 时，用 `job_retry_download` 和原编号只补下载。
 - 新下载的 Flow 产物另带 SHA-256。文件丢失或损坏时用原编号调用 `flow_download`：先核对本地结构和指纹，只下载已确认的同一产物；旧路径被占用时保留原文件，返回带 `.recovered-` 的新路径。没有既存摘要的旧任务只能做结构和大小检查；有摘要的任务若网页返回不同字节会停止。
+  真站补下载的手工验收见 [Flow 补下载验收清单](flow-recovery-checklist.md)。
 - `blocked` 表示未发送生成操作。修正原因后可以用新编号提交。`uncertain` 表示提交结果不明，或结果已出现但本地文件未确认。请保留原标签，避免重复提交。同一会话有待处理任务时会暂停接续。
 
 ### 从角色卡继续生成分镜

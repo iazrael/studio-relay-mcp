@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { batch } from '../tools/flow-batch.mjs';
+import { artifactFingerprint, publishArtifact } from '../src/artifact.mjs';
 
 const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
 const filters=spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'';
@@ -205,4 +206,19 @@ test('曲线跨多次转向及短尾段保持时间、位置和透明度连续',
   }
   assert.equal(time,'0:00:32.03');
   assert.ok(levels.size>1);
+});
+
+
+test('真实 MP4 补取落盘另存，指纹相同且可完整解码',{skip:!filters},async t=>{
+  const path=workspace(t), original=path('original.mp4'), damaged=path('delivery.mp4');
+  clip(original);
+  const expected=await artifactFingerprint(original,{mp4:true});
+  const data=readFileSync(original);
+  const partial=data.subarray(0,-16);
+  writeFileSync(damaged,partial);
+  assert.equal(await artifactFingerprint(damaged,{mp4:true}),null);
+  const restored=await publishArtifact(original,damaged,{mp4:true,recovery:expected});
+  assert.deepEqual(await artifactFingerprint(restored.path,{mp4:true}),expected);
+  assert.deepEqual(readFileSync(damaged),partial);
+  execFileSync(ff,['-v','error','-xerror','-i',restored.path,'-f','null','-']);
 });

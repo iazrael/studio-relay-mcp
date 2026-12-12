@@ -108,3 +108,42 @@ test('未确认的 Flow 图片和旧裁剪不能借补取工具打开页面',asy
     assert.equal(q.status(name).download_retryable,undefined);
   }
 });
+
+test('补下载指纹不一致后，重启仍保留原指纹和原身份',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'relay-artifacts-'));
+  const config={flow_video:{ui:'google-flow',calibrated:true,projectUrl:'https://flow.google.com/project/verified'}};
+  let q=new JobQueue(dir,config);
+  t.after(async()=>{ try { await q.close(); } finally { await rm(dir,{recursive:true,force:true}); } });
+  const args={request_id:'original',prompt:'verified',model:'Lite',duration_seconds:8,aspect_ratio:'9:16'};
+  const path=join(dir,'original.mp4'), tmp=join(dir,'transfer'), fixture=join(dir,'original-fixture');
+  await writeFile(fixture,sample);
+  await writeFile(tmp,altered);
+  const original=await artifactFingerprint(fixture);
+  const proof={clip_id:'clip',tag:'original-mark'};
+  q.submit('flow_video',args);
+  q.db.set(args.request_id,'complete',{path,...original,browserResult:proof});
+  const install=queue=>{
+    queue.studio.run=()=>assert.fail('只补下载，不生成');
+    queue.studio.runFlowJob=async(job,args,plan,mark,stage,confirm,saved,recovery)=>{
+      assert.equal(mark,undefined);
+      assert.deepEqual(saved,proof);
+      assert.deepEqual(recovery,original);
+      confirm(proof);
+      return publishArtifact(tmp,path,{mp4:true,recovery});
+    };
+  };
+  install(q);
+  await q.recoverFlow(args.request_id,true);
+  await q.worker;
+  assert.equal(q.status(args.request_id).status,'uncertain');
+  assert.match(q.status(args.request_id).error,/指纹不一致/);
+  await assert.rejects(readFile(path),{code:'ENOENT'});
+  await q.close();
+  q=new JobQueue(dir,config);
+  install(q);
+  await writeFile(tmp,sample);
+  await q.retryDownload(args.request_id);
+  await q.worker;
+  assert.equal(q.status(args.request_id).status,'complete');
+  assert.deepEqual(await readFile(path),sample);
+});
