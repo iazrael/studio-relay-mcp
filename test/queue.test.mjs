@@ -181,3 +181,24 @@ test('重启后按原证据核对 Flow，丢失文件可补下载，绝不调用
     }
   } finally {await rm(home,{recursive:true,force:true});}
 });
+
+test('Flow 续图固定项目、素材和角色，拒绝未知任务或换角',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'flow-image-'));
+  const flow_video={calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/demo'};
+  const q=new JobQueue(home,{flow_video},launchDouble);
+  try {
+    const input={request_id:'first',prompt:'rain',aspect_ratio:'9:16',character:'Ada'};
+    q.submit('flow_image',input);
+    q.db.set('first','complete',{image_id:'pic',character:'Ada'});
+    const next={request_id:'next',previous_request_id:'first',prompt:'sun',aspect_ratio:'9:16'};
+    assert.throws(()=>q.submit('flow_image',{...next,previous_request_id:'unknown'}),/已完成/);
+    assert.throws(()=>q.submit('flow_image',{...next,character:'Bob'}),/角色/);
+    q.submit('flow_image',next);
+    const plan=JSON.parse(q.db.get('next').plan);
+    assert.equal(plan.previousImage,'pic');
+    assert.equal(plan.character,'Ada');
+    flow_video.projectUrl+='_other';
+    assert.throws(()=>q.submit('flow_image',{...next,request_id:'another'}),/变更/);
+    q.db.set('next','blocked');
+  } finally {await q.close();await rm(home,{recursive:true,force:true});}
+});

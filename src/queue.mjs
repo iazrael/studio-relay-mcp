@@ -36,8 +36,20 @@ export class JobQueue {
     if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
     const paused=this.paused.get(service(kind));
     if(paused && !this.db.get(args.request_id)) throw new Error(paused);
-    const job=this.db.submit(kind,args,()=>resolveJobPlan(this.config,kind,args));
-    if(kind==='flow_video') flowRecipe(this.config,kind,args,JSON.parse(job.plan));
+    const job=this.db.submit(kind,args,()=>{
+      const plan=resolveJobPlan(this.config,kind,args);
+      if(kind==='flow_image' && args.previous_request_id) {
+        const previous=this.db.get(args.previous_request_id);
+        if(previous?.kind!=='flow_image' || previous.state!=='complete') throw new Error('续图需要已完成的 Flow 图片任务。');
+        flowRecipe(this.config,kind,args,JSON.parse(previous.plan));
+        const {image_id,character}=JSON.parse(previous.result);
+        if(!image_id || character && args.character && character!==args.character) throw new Error('续图素材缺失或角色不一致。');
+        plan.previousImage=image_id;
+        plan.character=character;
+      }
+      return plan;
+    });
+    if(kind==='flow_video' || kind==='flow_image') flowRecipe(this.config,kind,args,JSON.parse(job.plan));
     this.schedule();
     return view(job);
   }

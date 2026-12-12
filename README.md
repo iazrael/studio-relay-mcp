@@ -1,8 +1,8 @@
 # StudioRelay
 
-让 AI 助手通过本机 Chrome 使用 Google AI Studio，生成文字、图片、语音和音乐。StudioRelay 操作网页，不直接调用 Gemini API，也不需要 Gemini API Key。
+让 AI 助手通过本机 Chrome 使用 Google AI Studio 和 Google Flow，生成文字、图片、语音、音乐和视频。StudioRelay 操作网页，不直接调用 Gemini API，也不需要 Gemini API Key。
 
-**适合谁：** 想在 Mac 上把 AI Studio 的网页能力接进 MCP 客户端的开发者。这是独立项目，与 Google 无关；目前只做本地使用。
+**适合谁：** 想在 Mac 上把 AI Studio 和 Flow 的网页能力接进 MCP 客户端的开发者。这是独立项目，与 Google 无关；目前只做本地使用。
 
 ## 实测样例：烟雨江南
 
@@ -20,6 +20,11 @@
 | --- | --- | --- |
 | `discuss` | Gemini 4 Neon，可显式选 Carbon | 对话文字，可指定思考等级 |
 | `draw` | Nano Banana 3 | 图片，可附参考图 |
+| `flow_image` | Nano Banana 3 | Flow 生图，可引用已有角色和上一张成功图 |
+| `flow_video` | 调用时指定 | 视频 MP4，可传首帧 |
+| `flow_trim` | Scenebuilder | 在新场景裁剪并下载 MP4 |
+| `flow_preflight`、`flow_list_assets`、`flow_get_asset` | 不调用模型 | 检查页面、列出可见视频、查看详情 |
+| `flow_reconcile`、`flow_download` | 不调用模型 | 核对或补下载原视频任务 |
 | `tts` | Gemini 3.8 Flash TTS | 单人朗读音频 |
 | `lyria` | Lyria 3.5，可显式选 Lyria 3 Clip Preview | 音乐文件 |
 | `job_status` | 不调用模型 | 查询进度、文字或本地文件路径 |
@@ -75,14 +80,16 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 连续任务沿用原 `session`，每轮提交新的 `request_id`。生图、语音和音乐也可省略 `session`，使用当前工具和模型的默认会话。任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
 
-## Google Flow（实验性，需校准）
+## Google Flow
 
-Flow 支持视频生成、裁剪、页面检查和按原任务恢复。使用仓库技能 `$video-director` 可以从脚本或已有素材续剪。详见[文档索引](docs/README.md)、[制作手册](docs/需求/视频制作.md)和 [Flow 配置](docs/flow.md)。新恢复流程已通过模拟页面回归，尚未在真站验收。
+原生 Flow 已在真站完成视频生成和副本裁剪。先按 [Flow 配置](docs/flow.md) 登录并绑定项目。生成视频时可开启 `track_result`，遇到 `uncertain` 用原编号调用 `flow_reconcile`。恢复路径通过了模拟页回归。
+
+制作连续分镜时，先用 `flow_image` 选择项目中的角色，再传 `previous_request_id` 续图。生图已在真站检查到提交前，角色选择和生成后下载仍待真站验收。分镜示例见 [Flow 使用说明](docs/flow.md#连续生图)。从脚本或已有素材续剪可使用仓库技能 `$video-director`，见[制作手册](docs/需求/视频制作.md)和[文档索引](docs/README.md)。
 
 ## 使用边界
 
 - **不走 API 不等于免费或不限额。** 模型能否使用取决于账号、套餐或项目；网页改版也可能需要重新校准。
-- 只使用专用 Chrome 配置。不要分享或提交 `.studio/`、登录资料或私有配置。提示词和参考图会送到 Google AI Studio，不是离线生成。
+- 只使用专用 Chrome 配置。不要分享或提交 `.studio/`、登录资料或私有配置。提示词和参考图会送到所选的 Google 网站，不是离线生成。
 - 如果任务返回 `uncertain`，生成按钮可能已经点过。先用原编号查询并检查网页。若 `download_retryable:true`，用 `job_retry_download` 补下载。**不要换编号重发**。
 
 可按任务指定音色、画幅、分辨率、透明背景或对话设置，参见 [网页选项与校准](docs/web-options.md)。更多内容见 [高级配置、模型参数、任务状态与测试](docs/configuration.md)。遇到问题可 [提 Issue](https://github.com/iazrael/studio-relay-mcp/issues)，附 macOS、Chrome、MCP 客户端版本及失败阶段；不要贴 Cookie、登录资料或私密输入。

@@ -1,4 +1,5 @@
-# Google Flow（试验功能）
+# Google Flow
+> 基准：641ad53 / 2026-12-12
 
 Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和串行队列，但网页操作分开。仅使用 Flow 可见界面，不调用 Google 私有接口、不读取 Cookie、不处理验证挑战。遇到权限、验证码、配额或界面不符就停。请用一个空白测试项目，验证时不要同时在另一标签生成。
 
@@ -14,7 +15,38 @@ Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和�
 4. 真站生成会消耗一次额度。生成时可传 `start_frame`（位于 `.studio/inputs/` 下的图片文件名），提交前会关闭 Flow Agent 并核对模型、画幅、时长、分辨率与 `x1` 输出数，只提交一次；生成后进入 `/edit/…` 核对提示词归属并走 `Download media → Original size` 下载校验 MP4。
 5. 裁剪时传原片 `clip_id` 与源片相对秒数 `start_seconds` / `end_seconds`，工具会在同项目下新建场景副本（`/scene/…`）操作，仅在播放器读回时间码精确命中目标帧时分割并删除区间外片段，点击 `Done` 保存后重开副本核对剩余时长，再下载场景 MP4，保留原片和原场景。
 
-## 生成器绑定
+## 连续生图
+
+`flow_image` 默认复用已校准的原生 `flow_video` 项目。可运行 `STUDIO_CHECK=1 npm run setup -- flow_image` 检查入口。先在 Flow 的 Characters 中准备角色。Google 的[生图帮助](https://support.google.com/flow/answer/16729550)介绍了网页上的 @ 引用。工具通过素材选择器添加角色，调用时填准确名称，省略 @。只生成场景时可省略角色。
+
+第一次调用 `flow_image` 建立人物和场景。
+
+```json
+{"request_id":"rain-01","character":"小雨","aspect_ratio":"9:16","prompt":"小雨穿黄色雨衣站在青石桥边，手持透明伞。水彩，薄雾，清晨。"}
+```
+
+用 `job_status` 确认上一步为 `complete` 后，再次调用 `flow_image`。工具继承角色名，并从同一项目选取上一步的图片作为参考。
+
+```json
+{"request_id":"rain-02","previous_request_id":"rain-01","aspect_ratio":"9:16","prompt":"沿用参考图中小雨的脸、黄色雨衣、透明伞和水彩色调。她走到桥中央，回头看向岸边。"}
+```
+
+- 同时只在这个项目生成一张。保持上一张图在可见列表中。找不到素材、角色重名或读回不一致时停止。角色按名称匹配，同名重建可能改变身份。逐张审图后再续作。
+- 图片成功后从 `result.path` 取文件。若提交后无法核对新图提示词或下载失败，先在网页核对，勿换编号重发。视频恢复工具不处理图片。
+
+## 原生视频示例
+
+```json
+{"request_id":"flow-video-01","model":"Veo 3.1 - Lite","aspect_ratio":"9:16","duration_seconds":8,"resolution":"720p","start_frame":"01_hook.png","track_result":true,"prompt":"镜头快速推进……"}
+```
+
+生成完成后把 `result.clip_id` 传给同项目的 `flow_trim`。两个工具都通过 `job_status` 返回本地 MP4 路径。恢复与批处理见[制作手册](需求/视频制作.md)。
+
+## 自定义选择器绑定
+
+以下仅适用于未使用 `ui: "google-flow"` 的配置。原生模式无需配置这些选择器。
+
+### 生成器绑定
 
 `projectUrl` 必须是精确的 Flow 项目地址，遇到重定向或跳到其他项目即停止。`ready` 标识已进入目标编辑器；`blocker` 定位任何可见的登录、验证、拒绝或配额界面；`prompt`、`run` 必须是唯一的提示词及生成控件。
 
@@ -23,13 +55,7 @@ Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和�
 
 `results` 必须覆盖项目已加载的结果卡片，`resultIdAttribute` 必须是卡片稳定且唯一的 ID 属性；不支持只按列表序号识别或有虚拟滚动导致旧卡片突然出现的选择器。卡片内的 `receipt` 要能读取完整提示词，`done` 仅在此卡片可下载时匹配，`download` 是能实际触发浏览器 MP4 下载的动作。若站点必须通过多步菜单下载，当前绑定不支持。`pending` 是项目内正在生成的标识，`resultError` 是可见的生成错误。旧结果或其他提示词的新卡片不会被当成当前任务产物。
 
-```json
-{"request_id":"flow-video-01","model":"Veo 3.1 - Lite","aspect_ratio":"9:16","duration_seconds":8,"resolution":"720p","start_frame":"01_hook.png","prompt":"镜头快速推进……"}
-```
-
-`job_status` 确认 `complete` 后从 `result.path` 取 MP4。分辨率只在实际网页有对应可读回选项时设置；不保证生成文件精确帧率，也不会修改下载文件。
-
-## 裁剪绑定
+### 裁剪绑定
 
 `openScene` 必须打开已有指定场景，不能新建场景或切换到其他项目；`scene` 应唯一限定到那个场景。`clips` 是场景的片段元素，`clipIdAttribute` 是**场景内片段 ID**，不一定等于生成结果的素材 ID。起止是相对于源片的秒数，不是时间线绝对秒数。
 

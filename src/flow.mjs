@@ -1,10 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { checkNative, runNativeVideo, runNativeTrim } from './flow-native.mjs';
+import { checkNative, runNativeImage, runNativeVideo, runNativeTrim } from './flow-native.mjs';
 import { applyOptions, verifyOptions, optionBindings, resolveOptions } from './options.mjs';
 
 const wait=7000;
 const required=['mode','model','aspect_ratio','duration','outputs'];
-export const flowKinds=['flow_video','flow_trim'];
+export const flowKinds=['flow_image','flow_video','flow_trim'];
 export function flowUrl(value,{home=false,scene=false}={}) {
   const url=URL.parse(value);
   if (typeof value!=='string' || !url || url.origin!=='https://flow.google.com' || url.username || url.password ||
@@ -17,7 +17,8 @@ const sel=(r,key)=>{
   if (typeof r[key]!=='string' || !r[key].trim()) throw new Error('未校准 Flow 网页定位：'+key+'。');
 };
 export function flowRecipe(config,kind,args,plan) {
-  const r=config[kind];
+  const r=config[kind] ?? (kind==='flow_image'?config.flow_video:undefined);
+  if(kind==='flow_image' && r?.ui!=='google-flow') throw new Error('生图仅支持原生 Flow。');
   if (r?.calibrated!==true) throw new Error('Flow 网页未校准，参见 docs/flow.md。');
   const url=flowUrl(r.projectUrl).href;
   if (plan && plan.newUrl!==url) throw new Error('Flow 项目配置已变更，未重定向任务。');
@@ -46,9 +47,11 @@ const timeout=(value,d)=>{
 };
 export function flowPlan(config,kind,args) {
   const r=flowRecipe(config,kind,args);
-  const chosen=kind==='flow_video'?args.model:'scenebuilder';
+  const chosen=kind==='flow_image'?'Nano Banana 3':kind==='flow_video'?args.model:'scenebuilder';
   let options={};
-  if (kind==='flow_video') {
+  if(kind==='flow_image') {
+    options={mode:'Image',model:chosen,aspect_ratio:args.aspect_ratio,outputs:'1'};
+  } else if (kind==='flow_video') {
     const duration=String(args.duration_seconds);
     if (typeof args.model!=='string' || !args.model.trim() ||
         !['9:16','16:9'].includes(args.aspect_ratio) || !Number.isInteger(args.duration_seconds) ||
@@ -122,7 +125,8 @@ export async function flowCheck(page,r,kind) {
     if (!(await cards(scene,r.clips,r.clipIdAttribute)).size) throw new Error("请先在测试场景中加入一个片段。");
   }
 }
-export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame}) {
+export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,saveImage,frame}) {
+  if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage});
   if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
   await assertStill(page,r);
   stage('prepare');

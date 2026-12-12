@@ -32,6 +32,11 @@ const jobOutput=z.object({
 });
 
 const definitions={
+  flow_image:['在原生 Flow 用 Nano Banana 3 生图。character 填已有角色名（省略 @），previous_request_id 引用同项目成功图片并继承角色。',z.strictObject({
+    request_id:id,prompt,aspect_ratio:z.enum(['9:16','16:9','1:1']),
+    character:z.string().trim().min(1).max(100).regex(/^[^@\x00-\x1f]+$/).optional(),
+    previous_request_id:id.optional(),
+  })],
   flow_video:['在已校准的 Google Flow 项目生成并下载一个视频；画幅、模型和时长必须在网页读回。',z.strictObject({
     request_id:id,prompt,model:z.string().trim().min(1).max(100),
     aspect_ratio:z.enum(['9:16','16:9']),duration_seconds:z.number().int().min(3).max(15),
@@ -98,8 +103,8 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     inputSchema:z.strictObject({tool:z.enum(tools),model:z.string().max(100).optional()}),
     annotations:{readOnlyHint:true},
   },({tool,model})=>safeReply(()=>{
-    const r=config[tool] ?? {};
-    if (flowKinds.includes(tool)) return {tool,model:model??null,calibrated:r.calibrated===true,
+    const r=config[tool] ?? (tool==='flow_image'?config.flow_video:undefined) ?? {};
+    if (flowKinds.includes(tool)) return {tool,model:model??null,calibrated:r.calibrated===true && (tool!=='flow_image' || r.ui==='google-flow'),
       options:tool==='flow_video'?listOptions(r,model):[]};
     const chosen=expectedModel({...r,...(model?{modelId:model}:{})},tool);
     return {tool,model:chosen.id,calibrated:r.calibrated===true,options:listOptions(r,chosen.id)};

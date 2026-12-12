@@ -42,7 +42,7 @@ async function scenario(html,kind,input,testFn,customConfig=config){
     const page=await context.newPage();await page.goto(url);
     const plan=flowPlan(customConfig,kind,input),r=flowRecipe(customConfig,kind,input,plan),trace=[];
     const run=()=>runFlow({page,r,kind,args:input,plan,stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),
-      protect:()=>trace.push('protected'),saveVideo:async(card)=>({path:await card.getAttribute('data-id')+'.mp4'}),
+      protect:()=>trace.push('protected'),saveImage:async()=>({path:"fresh.png"}),saveVideo:async(card)=>({path:await card.getAttribute('data-id')+'.mp4'}),
       signal:new AbortController().signal});
     await testFn({page,run,trace});
   } finally {await context.close();}
@@ -468,3 +468,35 @@ browserTest('read-only Flow checks identify a visible asset and reject stale key
   assert.equal(state.clicks,0);
   assert.equal(state.downloads,0);
 }));
+
+const imagePage=(duplicate=false)=>`<button aria-label="Flow Agent" aria-pressed="false">Agent</button>
+<div class="ProseMirror" aria-label="What do you want to create?" contenteditable></div>
+<button aria-label="Settings trigger" onclick="panel.hidden=!panel.hidden">Settings</button>
+<div class="cdk-overlay-pane" id="panel" hidden>
+${['Image','Video','x1'].map(x=>'<button role="radio" aria-checked="'+(x!=='Video')+'"><span class="toggle-text">'+x+'</span></button>').join('')}
+<button aria-label="Aspect ratio: 9:16">9:16</button><span class="model-select-trigger-content">🍌 Nano Banana 3</span></div>
+<button aria-label="Add ingredients to the prompt box" onclick="picker.hidden=false">Add</button>
+<div class="cdk-overlay-pane" id="picker" hidden><button>Characters</button><input placeholder="Search assets">
+${Array(duplicate?2:1).fill('<button role="option" onclick="this.ariaSelected=true"><img width=20 height=20 src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="><span class="asset-title">Ada</span><span class="type-subtitle">Character</span></button>').join('')}
+<button onclick="picker.hidden=true;chip.append(picker.querySelector('img').cloneNode())">Add to prompt</button></div>
+<button id="chip" aria-label="Ingredient"></button>
+<button aria-label="Start generation" onclick="document.querySelector('.ProseMirror').innerText='';chip.replaceChildren();fresh.hidden=false">Go</button>
+<flow-image-tile id="fresh" hidden><img data-media-id="fresh">
+<button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button>
+<button aria-label="More options" onclick="dl.hidden=false">Menu</button></flow-image-tile>
+<button role="menuitem" id="dl" hidden>Download</button>`;
+const imageArgs={prompt:'rain',character:'Ada',aspect_ratio:'9:16'};
+const imageConfig={flow_video:{calibrated:true,ui:'google-flow',projectUrl:url}};
+browserTest('Flow image checks selected character and new image prompt before download',()=>scenario(imagePage(),'flow_image',imageArgs,async({run,trace})=>{
+  assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+  assert.equal(trace.filter(x=>x==='marked').length,1);
+},imageConfig));
+browserTest('Flow image refuses duplicate character names before submission',()=>scenario(imagePage(true),'flow_image',imageArgs,async({run,trace})=>{
+  await assert.rejects(run,/唯一同名角色/);
+  assert.ok(!trace.includes('marked'));
+},imageConfig));
+
+browserTest('Flow image does not download an unrelated new image',()=>scenario(imagePage(),'flow_image',{...imageArgs,prompt:'sun'},async({run,trace})=>{
+  await assert.rejects(run,/图片提示词/);
+  assert.ok(!trace.includes('download'));
+},imageConfig));

@@ -34,7 +34,7 @@ try {
   } else {
     const kind=process.argv[2];
     const isFlow=flowKinds.includes(kind);
-    if (check && !['discuss','draw','tts','lyria',...flowKinds].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss|draw|tts|lyria|flow_video|flow_trim');
+    if (check && !['discuss','draw','tts','lyria',...flowKinds].includes(kind)) throw new Error('用法：STUDIO_CHECK=1 npm run setup -- discuss|draw|tts|lyria|flow_image|flow_video|flow_trim');
     const r=check ? (isFlow?flowRecipe(config,kind):recipe(config,kind)) : undefined;
     const target=targetUrl(r?.url || r?.newUrl || process.argv[2] || 'https://aistudio.google.com/apps');
     context=await launch(root,config);

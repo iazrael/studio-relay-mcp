@@ -534,6 +534,7 @@ export class Studio {
     const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
       protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
       frame,
+      saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context),
       saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true),
     });
     if (this.context===context && context.reclaimPage) {

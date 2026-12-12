@@ -306,8 +306,118 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   return downloadNative(page,r,args,proof,confirmResult,stage,saveVideo);
 }
 
+async function imageSettings(page,args,plan,apply) {
+  const scope=page.locator(panel);
+  await click(await one(page,header));
+  await scope.waitFor({timeout:wait});
+  const model=async()=>(await modelText(scope)).replace(/^🍌\s*/,'');
+  const ratio='button[aria-label="Aspect ratio: '+args.aspect_ratio+'"]';
+  try {
+    if(apply) {
+      await choose(scope,'Image');
+      if(await model()!==plan.modelId) {
+        await click(await one(scope,'button[aria-label="Select model family"]'));
+        await click(item(page,/Nano Banana 3(?:$|\s)/));
+        await until(async()=>await model()===plan.modelId,{error:'Flow 未选中 Nano Banana 3。'});
+      }
+      if(!await vis(scope,ratio).count()) {
+        await click(await one(scope,'button[aria-label^="Aspect ratio:"]'));
+        await click(page.getByRole('menuitemradio',{name:new RegExp('^'+args.aspect_ratio+'(?:\\s|$)')}));
+      }
+      await choose(scope,'x1');
+    }
+    if(await checked(scope,'Image').count()!==1 || await checked(scope,'x1').count()!==1 ||
+       await vis(scope,ratio).count()!==1 || await model()!==plan.modelId)
+      throw new Error('Flow 未确认生图模型、画幅或数量。');
+  } finally {
+    if(await scope.isVisible()) await click(await one(page,header));
+    await scope.waitFor({state:'hidden',timeout:wait});
+  }
+}
+
+export async function runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage}) {
+  stage('prepare');
+  const prompt=await ordinaryEditor(page,r);
+  const chips=vis(page,'button[aria-label="Ingredient"] img, button[aria-label="Image ingredient"] img');
+  if(text(await bodyText(prompt)) || await chips.count()) throw new Error('Flow 编辑器已有草稿或参考素材。');
+  await imageSettings(page,args,plan,true);
+  const tiles=vis(page,'flow-image-tile');
+  const ids=()=>tiles.evaluateAll(els=>els.map(el=>el.querySelector('img')?.getAttribute('data-media-id')));
+  const tileFor=id=>tiles.filter({has:page.locator('img[data-media-id='+JSON.stringify(id)+']')});
+  const references=[];
+  const character=args.character ?? plan.character;
+  if(character) {
+    await click(button(page,'Add ingredients to the prompt box'));
+    const picker=page.locator('.cdk-overlay-pane').filter({has:page.getByPlaceholder('Search assets')});
+    await click(picker.getByText('Characters',{exact:true}));
+    await picker.getByPlaceholder('Search assets').fill(character,{timeout:wait});
+    const title=new RegExp('^@?'+character.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$');
+    const option=picker.getByRole('option')
+      .filter({has:page.locator('.asset-title',{hasText:title})})
+      .filter({has:page.locator('.type-subtitle',{hasText:/^Character$/i})});
+    await until(async()=>await option.count()>0,{error:'Flow 未找到角色。'});
+    if(await option.count()!==1) throw new Error('Flow 未找到唯一同名角色。');
+    references.push(await (await one(option,'img')).getAttribute('src'));
+    await click(option);
+    if(await option.count()!==1 || await option.getAttribute('aria-selected')!=='true' ||
+       await option.locator('img').getAttribute('src')!==references[0]) throw new Error('Flow 未选中唯一角色。');
+    await click(button(picker,'Add to prompt'));
+    await picker.waitFor({state:'hidden',timeout:wait});
+  }
+  if(plan.previousImage) {
+    const previous=tileFor(plan.previousImage);
+    if(await previous.count()!==1) throw new Error('Flow 未找到唯一可见的上一张图。');
+    references.push(await previous.locator('img[data-media-id]').getAttribute('src'));
+    await previous.hover({timeout:wait});
+    await click(button(previous,'More options'));
+    await click(item(page,/Add to prompt/));
+  }
+  await prompt.click({timeout:wait});
+  await page.keyboard.insertText(args.prompt);
+  await imageSettings(page,args,plan,false);
+  const sources=await chips.evaluateAll(els=>els.map(img=>img.complete && img.naturalWidth && img.getAttribute('src')));
+  if(sources.length!==references.length || references.some(src=>!src || !sources.includes(src)) ||
+      new Set(references).size!==references.length || text(await bodyText(prompt))!==text(args.prompt))
+    throw new Error('Flow 提示词或参考素材未通过读回检查。');
+  const generate=await one(page,'button[aria-label="Start generation"]');
+  if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
+  const before=await ids();
+  if(before.some(id=>!id) || new Set(before).size!==before.length) throw new Error('Flow 图片仍在加载或重复。');
+  await assertProject(page,r);
+  signal?.throwIfAborted();
+  markSubmitted(); protect(); stage('generate');
+  await click(generate);
+  const image_id=await until(async()=>{
+    await assertProject(page,r);
+    const current=await ids();
+    const fresh=current.filter(id=>id && !before.includes(id));
+    if(fresh.length>1) throw new Error('Flow 图片列表变化，无法唯一确认结果。');
+    return fresh.length===1 && current.every(Boolean) && fresh[0];
+  },{signal,timeoutMs:plan.timeoutMs,error:'Flow 未出现唯一的新图片。'});
+  const tile=tileFor(image_id);
+  await tile.hover({timeout:wait});
+  if(text(await bodyText(prompt))) throw new Error('Flow 草稿未清空，无法核对图片。');
+  await click(button(tile,'Reuse prompt'));
+  await until(async()=>text(await bodyText(prompt))===text(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
+  await prompt.fill('',{timeout:wait});
+  if(await chips.count()) {
+    // Reuse prompt can restore the generated image's ingredients too.
+    await page.reload({waitUntil:'domcontentloaded',timeout:20000});
+    await assertProject(page,r);
+    await tile.waitFor({timeout:wait});
+    if(await chips.count()) throw new Error('Flow 复用提示词后仍有参考素材，请检查草稿。');
+  }
+  await tile.hover({timeout:wait});
+  await click(button(tile,'More options'));
+  const action=item(page,/Download/);
+  await action.waitFor({timeout:wait});
+  await assertProject(page,r);
+  stage('download');
+  return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(action)};
+}
+
 export async function checkNative(page,r,kind) {
-  if(kind==='flow_video') {
+  if(kind==='flow_video' || kind==='flow_image') {
     await assertProject(page,r);
     await one(page,agent);
     await one(page,'button[aria-label="Start generation"]');
