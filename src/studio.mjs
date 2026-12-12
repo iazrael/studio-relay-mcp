@@ -523,10 +523,8 @@ export class Studio {
     const context=await this.browserContext();
     let page=this.pages.get(key);
     if (!page || page.isClosed()) {
-      if (this.pages.size>=5) {
-        const [old,oldPage]=this.pages.entries().next().value;
-        await oldPage.close(); this.pages.delete(old);
-      }
+      // This map also owns non-resumable Studio chats and pending download evidence.
+      // Never evict a different session merely to open the configured Flow project.
       page=await context.newPage(); this.pages.set(key,page);
     }
     await page.bringToFront();

@@ -472,3 +472,25 @@ test('接力等待历史恢复，未知新增轮次禁止提交', {skip:process.
   assert.match((await wait(c,'added','blocked')).error,/提交前历史变化/);
   assert.equal((await clicks(home)).length,2);
 });
+
+test('MCP 重启时历史排队任务须明确指定原号，状态查询绝不触发生成',async()=>{
+  const {Store}=await import('../src/store.mjs');
+  const {resolveJobPlan}=await import('../src/config.mjs');
+  const home=await mkdtemp(join(root,'restart-'));
+  const db=new Store(home);
+  try {
+    for (const id of ['a','b']) {
+      const args={request_id:id,session:id,prompt:id};
+      db.submit('discuss',args,()=>resolveJobPlan(fixtureConfig,'discuss',args));
+    }
+  } finally { db.close(); }
+  const c=await start(home);
+  const original=await status(c,'b');
+  assert.equal(original.status,'paused');
+  assert.equal(original.resume_action,'submit_same_request');
+  assert.equal((await ask(c,'b','b','wrong')).isError,true);
+  await ask(c,'b','b','b');
+  await wait(c,'b','complete');
+  assert.equal((await status(c,'a')).status,'paused');
+  assert.deepEqual((await clicks(home)).map(c=>c.input),['b']);
+});

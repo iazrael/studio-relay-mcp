@@ -11,8 +11,10 @@ const service=kind=>kind.startsWith('flow_')?'Flow':'AI Studio';
 const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 function view(job) {
   const {browserResult,...result}=JSON.parse(job.result ?? '{}');
+  const resume=job.state==='held'?'submit_same_request':job.state==='download_held'?'job_retry_download':null;
   return {
-    job_id:job.id,kind:job.kind,status:job.state==='download_queued'?'queued':job.state,
+    job_id:job.id,kind:job.kind,status:resume?'paused':job.state==='download_queued'?'queued':job.state,
+    ...(resume?{resume_action:resume}:{}),
     effective:publicPlan(JSON.parse(job.plan)),
     ...(job.error ? {error:job.error} : {}),
     ...(browserResult && job.state==='uncertain' ? {download_retryable:true} : {}),
@@ -30,14 +32,15 @@ export class JobQueue {
     catch (error) { unlock(); throw error; }
     this.studio=new Studio(root,config,open);
     this.closing=false;
-    this.schedule();
   }
   submit(kind,args) {
+    if (this.closing) throw new Error('MCP 正在关闭。');
     if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
     const paused=this.paused.get(service(kind));
     if(paused && !this.db.get(args.request_id)) throw new Error(paused);
-    const job=this.db.submit(kind,args,()=>{
+    let job=this.db.submit(kind,args,()=>{
       const plan=resolveJobPlan(this.config,kind,args);
+      this.db.checkSessionOrder(kind,plan.sessionKey,args.request_id);
       if(kind==='flow_image' && args.previous_request_id) {
         const previous=this.db.get(args.previous_request_id);
         if(previous?.kind!=='flow_image' || previous.state!=='complete') throw new Error('续图需要已完成的 Flow 图片任务。');
@@ -50,6 +53,13 @@ export class JobQueue {
       return plan;
     });
     if(kind==='flow_video' || kind==='flow_image') flowRecipe(this.config,kind,args,JSON.parse(job.plan));
+    if(job.state==='held') {
+      // Store.submit already matched kind, request_id and all original arguments.
+      if(paused) throw new Error(paused);
+      this.db.checkSessionOrder(kind,JSON.parse(job.plan).sessionKey,job.id);
+      this.db.set(job.id,'queued');
+      job=this.db.get(job.id);
+    }
     this.schedule();
     return view(job);
   }
@@ -90,7 +100,7 @@ export class JobQueue {
     const job=this.db.get(id);
     if (!job) throw new Error('没有找到这个任务。');
     if (['complete','download_queued'].includes(job.state) || (job.state==='submitted' && JSON.parse(job.result ?? '{}').browserResult)) return view(job);
-    if (job.state!=='uncertain' || !JSON.parse(job.result ?? '{}').browserResult) throw new Error('没有已确认的网页产物可补下载。');
+    if (!['uncertain','download_held'].includes(job.state) || !JSON.parse(job.result ?? '{}').browserResult) throw new Error('没有已确认的网页产物可补下载。');
     this.db.set(id,'download_queued',JSON.parse(job.result));
     this.schedule();
     return this.status(id);

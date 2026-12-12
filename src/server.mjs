@@ -27,7 +27,8 @@ const effective=z.object({
 const tools=['discuss','draw','tts','lyria',...flowKinds];
 const jobOutput=z.object({
   job_id:id, kind:z.enum(tools),
-  status:z.enum(['queued','preparing','submitted','complete','blocked','uncertain']),
+  status:z.enum(['queued','preparing','submitted','complete','blocked','uncertain','paused']),
+  resume_action:z.enum(['submit_same_request','job_retry_download']).optional(),
   effective, download_retryable:z.boolean().optional(), result:z.record(z.string(),z.unknown()).optional(), error:z.string().optional(),
 });
 
@@ -91,7 +92,7 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
       input=>safeReply(()=>queue().submit(kind,flowKinds.includes(kind)?input:normalize(kind,input))));
   }
   server.registerTool('job_status',{
-    description:'查询任务和本地产物。uncertain 表示可能已点击，不要重复生成。',
+    description:'查询任务和本地产物，不启动历史任务。paused 时按 resume_action 用原工具同号同参恢复，或只补下载。uncertain 表示可能已点击，不要重复生成。',
     inputSchema:z.strictObject({request_id:id,expected_flow:flowInput.optional()}),outputSchema:jobOutput,
   },({request_id,expected_flow})=>safeReply(()=>queue().status(request_id,expected_flow)));
   server.registerTool('job_retry_download',{

@@ -24,6 +24,9 @@ export class Store {
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(
         name TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE);
+      -- Opening the DB for status/inspection must not authorise a previous process's work.
+      UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'held' ELSE 'download_held' END
+        WHERE state IN ('queued','download_queued');
       UPDATE jobs SET state='blocked', error='上次中断发生在点击之前；请人工检查页面，再用新请求编号提交。' WHERE state='preparing';
       UPDATE jobs SET state='uncertain', error='上次中断发生在点击边界之后；不要重发，请在网页核对。' WHERE state='submitted';`);
   }
@@ -49,9 +52,16 @@ export class Store {
   saveSession(name, url) {
     this.db.prepare('INSERT INTO sessions VALUES(?,?) ON CONFLICT(name) DO UPDATE SET url=excluded.url').run(name,url);
   }
+  checkSessionOrder(kind,key,id) {
+    if (!key) return;
+    const prior=this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND state IN ('held','download_held')
+      AND json_extract(plan,'$.sessionKey')=? AND rowid<COALESCE((SELECT rowid FROM jobs WHERE id=?),9223372036854775807)
+      ORDER BY rowid LIMIT 1`).get(kind,key,id);
+    if(prior) throw new Error('请先恢复同一会话中更早的任务：'+prior.id+'。');
+  }
   latestSessionJob(kind,key,name,id) {
     return this.db.prepare(`SELECT * FROM jobs WHERE kind=? AND id<>?
       AND (json_extract(plan,'$.sessionKey')=? OR (kind='discuss' AND json_extract(plan,'$.sessionKey') IS NULL AND json_extract(args,'$.session')=?))
-      AND state IN ('submitted','complete','uncertain','download_queued') ORDER BY rowid DESC LIMIT 1`).get(kind,id,key,name ?? null);
+      AND state IN ('submitted','complete','uncertain','download_queued','download_held') ORDER BY rowid DESC LIMIT 1`).get(kind,id,key,name ?? null);
   }
 }
