@@ -170,15 +170,17 @@ test('透明品牌图替代固定名称，移动层使用独立平台 ID',{skip:
   assert.ok(!existsSync(path('invalid')));
 });
 
-test('批量按移动 ID 去重，保留不同 ID 和单平台导出',{skip:!filters.includes(' ass ')},t=>{
+test('批量仅合并相同水印，保留同 ID 不同文案及单平台导出',{skip:!filters.includes(' ass ')},t=>{
   const path=workspace(t), source=path('film.mp4'), config=path('marks.json');
   clip(source);
   writeFileSync(config,JSON.stringify({
-    first:{name:'A',id:'@same'},second:{name:'B',id:'@same'},third:{name:'A',id:'@other'}
+    first:{name:'A',id:'@same'},second:{name:'B',id:'@same'},third:{name:'A',id:'@other'},
+    identical:{name:'A',id:'@same'}
   }));
   kit('watermark',source,path('batch'),'--config',config,'--all');
   assert.ok(existsSync(path('batch/first.mp4')) && existsSync(path('batch/third.mp4')));
-  assert.ok(!existsSync(path('batch/second.mp4')));
+  assert.ok(existsSync(path('batch/second.mp4')));
+  assert.ok(!existsSync(path('batch/identical.mp4')));
   kit('watermark',source,path('single'),'--config',config,'--platform','second');
   assert.ok(existsSync(path('single/second.mp4')));
 });
