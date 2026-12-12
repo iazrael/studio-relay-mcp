@@ -44,11 +44,11 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 保留无水印母版。已配置发布平台时，从母版另导出对应版本。使用带 libass 的 FFmpeg，优先选旁边有同名 VideoKit ASS 字幕的 9:16 母版。移动层按最靠上的字幕位置留出空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
 
-本机共用 projects/watermarks.json（不入 Git），也可用 --config 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。未设 logo 时使用 name 作为固定文字。id 单独填写平台 ID，保留 @ 等需要展示的前缀，单层不透明度设为 0 可关闭该层。示例仅展示格式。
+本机共用 projects/watermarks.json（不入 Git），也可用 --config 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 logo_position 选择 top-right（默认）、top-left、bottom-right 或 bottom-left。未设 logo 时使用 name 作为固定文字。id 单独填写平台 ID，保留 @ 等需要展示的前缀，单层不透明度设为 0 可关闭该层。示例仅展示格式。
 
 ```json
 {
-  "wechat": {"logo":"品牌/logo.png","name":"视频号名称","id":"@视频号ID","brand_opacity":0.94,"moving_opacity":0.18},
+  "wechat": {"logo":"品牌/logo.png","logo_position":"top-right","name":"视频号名称","id":"@视频号ID","brand_opacity":0.94,"moving_opacity":0.18},
   "douyin": {"name":"抖音名称","id":"@抖音号"}
 }
 ```
@@ -59,6 +59,6 @@ python3 tools/videokit.py watermark film/final-1/film.mp4 --platform wechat
 python3 tools/videokit.py watermark film/final-1/film.mp4 --all
 ```
 
---all 按启用的移动 ID 去重。ID 相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。默认每次在母版旁新建目录，也可在母版路径后指定新目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
+--all 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。默认每次在母版旁新建目录，也可在母版路径后指定新目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
 
 每次预览和导出默认随机生成轨迹，种子保存在输出目录的 seed.txt。确认预览后，正式导出时追加 --seed "$(cat 预览目录/seed.txt)" 可复现相同轨迹。保持母版、字幕和配置一致。移动水印每 3–9 秒转向，沿曲线变速移动，透明度随轨迹缓慢变化。moving_opacity 为 0.18 时，不透明度在 14%–22% 之间。

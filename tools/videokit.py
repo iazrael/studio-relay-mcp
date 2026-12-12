@@ -283,9 +283,12 @@ def watermark(args):
     for platform in (profiles if args.all else [args.platform]):
         p = profiles[platform]
         require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', platform) and isinstance(p, dict), '平台名或配置无效')
-        require(set(p) <= {'name', 'id', 'logo', 'brand_opacity', 'moving_opacity'}, '未知水印字段')
+        require(set(p) <= {'name', 'id', 'logo', 'logo_position', 'brand_opacity', 'moving_opacity'}, '未知水印字段')
         brand = number(p.get('brand_opacity', .55), 0, 1)
         moving = number(p.get('moving_opacity', .16), 0, 1)
+        position = p.get('logo_position', 'top-right')
+        require(position in ('top-right', 'top-left', 'bottom-right', 'bottom-left'),
+                f'{platform}.logo_position 仅支持 top-right、top-left、bottom-right、bottom-left')
         logo = None
         if brand and 'logo' in p:
             require(isinstance(p['logo'], str), 'logo 需为 PNG 路径')
@@ -317,11 +320,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                 continue
             lines.extend(moving_watermark(label, opacity, bottom, duration, seed))
         if moving:
-            owner = owners.setdefault(p['id'], platform)
+            owner = owners.setdefault((p['id'], position if logo else None), platform)
             if owner != platform:
-                print(f'{platform} 与 {owner} 的移动 ID 相同，共用 {owner} 输出', file=sys.stderr)
+                print(f'{platform} 与 {owner} 的移动 ID 和 Logo 位置相同，共用 {owner} 输出', file=sys.stderr)
                 continue
-        plans[platform] = logo, brand, '\n'.join(lines)+'\n'
+        plans[platform] = logo, position, brand, '\n'.join(lines)+'\n'
 
     if args.output:
         out = args.output
@@ -329,15 +332,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     else:
         out = Path(tempfile.mkdtemp(prefix='watermarked-', dir=source.parent))
     (out/'seed.txt').write_text(f'{seed}\n', encoding='utf8')
-    for platform, (logo, brand, script) in plans.items():
+    for platform, (logo, position, brand, script) in plans.items():
         (out/f'{platform}.ass').write_text(script, encoding='utf8')
         cmd = [FF, '-v', 'error', '-n', '-i', source]
         graph = f'[0:V:0]ass={platform}.ass'
         if logo:
             cmd += ['-i', logo]
             width = round(info['width']*.30)
+            x = 'W*0.04' if position.endswith('left') else 'W-w-W*0.04'
+            y = 'H*0.012' if position.startswith('top') else 'H-h-H*0.012'
             graph = (f'[1:v]scale={width}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={brand}[logo];'
-                     + graph + '[video];[video][logo]overlay=W*0.04:H*0.012')
+                     + graph + f'[video];[video][logo]overlay={x}:{y}')
         if args.preview:
             graph += f',fps={4/duration},scale=540:-2,tile=2x2'
         cmd += ['-filter_complex', graph+'[out]', '-map', '[out]']

@@ -138,7 +138,7 @@ test('水印按平台分层，相同种子复现轨迹并避开字幕',{skip:!fi
 
 test('透明品牌图替代固定名称，移动层使用独立平台 ID',{skip:!filters.includes(' ass ')},t=>{
   const path=workspace(t), config=path('profiles.json');
-  clip(path('film.mp4'));
+  execFileSync(ff,['-v','error','-f','lavfi','-i','color=black:s=180x320:r=24:d=1',path('film.mp4')]);
   writeFileSync(config,JSON.stringify({demo:{logo:'brand.png',name:'固定名称',id:'@channel'}}));
   const render=(dir,...args)=>kit('watermark',path('film.mp4'),path(dir),'--config',config,'--all',...args);
   assert.throws(()=>render('out'),/需要 PNG/);
@@ -146,10 +146,28 @@ test('透明品牌图替代固定名称，移动层使用独立平台 ID',{skip:
   render('out');
   render('preview','--preview');
   const script=readFileSync(path('out/demo.ass'),'utf8');
+  const frame=execFileSync(ff,['-v','error','-i',path('out/demo.mp4'),'-frames:v','1','-pix_fmt','gray','-f','rawvideo','-']);
+  assert.ok(frame[10*180+145]>40 && frame[10*180+35]<10,'右上角应有 Logo，左上角留空');
   assert.match(script,/@channel/);
   assert.doesNotMatch(script,/固定名称/);
   assert.equal(JSON.parse(kit('probe',path('out/demo.mp4'))).video,1);
   assert.ok(existsSync(path('preview/demo.jpg')));
+
+  const profile={logo:'brand.png',id:'@channel'};
+  const corners={'top-left':10*180+35,'top-right':10*180+145,'bottom-left':310*180+35,'bottom-right':310*180+145};
+  const profiles={demo:profile};
+  for (const logo_position of Object.keys(corners)) profiles[logo_position]={...profile,logo_position};
+  writeFileSync(config,JSON.stringify(profiles));
+  render('corners');
+  assert.ok(!existsSync(path('corners/top-right.mp4')));
+  for (const corner of Object.keys(corners)) {
+    const file=path('corners/'+(corner==='top-right'?'demo':corner)+'.mp4');
+    const pixels=execFileSync(ff,['-v','error','-i',file,'-frames:v','1','-pix_fmt','gray','-f','rawvideo','-']);
+    for (const [key,index] of Object.entries(corners)) assert.equal(pixels[index]>40,key===corner);
+  }
+  writeFileSync(config,JSON.stringify({demo:{...profile,logo_position:'middle'}}));
+  assert.throws(()=>render('invalid'),/logo_position/);
+  assert.ok(!existsSync(path('invalid')));
 });
 
 test('批量按移动 ID 去重，保留不同 ID 和单平台导出',{skip:!filters.includes(' ass ')},t=>{
