@@ -19,5 +19,6 @@ test('picker 选项生效，commit 缺席不阻塞；相同值跳过选择',asyn
   // 当前值已等于请求值：跳过选择流程，缺席的 commit 不报错
   await applyOptions(page,bindings,{voice:'Lumi'});
   await verifyOptions(page,bindings,{voice:'Lumi'});
+  await assert.rejects(verifyOptions(page,bindings,{voice:'Fola'}),/未确认本轮选项：voice/);
   await ctx.close();
 });

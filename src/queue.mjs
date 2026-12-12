@@ -6,6 +6,8 @@ import { Studio } from './studio.mjs';
 
 const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载产物'};
 
+const service=kind=>kind.startsWith('flow_')?'Flow':'AI Studio';
+
 const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 function view(job) {
   const {browserResult,...result}=JSON.parse(job.result ?? '{}');
@@ -21,6 +23,7 @@ function view(job) {
 export class JobQueue {
   constructor(root,config,open) {
     this.config=config;
+    this.paused=new Map();
     const unlock=acquire(root);
     this.unlock=unlock;
     try { this.db=new Store(root); }
@@ -31,6 +34,8 @@ export class JobQueue {
   }
   submit(kind,args) {
     if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
+    const paused=this.paused.get(service(kind));
+    if(paused && !this.db.get(args.request_id)) throw new Error(paused);
     const job=this.db.submit(kind,args,()=>resolveJobPlan(this.config,kind,args));
     if(kind==='flow_video') flowRecipe(this.config,kind,args,JSON.parse(job.plan));
     this.schedule();
@@ -95,6 +100,11 @@ export class JobQueue {
         phase=next; started=now;
       };
       const retry=job.state==='download_queued';
+      const provider=service(job.kind);
+      if(!retry && this.paused.has(provider)) {
+        this.db.set(job.id,'blocked',null,this.paused.get(provider));
+        continue;
+      }
       let browserResult=retry ? JSON.parse(job.result).browserResult : undefined;
       if (retry) { submitted=true; this.db.set(job.id,'submitted',{browserResult}); }
       else this.db.set(job.id,'preparing');
@@ -120,6 +130,9 @@ export class JobQueue {
       } catch (error) {
         const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
           ? error.message : '网页控件或浏览器操作未完成，请检查当前页面。';
+        if(/异常活动|配额|速率限制|额度提示|套餐限制|模型请求被拒绝|当前账号无法使用指定模型/.test(message)) {
+          this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
+        }
         this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?{browserResult}:null,stages[phase]+'：'+message);
       }
     }

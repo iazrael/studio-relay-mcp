@@ -121,8 +121,11 @@ export async function applyOptions(page,bindings,values) {
       } else {
         await inPanel(page,def,async()=>{
           await apply();
-          // commit 是尽力而为的收尾（如关闭面板）：选项已生效时面板可能不在，失败不回滚选项。
-          if (def.commit) { try { await click(await one(page,def.commit)); } catch {} }
+          if (def.commit) {
+            const commit=page.locator(def.commit).filter({visible:true});
+            if (await commit.count()) await click(await unique(commit));
+            else if (!same(def,await valueOf(page,def),value)) throw new Error('选项未生效。');
+          }
           else if (def.open && def.dismiss) await click(await one(page,def.dismiss));
         });
       }

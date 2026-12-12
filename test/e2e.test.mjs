@@ -130,6 +130,8 @@ test('Neon High 排除思考节点，临时对话在原标签页续聊', {skip:p
   assert.match((await wait(c,'n2','blocked')).error,/使用新的会话名/);
   await ask(c,'n3','denied','PERMISSION_DENIED');
   assert.match((await wait(c,'n3','uncertain')).error,/等待生成：模型请求被拒绝/);
+  await c.close();
+  c=await start(home,{FIXTURE_NEON:'1'});
   await ask(c,'n4','saved-neon','SAVED_NEON');
   assert.equal((await wait(c,'n4','complete')).result.resumable,true);
   await ask(c,'n5','saved-neon','saved continuation');
@@ -419,20 +421,16 @@ test('同编号已有同内容文件时恢复结果，有冲突时保留旧文�
   assert.equal(await readFile(join(output,'conflict.png'),'utf8'),'preexisting');
 });
 
-test('TTS 生成请求被拒时自动重跑一次成功', {skip:process.env.TEST_BROWSER==='1'},async()=>{
-  const home=join(root,'tts-retry-ok');
+for (const [id,input,error] of [
+  ['limit','TTS_LIMIT',/配额或速率限制/],
+  ['denied','TTS_DENIED',/模型请求被拒绝/],
+  ['retry-denied','TTS_RETRY_OK',/模型请求被拒绝/],
+]) test('TTS 限流或权限拒绝不重按 '+id, {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'tts-'+id);
   const c=await start(home);
-  await c.tool('tts',{request_id:'retry-ok',text:'TTS_RETRY_OK'});
-  await wait(c,'retry-ok','complete');
-  assert.equal((await clicks(home)).length,2);
-});
-
-test('TTS 生成请求被拒时重跑一次仍失败则报权限错误', {skip:process.env.TEST_BROWSER==='1'},async()=>{
-  const home=join(root,'tts-denied');
-  const c=await start(home);
-  await c.tool('tts',{request_id:'denied',text:'TTS_DENIED'});
-  assert.match((await wait(c,'denied','uncertain')).error,/模型请求被拒绝/);
-  assert.equal((await clicks(home)).length,2);
+  await c.tool('tts',{request_id:id,text:input});
+  assert.match((await wait(c,id,'uncertain')).error,error);
+  assert.equal((await clicks(home)).length,1);
 });
 
 test('TTS 音频完成后迟到的拒绝不重按，照常交付', {skip:process.env.TEST_BROWSER==='1'},async()=>{
@@ -453,10 +451,24 @@ test('参考图上传处理慢时等待其完成再提交', {skip:process.env.TE
   assert.deepEqual((await clicks(home))[0].names,['slow-ref.png']);
 });
 
-test('draw 瞬时生成错误等轮次落定后重跑一次成功', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+test('draw 瞬时生成错误等待成功，错误落定后也不重跑', {skip:process.env.TEST_BROWSER==='1'},async()=>{
   const home=join(root,'draw-retry');
   const c=await start(home);
-  await c.tool('draw',{request_id:'draw-retry',prompt:'DRAW_RETRY_OK'});
-  await wait(c,'draw-retry','complete');
+  await c.tool('draw',{request_id:'draw-transient',prompt:'DRAW_TRANSIENT'});
+  await wait(c,'draw-transient','complete');
+  await c.tool('draw',{request_id:'draw-error',prompt:'DRAW_RETRY_OK'});
+  assert.match((await wait(c,'draw-error','uncertain')).error,/返回生成错误/);
+  assert.equal((await clicks(home)).length,2);
+});
+
+test('接力等待历史恢复，未知新增轮次禁止提交', {skip:process.env.TEST_BROWSER==='1'},async()=>{
+  const home=join(root,'history-render');
+  const c=await start(home);
+  await ask(c,'base','history','base');
+  await wait(c,'base','complete');
+  await ask(c,'delay','history','HISTORY_DELAY');
+  await wait(c,'delay','complete');
+  await ask(c,'added','history','HISTORY_ADDED');
+  assert.match((await wait(c,'added','blocked')).error,/提交前历史变化/);
   assert.equal((await clicks(home)).length,2);
 });

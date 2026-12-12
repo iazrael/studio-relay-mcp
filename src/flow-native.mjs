@@ -20,19 +20,7 @@ async function one(p,s) {
   if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+s+'。');
   return loc;
 }
-// 拟人化点击：悬停、随机停顿、落点在中央区域抖动、随机收尾停顿，避免机器式无缝连点。
-const rand=(min,max)=>min+Math.floor(Math.random()*(max-min+1));
-const breathe=(signal,min,max)=>sleep(rand(min,max),undefined,{signal}).catch(()=>{});
-const click=async(el,signal)=>{
-  const box=await el.boundingBox({timeout:wait}).catch(()=>null);
-  if(box) {
-    await el.hover({timeout:wait}).catch(()=>{});
-    await breathe(signal,150,480);
-    await el.click({position:{x:Math.max(1,Math.round(box.width*(0.3+Math.random()*0.4))),
-      y:Math.max(1,Math.round(box.height*(0.3+Math.random()*0.4)))},timeout:wait});
-  } else await el.click({timeout:wait});
-  await breathe(signal,300,1100);
-};
+const click=el=>el.click({timeout:wait});
 const bodyText=(el)=>el.innerText({timeout:wait});
 async function until(callback,{timeoutMs=wait,signal,error}={}) {
   const deadline=Date.now()+timeoutMs;
@@ -61,8 +49,19 @@ async function assertProject(page,r) {
   if (u?.origin!==new URL(r.url).origin || u.pathname.replace(/\/$/,'')!==projectPath(r)) throw new Error('Flow 页面离开指定项目。');
   await checkBlocker(page);
 }
+const platformNotices=[
+  [/unusual activity|异常活动/i,'Flow 检测到异常活动，请人工核对原任务与额度。'],
+  [/too many requests|rate limit|quota exceeded|速率限制|配额不足/i,'Flow 显示配额或速率限制。'],
+  [/Not enough credits|额度不足/i,'Flow 显示额度提示，请在网页核对。'],
+];
 async function checkBlocker(page) {
-  if (await vis(page,blocker).filter({hasText:/Rights to use|Permission denied|Sign in|Not enough credits|Verify|Generation failed/i}).count()) throw new Error('Flow 显示验证、使用权确认、权限或额度提示，请在网页核对。');
+  // 历史失败卡不应阻断已确认素材的补下载。生成时单独检查本轮新卡。
+  const notices=vis(page,blocker+', [role="alert"]:not(flow-video-tile *), [role="status"]:not(flow-video-tile *)');
+  for(const [hasText,message] of platformNotices) {
+    if(await notices.filter({hasText}).count()) throw new Error(message);
+  }
+  if(await vis(page,blocker).filter({hasText:/Rights to use|Permission denied|Sign in|Verify|Generation failed/i}).count())
+    throw new Error('Flow 显示验证、使用权确认、权限或生成错误，请在网页核对。');
 }
 async function ordinaryEditor(page,r) {
   await assertProject(page,r);
@@ -272,16 +271,9 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   await generationSettings(page,args,true);
   if(frame) await attachFrame(page,frame,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
-  // 拟人化输入：点入输入框后分多段插入文本，段间随机停顿，替代一次性 fill。
+  signal?.throwIfAborted();
   await prompt.click({timeout:wait});
-  await breathe(signal,300,800);
-  for (let i=0;i<sent.length;) {
-    const take=Math.min(sent.length-i,rand(14,60));
-    await page.keyboard.insertText(sent.slice(i,i+take));
-    i+=take;
-    if(i<sent.length) await breathe(signal,120,520);
-  }
-  await breathe(signal,400,1200);
+  await page.keyboard.insertText(sent);
   const summary=await generationSettings(page,args,false);
   await assertProject(page,r);
   const current=priorMedia(await gallery(page));
@@ -290,6 +282,8 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==(frame?1:0)) throw new Error('Flow 首帧未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
   if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
+  signal?.throwIfAborted();
+  await checkBlocker(page);
   const proof={resolution:summary.resolution,...(tag?{tag,before:[...originalCards].map(fingerprint)}:{})};
   markSubmitted(tag?proof:undefined); protect(); stage('generate');
   await click(generate);
@@ -299,6 +293,9 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
     const retained=cards.filter(row=>originalCards.has(row.image));
     if(!tag && new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
     const next=cards.filter(row=>!originalCards.has(row.image));
+    for(const [pattern,message] of platformNotices) {
+      if(next.some(row=>pattern.test(row.body))) throw new Error(message);
+    }
     if(tag) return next.length && !next.some(pendingCard) ? next : null;
     if(next.length>1) throw new Error('Flow 出现多个新结果。');
     if(!next.length || !next[0].image || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(next[0].body)) return null;

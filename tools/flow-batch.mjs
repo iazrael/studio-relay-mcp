@@ -38,7 +38,6 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
   }
   const requests=new Map();
   let submitted=false;
-  const rand=(min,max)=>min+Math.floor(Math.random()*(max-min+1));
   for(const shot of shots) {
     if(!shot.flow) {
       checkVideo(local(dir,shot.source));
@@ -74,15 +73,17 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
   const ordered=[...requests].sort((a,b)=>Number(!!b[1].prev)-Number(!!a[1].prev));
   for(const [request_id,{args,record,output,prev}] of ordered) {
     if(prev?.sha256 && existsSync(output)) continue;
-    if(submitted) await sleep(rand(2500,7000)); // 拟人化：任务之间留出人类量级的间隔
-    submitted=true;
+    if(!prev && submitted) await sleep(5000);
+    if(!prev) submitted=true;
     if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
     const status=()=>call('job_status',{request_id,expected_flow:args});
     let job=prev?await status():await call('flow_video',args);
+    let delay=2500;
     for(;;) {
       if(job.job_id!==request_id || job.kind!=='flow_video') throw new Error('任务身份不匹配。');
       if(!['queued','preparing','submitted'].includes(job.status)) break;
-      await sleep(2500);
+      await sleep(delay);
+      delay=Math.min(delay*2,15000);
       job=await status();
     }
     if(job.status!=='complete') throw new Error(request_id+' '+job.status+' '+(job.error??'请核对原任务'));

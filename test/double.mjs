@@ -47,6 +47,7 @@ export async function launchDouble(root) {
       },
       cancel:()=>appendFile(join(root,'cancellations.log'),r.input+'\n'),
     })});
+    let historyHidden=false;
     class Locator {
       constructor(read) { this.read=read; }
       filter(pred) {
@@ -55,7 +56,11 @@ export async function launchDouble(root) {
         if (!hasText) return this;
         return new Locator(()=>this.read().filter(r=>typeof hasText==='string'?(r.text||'').includes(hasText):hasText.test?.(r.text)));
       }
-      count() { return this.read().length; }
+      count() {
+        const items=this.read();
+        if (items===results && historyHidden) { historyHidden=false; return 0; }
+        return items.length;
+      }
       nth(index) { return new Locator(()=>this.read().slice(index,index+1)); }
       first() { return this.nth(0); }
       last() { return new Locator(()=>this.read().slice(-1)); }
@@ -64,7 +69,9 @@ export async function launchDouble(root) {
       innerText() { return this.read()[0].text; }
       allInnerTexts() { return this.read().map(r=>r.text); }
       evaluate(fn,arg) { return fn(this.read()[0]?.node?.() ?? {value:draft},arg); }
-      fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value; }
+      fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value;
+        if (value==='HISTORY_DELAY') historyHidden=true;
+        if (value==='HISTORY_ADDED') users.push('other'); }
       setInputFiles(files) { refs=files.map(f=>f.name); if (files[0]?.name?.startsWith('slow-')) uploadBusyUntil=Date.now()+2000; }
       async click({trial=false}={}) { if (!trial) return this.read()[0].click?.(); }
       isEnabled() { return this.read()[0]?.enabled !== false && Boolean(this.count()); }
@@ -106,7 +113,7 @@ export async function launchDouble(root) {
       if (input==='DRAW_RETRY_OK' && !drawRetried) {
         // 瞬时生成错误：带 rerun 按钮的错误轮，重跑后替换为正常结果。
         drawRetried=true;
-        busy=true; users.push(input);
+        busy=false; users.push(input);
         results.push({text:'Model returned an error',done:false,rerun:true,errorText:'Model returned an error',input});
         return;
       }
@@ -119,9 +126,9 @@ export async function launchDouble(root) {
         });
         return;
       }
-      if (input==='TTS_DENIED') {
+      if (input==='TTS_DENIED' || input==='TTS_LIMIT') {
         for (const listener of responseListeners) listener({
-          status:()=>403,
+          status:()=>input==='TTS_LIMIT'?429:403,
           url:()=>'https://alkalimakersuite-pa.clients6.google.com/$rpc/google.internal.alkali.applications.makersuite.v1.MakerSuiteService/GenerateContent',
         });
         return;
@@ -137,6 +144,7 @@ export async function launchDouble(root) {
       const prev=results[results.length-1];
       const row=(rerunning && prev && prev.rerun && !prev.done) ? prev : {text:'partial',done:input==='STREAMING_AUDIO',input,src:'placeholder',duration:0.01};
       if (row===prev) { row.rerun=false; delete row.errorText; }
+      if (input==='DRAW_TRANSIENT') row.errorText='Model returned an error';
       if (row!==prev) results.push(row);
       if (input==='CUT_AFTER_CLICK') return;
       setTimeout(async()=>{
@@ -146,6 +154,7 @@ export async function launchDouble(root) {
           threads[url]=users.map((u,i)=>[u,i===users.length-1?value:results[i].text]);
           await writeFile(file,JSON.stringify(threads));
         }
+        delete row.errorText;
         Object.assign(row,{text:value,done:true,src:randomUUID(),duration:0.1}); busy=false;
       },60);
     }

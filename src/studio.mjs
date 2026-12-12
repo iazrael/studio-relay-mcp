@@ -1,5 +1,5 @@
 import { chromium } from 'playwright';
-import { mkdir, realpath, stat, lstat, readFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
+import { mkdir, realpath, stat, lstat, readFile, writeFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
 import { join, basename, relative, isAbsolute, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -286,13 +286,22 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         throw new Error('浏览器文件传输失败。',{cause:error});
       }
     };
-    if (context?.withDownload) await context.withDownload(scratch,capture);
+    if (audio && Buffer.isBuffer(button)) await writeFile(tmp,button);
+    else if (context?.withDownload) await context.withDownload(scratch,capture);
     else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
     let format;
     if (audio) {
-      format=audioFormat(await readFile(tmp));
+      const data=await readFile(tmp);
+      // Studio 曾把 24 kHz 单声道 PCM16 的字节率写成双声道值。仅修正此签名，仍校验全部块。
+      const repair=data.length>=44 && data.toString('ascii',8,16)==='WAVEfmt ' &&
+        data.readUInt32LE(16)===16 && data.readUInt16LE(20)===1 && data.readUInt16LE(22)===1 &&
+        data.readUInt32LE(24)===24000 && data.readUInt32LE(28)===96000 &&
+        data.readUInt16LE(32)===2 && data.readUInt16LE(34)===16;
+      if (repair) data.writeUInt32LE(48000,28);
+      format=audioFormat(data);
+      if (repair) await writeFile(tmp,data);
     } else {
       const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
       try {
@@ -331,15 +340,16 @@ async function openEditor(page,r,kind) {
   }
 }
 
-async function audioProof(result) {
+async function audioProof(result,includeData=false) {
   const player=result.locator('audio');
   if (await player.count()!==1) return null;
-  return player.evaluate(async el=>{
+  return player.evaluate(async (el,includeData)=>{
     const src=el.currentSrc || el.src;
     if (!src || el.readyState<1 || !Number.isFinite(el.duration) || el.duration<=0.02) return null;
     const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(src));
-    return {key:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join(''),duration:el.duration};
-  },undefined,{timeout:TIME});
+    return {key:Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join(''),duration:el.duration,
+      data:includeData && src.length<=Math.ceil(80*1024*1024/3)*4+128 && /^data:audio\/(?:wav|x-wav|mpeg|mp3);base64,/i.test(src) ? src : undefined};
+  },includeData,{timeout:TIME});
 }
 
 async function waitForRun(page,r) {
@@ -445,10 +455,26 @@ export class Studio {
     }
     return {context,page};
   }
-  async saveArtifact(job,plan,r,context,page,result) {
+  async saveArtifact(job,plan,r,context,page,result,audioKey) {
     const audio=isAudio(job.kind);
     const transparent=job.kind==='draw' && String(plan.options?.background).trim().toLowerCase()==='transparent';
     const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context);
+    if (audio) {
+      const verify=async includeData=>{
+        const media=await audioProof(result,includeData);
+        if (!audioKey || media?.key!==audioKey) throw new Error('原标签页的音频已变化，停止下载。');
+        return media.data;
+      };
+      const hasButton=await visible(result,r.download).count();
+      const data=await verify(!hasButton);
+      if (!hasButton && data) {
+        const payload=data.slice(data.indexOf(',')+1).split('#',1)[0];
+        const bytes=Buffer.from(payload,'base64');
+        if (bytes.toString('base64')!==payload) throw new Error('音频编码不完整。');
+        return action(bytes,()=>verify(false));
+      }
+      return action(await one(result,r.download),()=>verify(false));
+    }
     return job.kind==='draw' ? imageViewer(page,result,r,action) : action(await one(result,r.download));
   }
   async retryDownload(job,args,plan,browserResult,stage) {
@@ -475,7 +501,7 @@ export class Studio {
     }
     if (await visible(result,r.done).count()!==1 || (r.busy && await visible(page,r.busy).count())) throw new Error('本轮网页结果还未就绪。');
     stage('download');
-    const file=await this.saveArtifact(job,plan,r,context,page,result);
+    const file=await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey);
     return {...browserResult.output,...file,browserResult};
   }
   async inspectFlow(tool,input) {
@@ -602,6 +628,18 @@ export class Studio {
       filled=true;
       await prompt.fill(args.prompt,{timeout:TIME});
       button=await waitForRun(page,r);
+      if (prior && users) {
+        // 仅允许上一轮已确认的历史重新出现，不接受未知的新轮次。
+        const until=Date.now()+TIME;
+        let stable=0;
+        while (stable<2) {
+          const uc=await users.count(),rc=await results.count();
+          if (uc>beforeUser || rc>beforeResult || Date.now()>=until) throw new Error('提交前历史变化。');
+          stable=uc===beforeUser && rc===beforeResult && !(r.busy && await visible(page,r.busy).count()) ? stable+1 : 0;
+          if (stable<2) await sleep(200,undefined,{signal:this.stop.signal});
+        }
+        if (norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('提交前历史变化。');
+      }
       await verifyOptions(page,bindings,optionValues);
       await checkPage(page,r);
       await verifyModel(page,r,job.kind);
@@ -644,38 +682,23 @@ export class Studio {
       if (![401,403,429].includes(response.status())) return;
       const url=new URL(response.url());
       if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !url.pathname.endsWith('.MakerSuiteService/GenerateContent')) return;
-      generationError=response.status()===429?'AI Studio 显示配额或速率限制。':'模型请求被拒绝，请检查当前账号和项目权限。';
+      if (response.status()===429) generationError='AI Studio 显示配额或速率限制。';
+      else generationError ??= '模型请求被拒绝，请检查当前账号和项目权限。';
     };
     page.on?.('response',onResponse);
     try {
       if (r.submitMethod==='button') await button.click({timeout:TIME});
       else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
       const deadline=Date.now()+plan.timeoutMs;
-      let startDeadline=Math.min(deadline,Date.now()+15000);
+      const startDeadline=Math.min(deadline,Date.now()+15000);
       let started=false;
-      let rerunUsed=false;
-      // Google 偶发以 401/403 拒绝首次 GenerateContent：在错误轮点「Rerun this turn」
-      // （没有该按钮的编辑器则重按 Run）重试一次，仍失败才报错。配额类错误不重试。
-      const rerunGenerate=async message=>{
-        if (rerunUsed) throw new Error(message);
-        // 音频已有完整产物时，迟到的拒绝不再重按（会触发整段二次生成并替换音频），
-        // 忽略并继续等待；仅有错误卡或尚未开始时才重按重来。
-        if (audio && await results.count()>beforeResult) {
-          const last=results.nth(await results.count()-1);
-          if (await visible(last,r.done).count()) { generationError=null; return; }
-        }
-        rerunUsed=true;
-        generationError=null;
-        const rerun=visible(page,'button[name="rerun-button"]').last();
-        if (await rerun.count()) {
-          await rerun.click({timeout:TIME,force:true});
-        } else if (r.submitMethod==='button') await button.click({timeout:TIME});
-        else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
-        startDeadline=Math.min(deadline,Date.now()+15000);
-        await sleep(250,undefined,{signal:this.stop.signal});
-      };
       while (Date.now()<deadline) {
-        if (generationError) await rerunGenerate(generationError);
+        if (generationError) {
+          // 迟到的拒绝不得覆盖已经完成的新音频。
+          const count=await results.count();
+          if (generationError.includes('速率限制') || !audio || count!==beforeResult+1 || !await visible(results.nth(count-1),r.done).count()) throw new Error(generationError);
+          generationError=null;
+        }
         await checkPage(page,r,true);
         if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
         const uc=users ? await users.count() : 0;
@@ -690,10 +713,13 @@ export class Studio {
           if (r.resultError && await visible(result,r.resultError).count()) {
             const detail=await text(visible(result,r.resultError).first());
             if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
-            // 权限类与瞬时错误都等轮次落定（rerun 按钮出现）再重跑一次；轮次仍在生成时继续等待。
-            const rejected=/permission denied|not authorized|access denied/i.test(detail);
+            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error('模型请求被拒绝，请检查当前账号和项目权限。');
+            if (/unusual activity/i.test(detail)) throw new Error('AI Studio 检测到异常活动，已暂停生成。');
             const rerun=visible(result,'button[name="rerun-button"]');
-            if (await rerun.count()) await rerunGenerate(rejected?'模型请求被拒绝，请检查当前账号和项目权限。':'AI Studio 返回生成错误。');
+            if (!busy && await rerun.count()===1 && !await visible(result,r.done).count()) {
+              if (generationError) throw new Error(generationError);
+              throw new Error('AI Studio 返回生成错误，请核对原任务，勿重复提交。');
+            }
           }
           if (!busy && await visible(result,r.done).count()===1) {
             const media=audio ? await audioProof(result) : null;
@@ -717,7 +743,7 @@ export class Studio {
               }
               confirmResult(browserResult);
               stage('download');
-              return {...output,...await this.saveArtifact(job,plan,r,context,page,result),browserResult};
+              return {...output,...await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey),browserResult};
             }
           }
         }
