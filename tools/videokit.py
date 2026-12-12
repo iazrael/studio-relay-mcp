@@ -1,0 +1,266 @@
+"""Local video projects. Use a new directory per render to keep earlier edits."""
+import argparse
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unicodedata
+
+FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
+FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
+PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
+
+
+def run(*args, cwd=None):
+    return subprocess.run(args, cwd=cwd, text=True, stdout=subprocess.PIPE, check=True).stdout
+
+
+def probe(path):
+    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', path))
+    v = next((s for s in info['streams'] if s['codec_type'] == 'video' and not s['disposition']['attached_pic']), {})
+    audio = next((s for s in info['streams'] if s['codec_type'] == 'audio'), {})
+    return dict(duration=float(info['format']['duration']), video=float(v.get('duration', info['format']['duration'])) if v else None,
+                audio=float(audio.get('duration', info['format']['duration'])) if audio else None,
+                width=v.get('width'), height=v.get('height'), fps=v.get('avg_frame_rate'))
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def save(path, data):
+    with path.open('x', encoding='utf8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
+
+
+def number(value, low, high):
+    require(type(value) in (int, float) and low <= value <= high, f'数值超出范围 {low}..{high}，收到 {value!r}')
+    return value
+
+
+def clean(s):
+    return ''.join(c for c in unicodedata.normalize('NFKC', s).lower() if c.isalnum())
+
+
+def align(script, words, duration):
+    # Blank lines delimit shots. Keep editorial spelling even when ASR is wrong.
+    groups = [s.splitlines() for s in re.split(r'\n\s*\n', script.strip())]
+    lines = [line.strip() for group in groups for line in group]
+    require(lines and all(map(clean, lines)), '每条字幕需要可对齐的正文')
+    spoken, times = [], []
+    for segment in words['segments']:
+        for word in segment['words']:
+            chars = clean(word['word'])
+            t = number(word['start'], 0, duration + .1)
+            require(not times or t >= times[-1], '识别时间倒序')
+            spoken.extend(chars)
+            times.extend([t] * len(chars))
+    target = ''.join(map(clean, lines))
+    matcher = difflib.SequenceMatcher(None, target, ''.join(spoken), autojunk=False)
+    require(matcher.ratio() >= .65, '原稿和识别结果差异过大，请核实配音')
+    mapping = {a+i: times[b+i] for a, b, n in matcher.get_matching_blocks() for i in range(n)}
+    pos, captions, shots = 0, [], []
+    for index, group in enumerate(groups):
+        for j, line in enumerate(group):
+            end = pos + len(clean(line))
+            anchor = next((k for k in range(pos, end) if k in mapping), None)
+            require(anchor is not None, '找不到对应台词 '+line)
+            t = mapping[anchor] if captions else 0
+            require(t < duration and (not captions or t > captions[-1]['start']), '时间重叠，请合并短句 '+line)
+            if j == 0:
+                shots.append(dict(id=f'shot-{index+1:02}', source=f'assets/shot-{index+1:02}.mp4', start=t))
+            captions.append(dict(start=t, text=line.strip(), review=anchor != pos))
+            pos = end
+    for seq in (shots, captions):
+        for i, item in enumerate(seq):
+            item['end'] = seq[i+1]['start'] if i+1 < len(seq) else duration
+    return dict(shots=shots, captions=captions, match=round(matcher.ratio(), 3))
+
+
+def stamp(t, srt=False):
+    unit = 1000 if srt else 100
+    secs, frac = divmod(round(t*unit), unit)
+    hours, secs = divmod(secs, 3600)
+    minutes, secs = divmod(secs, 60)
+    return f'{hours:02}:{minutes:02}:{secs:02},{frac:03}' if srt else f'{hours}:{minutes:02}:{secs:02}.{frac:02}'
+
+
+def subtitles(p, out):
+    font = p.get('font', 'PingFang SC' if sys.platform == 'darwin' else 'Noto Sans CJK SC')
+    require(re.fullmatch(r'[\w .-]{1,80}', font), '字体名称无效')
+    size = number(p.get('size', 86), 24, 180)
+    keys = sorted(p.get('keywords', []), key=len, reverse=True)
+    require(all(isinstance(k, str) and k for k in keys), '关键词不能为空')
+    ass = [f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H0017100D,&H70000000,-1,0,0,0,100,100,1,0,1,6,3,2,45,45,305,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
+    srt, last = [], 0
+    for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
+        for i, item in enumerate(items):
+            t = number(item['start'], 0, p['shots'][-1]['end'])
+            end = number(item['end'], t+.01, p['shots'][-1]['end'])
+            text = item['text']
+            require(text.strip() and not re.search(r'[{}\\\r\n]', text), '字幕含无效控制字符')
+            if not layer:
+                require(t >= last, '字幕重叠或倒序')
+                last = end
+                srt.append(f'{i+1}\n{stamp(t,True)} --> {stamp(end,True)}\n{text}\n')
+            if keys:
+                text = re.sub('|'.join(map(re.escape, keys)), lambda m: r'{\c&H36E7FF&\fs'+str(round(size*1.2))+'}'+m[0]+r'{\r}', text)
+            for shot in p['shots']:
+                start, stop = max(t, shot['start']), min(end, shot['end'])
+                if start >= stop or stamp(start) == stamp(stop):
+                    continue
+                y = number(item.get('y', 300 if layer else shot.get('subtitle_y', 1615)), 220, 1850)
+                ass.append(f'Dialogue: {layer},{stamp(start)},{stamp(stop)},Main,,0,0,0,,'
+                           +r'{\pos(540,'+str(y)+')}' + text)
+    (out/'film.ass').write_text('\n'.join(ass)+'\n', encoding='utf8')
+    (out/'film.srt').write_text('\n'.join(srt), encoding='utf8')
+
+
+def validate(path, out):
+    info = probe(path)
+    require(info['video'] and info['audio'] and abs(info['video']-info['audio']) <= .1, '缺少音视频或时长不一致')
+    proc = subprocess.run([FF, '-nostats', '-xerror', '-i', path, '-vf', 'blackdetect=d=0.4,freezedetect=d=2',
+                           '-af', 'silencedetect=n=-45dB:d=2,ebur128=peak=true:framelog=verbose',
+                           '-f', 'null', '-'], stderr=subprocess.PIPE, text=True)
+    require(proc.returncode == 0, proc.stderr[-1200:])
+    flags = [s.split('] ')[-1] for s in proc.stderr.splitlines() if re.search('black_start|freeze_start|silence_start', s)]
+    info.update(review=flags, loudness=re.findall(r'I:\s+(\S+) LUFS', proc.stderr)[-1],
+                peak=re.findall(r'Peak:\s+(\S+) dBFS', proc.stderr)[-1])
+    run(FF, '-v', 'error', '-n', '-i', path, '-vf',
+        f"fps={16/info['video']},scale=200:-2,tile=4x4", '-frames:v', '1', '-update', '1', out/'review.jpg')
+    require((out/'review.jpg').is_file(), '未生成审片图')
+    save(out/'report.json', info)
+    return info
+
+
+def render(file, out, preset, interpolate):
+    p = json.loads(file.read_text(encoding='utf8'))
+    directory = file.resolve().parent
+    def asset(name):
+        path = (directory/name).resolve(strict=True)
+        require(path.is_relative_to(directory) and path.is_file(), '素材超出工程目录')
+        return path
+
+    shots = p['shots']
+    require(shots and len({s['id'] for s in shots}) == len(shots), '镜头 ID 为空或重复')
+    width, fps = PRESETS[preset]
+    height = width*16//9
+    duration = number(shots[-1]['end'], .5, 86400)
+    cmd = [FF, '-v', 'error', '-n']
+    filters, inputs, prev = [], [], 0
+    for i, shot in enumerate(shots):
+        require(shot['start'] == prev, '镜头时间轴存在重叠或空隙')
+        stop = number(shot['end'], prev+.2, duration)
+        frames = round(stop*fps)-round(prev*fps)
+        t = frames/fps
+        prev = stop
+        source = asset(shot['source'])
+        info = probe(source)
+        require(info['video'], '镜头缺少视频')
+        inputs.append(dict(id=shot['id'], sha256=hashlib.sha256(source.read_bytes()).hexdigest(), **info))
+        a = number(shot.get('source_in', 0), 0, info['video'])
+        b = number(shot.get('source_out', info['video']), a+.01, info['video'])
+        rate = (b-a)/t
+        require(.5 <= rate <= 2, '变速超过两倍，请拆镜或补充素材')
+        cmd += ['-i', source]
+        motion = f'minterpolate=fps={fps},' if interpolate else ''
+        filters.append(f'[{i}:v]trim=start={a}:end={b},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
+                       f'{motion}fps={fps},tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame={frames},'
+                       f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,'
+                       f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]')
+        sound = (f'[{i}:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,aresample=48000,atempo={rate},'
+                 if info['audio'] else 'anullsrc=r=48000:cl=stereo,')
+        filters.append(sound+f'aformat=channel_layouts=stereo,apad,atrim=duration={t},afade=in:d=0.06,afade=out:st={t-.12}:d=0.1[a{i}]')
+    n = len(shots)
+    filters.append(''.join(f'[v{i}][a{i}]' for i in range(n))+f'concat=n={n}:v=1:a=1[v][fx]')
+    features = run(FF, '-hide_banner', '-filters')
+    require(' ass ' in features, '需要带 libass 的 FFmpeg，可设置 FFMPEG 指向完整版本')
+    subtitles(p, out)
+    filters.append(f'[v]fps={fps},ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
+    effects = number(p.get('effects_db', -17), -100, 12)
+    filters.append(f'[fx]volume={effects}dB[effects]')
+    labels = '[effects]'
+    for name in ('voiceover', 'bgm'):
+        if name not in p:
+            continue
+        path = asset(p[name])
+        audio = probe(path)['audio']
+        inputs.append(dict(track=name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(), duration=audio))
+        require(audio and (name != 'voiceover' or audio <= duration+.02), '缺少音频或会截断旁白')
+        cmd += ['-i', path]
+        gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
+        fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
+        filters.append(f'[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain}dB{fade}[{name}]')
+        labels += f'[{name}]'
+        n += 1
+    normalize = ''
+    if 'target_lufs' in p:
+        target = number(p['target_lufs'], -35, -10)
+        peak = number(p.get('peak_db', -1.5), -9, 0)
+        normalize = f'loudnorm=I={target}:TP={peak}:LRA=11,aresample=48000,'
+    filters.append(labels+f'amix=inputs={labels.count("[")}:normalize=0,{normalize}alimiter=limit=0.88:level=0:latency=1[a]')
+    save(out/'edit.json', dict(project=p, inputs=inputs, preset=preset, interpolate=interpolate))
+    run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-t', str(duration),
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
+    result = validate(out/'film.mp4', out)
+    require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
+    return result
+
+
+STYLES = {
+    'science': dict(size=86, bgm_db=-18, effects_db=-17),
+    'travel': dict(size=72, bgm_db=-14, effects_db=-9),
+    'tutorial': dict(size=80, bgm_db=-22, effects_db=-24),
+}
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest='command', required=True)
+    for name in ('init', 'align', 'probe', 'render', 'validate'):
+        sub = commands.add_parser(name)
+        sub.add_argument('path', type=Path)
+        if name in ('validate', 'render', 'align'):
+            sub.add_argument('output', type=Path)
+        if name == 'init':
+            sub.add_argument('--style', choices=STYLES, default='science')
+        if name == 'render':
+            sub.add_argument('--preset', choices=PRESETS, default='standard')
+            sub.add_argument('--interpolate', action='store_true')
+        if name == 'align':
+            sub.add_argument('--words', type=Path, required=True)
+            sub.add_argument('--voice', type=Path, required=True)
+    args = cli.parse_args()
+    if args.command == 'init':
+        args.path.mkdir(parents=True)
+        (args.path/'assets').mkdir()
+        save(args.path/'project.json', dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES[args.style]))
+    elif args.command == 'probe':
+        print(json.dumps(probe(args.path)))
+    elif args.command == 'align':
+        result = align(args.path.read_text(encoding='utf8'), json.loads(args.words.read_text(encoding='utf8')), probe(args.voice)['audio'])
+        save(args.output, result)
+    else:
+        args.output.mkdir(parents=True)
+        info = (validate(args.path, args.output) if args.command == 'validate' else
+                render(args.path, args.output, args.preset, args.interpolate))
+        print(json.dumps(info, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, sessionKey, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
+import { inspectNative } from './flow-native.mjs';
 import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
@@ -473,9 +474,19 @@ export class Studio {
     const file=await this.saveArtifact(job,plan,r,context,page,result);
     return {...browserResult.output,...file,browserResult};
   }
-  async runFlowJob(job,args,plan,markSubmitted,stage) {
+  async inspectFlow(tool,input) {
+    const r=flowRecipe(this.config,'flow_video',{});
+    if(r.ui!=='google-flow') throw new Error('仅支持原生 Flow。');
+    const page=await (await this.browserContext()).newPage();
+    try {
+      await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+      return await inspectNative(page,r,tool,input);
+    } finally { await page.close(); }
+  }
+  async runFlowJob(job,args,plan,markSubmitted,stage,confirmResult,recovery) {
     const r=flowRecipe(this.config,job.kind,args,plan);
-    const [input]=await uploadFiles(this.root,args.start_frame?[args.start_frame]:[]);
+    if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
+    const [input]=await uploadFiles(this.root,!recovery && args.start_frame?[args.start_frame]:[]);
     const frame=input && {...input,name:job.id+extname(input.name)};
     const key='flow:'+r.url;
     stage('browser');
@@ -490,7 +501,7 @@ export class Studio {
     }
     await page.bringToFront();
     if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
-    const result=await runFlow({page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
+    const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
       protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
       frame,
       saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true),
@@ -501,7 +512,7 @@ export class Studio {
     return result;
   }
   async run(job,args,plan,db,markSubmitted,stage,confirmResult) {
-    if (flowKinds.includes(job.kind)) return this.runFlowJob(job,args,plan,markSubmitted,stage);
+    if (flowKinds.includes(job.kind)) return this.runFlowJob(job,args,plan,markSubmitted,stage,confirmResult);
     stage('preflight');
     const r={...recipe(this.config,job.kind,args,plan),temporaryChat:plan.temporaryChat};
     const model=expectedModel(r,job.kind);

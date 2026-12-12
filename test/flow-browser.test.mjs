@@ -295,6 +295,7 @@ async function nativeScenario(opts,kind,input,testFn){
             const p=editor.innerText.trim();
             const res=await fetch('/__api/generate',{method:'POST',body:JSON.stringify({prompt:p})});
             const added=await res.json();
+            if(${!!opts.recycled}) videos.replaceChildren();
             for(const v of added){
               const tile=document.createElement('flow-grid-tile-container'); tile.dataset.vid=v.id;
               tile.innerHTML='<flow-video-tile><img src="'+v.img+'"><span>50%</span></flow-video-tile>';
@@ -357,9 +358,9 @@ async function nativeScenario(opts,kind,input,testFn){
     await page.goto(url);
     const plan=flowPlan(nativeConfig,kind,input),r=flowRecipe(nativeConfig,kind,input,plan),trace=[];
     const frame=input.start_frame?{name:opts.frameName??'job-frame.png',buffer:tinyPng,mimeType:'image/png'}:undefined;
-    const run=()=>runFlow({
-      page,r,kind,args:input,plan,frame,
-      stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),protect:()=>trace.push('protected'),
+    const run=(extra={})=>runFlow({
+      page,r,kind,args:input,plan,frame,...extra,
+      stage:s=>trace.push(s),markSubmitted:extra.markSubmitted??(()=>trace.push('marked')),protect:()=>trace.push('protected'),
       saveVideo:async action=>{await action.click(); return {path:'out.mp4',bytes:1024,format:'mp4'};},
       signal:new AbortController().signal,
     });
@@ -433,3 +434,37 @@ browserTest('native trim refuses non-frame target, out-of-range end, unverified 
     assert.equal(state.downloads,0);
   });
 });
+
+browserTest('tracked Flow tolerates recycled tiles and recovers without submitting again',()=>nativeScenario({recycled:true},'flow_video',{...nativeArgs,track_result:true},async({run,state,page})=>{
+  let pending,confirmed;
+  const original=await run({markSubmitted:v=>pending=v,confirmResult:v=>confirmed=v});
+  assert.equal(original.clip_id,'clip-new');
+  assert.equal(confirmed.clip_id,'clip-new');
+  for(const recovery of [pending,confirmed]){
+    await page.goto(url);
+    assert.equal((await run({recovery})).clip_id,'clip-new');
+  }
+  assert.equal(state.clicks,1);
+  assert.equal(state.downloads,3);
+}));
+
+browserTest('tracked Flow refuses two matching receipts',()=>nativeScenario({extraResult:true},'flow_video',{...nativeArgs,track_result:true},async({run,state})=>{
+  await assert.rejects(run,/多个匹配/);
+  assert.equal(state.downloads,0);
+  assert.equal(state.clicks,1);
+}));
+
+browserTest('read-only Flow checks identify a visible asset and reject stale keys',()=>nativeScenario({},'flow_video',nativeArgs,async({page,state})=>{
+  const {inspectNative}=await import('../src/flow-native.mjs');
+  const r=flowRecipe(nativeConfig,'flow_video',nativeArgs);
+  const preflight=await inspectNative(page,r,'flow_preflight');
+  assert.equal(preflight.draft,false);
+  assert.equal(preflight.agent_enabled,true);
+  const {assets}=await inspectNative(page,r,'flow_list_assets');
+  assert.equal(assets.length,1);
+  await assert.rejects(inspectNative(page,r,'flow_get_asset',{thumbnail_key:'0'.repeat(64)}),/无法唯一定位/);
+  const asset=await inspectNative(page,r,'flow_get_asset',assets[0]);
+  assert.deepEqual(asset,{clip_id:'clip-orig',prompt:'old prompt'});
+  assert.equal(state.clicks,0);
+  assert.equal(state.downloads,0);
+}));

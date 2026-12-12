@@ -77,7 +77,7 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 ## Google Flow（实验性，需校准）
 
-新增纯网页 `flow_video`（文生视频、画幅、模型、生成秒数、可选分辨率、下载）和 `flow_trim`（已有时间线片段的起止秒数）。默认关闭；目前没有在登录后的 Flow 真站验收。参见 [Flow 配置与验收](docs/flow.md)。
+Flow 支持视频生成、裁剪、页面检查和按原任务恢复。使用仓库技能 `$video-director` 可以从脚本或已有素材续剪。详见[文档索引](docs/README.md)、[制作手册](docs/需求/视频制作.md)和 [Flow 配置](docs/flow.md)。新恢复流程已通过模拟页面回归，尚未在真站验收。
 
 ## 使用边界
 

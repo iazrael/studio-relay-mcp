@@ -58,6 +58,7 @@ export function flowPlan(config,kind,args) {
       if (typeof label!=='string' || !label.trim()) throw new Error('Flow 选项标签无效：'+key+'。');
       return label;
     };
+    if(args.track_result && r.ui!=='google-flow') throw new Error('结果跟踪仅支持原生 Flow。');
     if(args.start_frame && r.ui!=='google-flow') throw new Error('当前 Flow 配置未启用首帧上传。');
     if(r.ui==='google-flow' && args.resolution && !/^\d{3,4}p$/.test(args.resolution)) throw new Error('Flow 分辨率必须使用网页标签，例如 720p。');
     if(r.ui==='google-flow') options={
@@ -121,8 +122,8 @@ export async function flowCheck(page,r,kind) {
     if (!(await cards(scene,r.clips,r.clipIdAttribute)).size) throw new Error("请先在测试场景中加入一个片段。");
   }
 }
-export async function runFlow({page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame}) {
-  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
+export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame}) {
+  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
   await assertStill(page,r);
   stage('prepare');
   if (kind==='flow_trim') {

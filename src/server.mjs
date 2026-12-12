@@ -36,7 +36,7 @@ const definitions={
     request_id:id,prompt,model:z.string().trim().min(1).max(100),
     aspect_ratio:z.enum(['9:16','16:9']),duration_seconds:z.number().int().min(3).max(15),
     resolution:z.string().trim().min(1).max(40).optional(),
-    start_frame:inputFilename.optional(),
+    start_frame:inputFilename.optional(),track_result:z.boolean().optional().describe("追加唯一引用标记到提示词，允许恢复未确认的生成。"),
   })],
   flow_trim:['在已校准的 Flow Scenebuilder 裁剪指定片段（源片相对秒数），不重新生成。',z.strictObject({
     request_id:id,clip_id:z.string().min(1).max(200),
@@ -55,6 +55,7 @@ const definitions={
     request_id:id,session:id.optional(),prompt,model:model('lyria'),options:optionsField,
   })],
 };
+export const flowInput=definitions.flow_video[1];
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
 const errorReply=error=>{
   const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
@@ -86,8 +87,8 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
   }
   server.registerTool('job_status',{
     description:'查询任务和本地产物。uncertain 表示可能已点击，不要重复生成。',
-    inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
-  },({request_id})=>safeReply(()=>queue().status(request_id)));
+    inputSchema:z.strictObject({request_id:id,expected_flow:flowInput.optional()}),outputSchema:jobOutput,
+  },({request_id,expected_flow})=>safeReply(()=>queue().status(request_id,expected_flow)));
   server.registerTool('job_retry_download',{
     description:'只补取原编号已经确认的网页结果。不会再次生成。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
@@ -111,6 +112,20 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     try { return wrap(await closeBrowser(close_external===true)); }
     catch (error) { return errorReply(error); }
   });
+  for(const [name,description] of Object.entries({
+    flow_preflight:'只读检查原生 Flow 当前设置和草稿。',
+    flow_list_assets:'列出原生 Flow 可见视频的临时缩略图指纹和生成状态。',
+    flow_get_asset:'以临时指纹查看视频详情和提示词。',
+  })) server.registerTool(name,{description,annotations:{readOnlyHint:true},
+    inputSchema:z.strictObject(name==='flow_get_asset'?{thumbnail_key:z.string().regex(/^[0-9a-f]{64}$/)}:{})},
+    async input=>{
+      try { return wrap(await queue().inspectFlow(name,input)); }
+      catch(error) { return errorReply(error); }
+    });
+  for(const name of ['flow_reconcile','flow_download']) server.registerTool(name,{
+    description:name==='flow_reconcile'?'核对原任务跟踪标记或已确认 ID，匹配后下载，绝不生成。':'只补下载原任务已确认 ID 的视频。',
+    inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
+  },({request_id})=>safeReply(()=>queue().recoverFlow(request_id,name==='flow_download')));
   return server;
 }
 

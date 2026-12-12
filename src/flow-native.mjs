@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const wait=7000;
@@ -127,7 +128,7 @@ async function generationSettings(page,args,apply) {
   }
 }
 
-async function attachFrame(page,file) {
+async function attachFrame(page,file,signal) {
   const chip='button[aria-label="Image ingredient"] img';
   if(await vis(page,chip).count()) throw new Error('Flow 编辑器已有首帧。');
   await click(button(page,'Start'));
@@ -139,8 +140,10 @@ async function attachFrame(page,file) {
   await chooser.setFiles(file,{timeout:wait});
   await until(async()=>{
     await checkBlocker(page);
-    return await option.count()===1;
-  },{timeoutMs:20000,error:'Flow 未显示本轮上传的首帧。'});
+    const count=await option.count();
+    if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
+    return count===1;
+  },{timeoutMs:60000,signal,error:'Flow 未显示本轮上传的首帧。'});
   if(await option.getAttribute('aria-selected')!=='true') await click(option);
   await until(async()=>await option.getAttribute('aria-selected')==='true',{error:'Flow 未选中上传的首帧。'});
   await click(button(picker,'Add to prompt'));
@@ -181,42 +184,108 @@ async function openAsset(page,r,tile) {
   return id;
 }
 
-export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,protect,stage,saveVideo,frame}) {
+const fingerprint=value=>createHash('sha256').update(value).digest('hex');
+const pendingCard=row=>!row.image || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(row.body);
+const trackedPrompt=(args,proof)=>proof.tag ? args.prompt.trim()+' [reference '+proof.tag+', do not display]' : args.prompt;
+
+export async function inspectNative(page,r,tool,input) {
+  await checkNative(page,r,'flow_video');
+  if(tool==='flow_preflight') return {settings:await currentSummary(await one(page,header)),
+    draft:Boolean(text(await bodyText(await one(page,editor)))),agent_enabled:await (await one(page,agent)).getAttribute('aria-pressed')==='true'};
+  const rows=await gallery(page);
+  if(tool==='flow_list_assets') return {assets:rows.map(row=>({
+    thumbnail_key:row.image?fingerprint(row.image):null,pending:pendingCard(row),
+  }))};
+  const matches=rows.filter(row=>row.image && fingerprint(row.image)===input.thumbnail_key);
+  if(matches.length!==1 || pendingCard(matches[0])) throw new Error('Flow 可见素材无法唯一定位，请重新列出。');
+  const clip_id=await openAsset(page,r,videoCard(page,matches[0].image));
+  return {clip_id,prompt:await bodyText(await one(page,'.prompt-text'))};
+}
+
+async function findTracked(page,r,rows,expected) {
+  if(!rows.length || rows.some(pendingCard)) throw new Error('Flow 尚未出现可核对的结果。');
+  let match;
+  for(const [index,row] of rows.entries()) {
+    if(index) {
+      await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+      await checkNative(page,r,'flow_video');
+    }
+    const id=await openAsset(page,r,videoCard(page,row.image));
+    if(text(await bodyText(await one(page,'.prompt-text')))!==text(expected)) continue;
+    if(match) throw new Error('Flow 有多个匹配本轮标记的结果。');
+    match=id;
+  }
+  if(!match) throw new Error('Flow 未找到本轮标记。');
+  if(nativeRoute(page,r,'edit')!==match) {
+    await page.goto(new URL(projectPath(r)+'/edit/'+match,r.url).href,{waitUntil:'domcontentloaded',timeout:20000});
+    await one(page,download);
+    if(nativeRoute(page,r,'edit')!==match) throw new Error('Flow 候选视频已改变。');
+  }
+}
+
+async function downloadNative(page,r,args,proof,confirmResult,stage,saveVideo) {
+  const clip_id=nativeRoute(page,r,'edit');
+  if(proof.clip_id && proof.clip_id!==clip_id) throw new Error('Flow 视频 ID 与原任务不符。');
+  await checkBlocker(page);
+  await assertReceipt(page,trackedPrompt(args,proof));
+  confirmResult?.({...proof,clip_id});
+  stage('download');
+  await click(await one(page,download));
+  const action=await one(page,'[role="menuitem"]:has-text("Original size")');
+  if(!compact(await bodyText(action)).match(/\b\d{3,4}p\b/g)?.includes(proof.resolution)) throw new Error('Flow 原始下载分辨率与生成设置不一致。');
+  if(nativeRoute(page,r,'edit')!==clip_id) throw new Error('Flow 下载页面已变更。');
+  return {clip_id,model:args.model,...await saveVideo(action)};
+}
+
+export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,protect,stage,saveVideo,frame,confirmResult,recovery}) {
+  if(recovery) {
+    await assertProject(page,r);
+    if(recovery.clip_id) {
+      await page.goto(new URL(projectPath(r)+'/edit/'+recovery.clip_id,r.url).href,{waitUntil:'domcontentloaded',timeout:20000});
+      await one(page,download);
+    } else {
+      if(!recovery.tag) throw new Error('原任务缺少唯一核对标记。');
+      await checkNative(page,r,'flow_video');
+      const rows=(await gallery(page)).filter(row=>!row.image || !recovery.before.includes(fingerprint(row.image)));
+      await findTracked(page,r,rows,trackedPrompt(args,recovery));
+    }
+    return downloadNative(page,r,args,recovery,confirmResult,stage,saveVideo);
+  }
+  const tag=args.track_result?randomUUID():undefined;
+  const sent=trackedPrompt(args,{tag});
   stage('prepare');
   const prompt=await ordinaryEditor(page,r);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
   const originalCards=priorMedia(await gallery(page));
   await generationSettings(page,args,true);
-  if(frame) await attachFrame(page,frame);
+  if(frame) await attachFrame(page,frame,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
-  await prompt.fill(args.prompt,{timeout:wait});
+  await prompt.fill(sent,{timeout:wait});
   const summary=await generationSettings(page,args,false);
   await assertProject(page,r);
   const current=priorMedia(await gallery(page));
   if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
-  if(text(await bodyText(prompt))!==text(args.prompt)) throw new Error('Flow 提示词未通过读回检查。');
+  if(text(await bodyText(prompt))!==text(sent)) throw new Error('Flow 提示词未通过读回检查。');
   if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==(frame?1:0)) throw new Error('Flow 首帧未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
   if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
-  markSubmitted(); protect(); stage('generate');
+  const proof={resolution:summary.resolution,...(tag?{tag,before:[...originalCards].map(fingerprint)}:{})};
+  markSubmitted(tag?proof:undefined); protect(); stage('generate');
   await click(generate);
   const result=await until(async()=>{
     await assertProject(page,r);
     const cards=await gallery(page);
     const retained=cards.filter(row=>originalCards.has(row.image));
-    if(new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
+    if(!tag && new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
     const next=cards.filter(row=>!originalCards.has(row.image));
+    if(tag) return next.length && !next.some(pendingCard) ? next : null;
     if(next.length>1) throw new Error('Flow 出现多个新结果。');
     if(!next.length || !next[0].image || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(next[0].body)) return null;
     return next[0];
   },{timeoutMs:plan.timeoutMs,signal,error:'Flow 未确认本轮生成结果，请核对原任务。'});
-  const clip_id=await openAsset(page,r,await one(page,card+':has(flow-video-tile img[src='+JSON.stringify(result.image)+'])'));
-  await assertReceipt(page,args.prompt);
-  stage('download');
-  await click(await one(page,download));
-  const action=await one(page,'[role="menuitem"]:has-text("Original size")');
-  if(!compact(await bodyText(action)).includes(summary.resolution)) throw new Error('Flow 原始下载分辨率与生成设置不一致。');
-  return {clip_id,model:args.model,...await saveVideo(action)};
+  if(tag) await findTracked(page,r,result,sent);
+  else await openAsset(page,r,videoCard(page,result.image));
+  return downloadNative(page,r,args,proof,confirmResult,stage,saveVideo);
 }
 
 export async function checkNative(page,r,kind) {

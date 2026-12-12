@@ -1,0 +1,109 @@
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, realpathSync, renameSync } from 'node:fs';
+import { resolve, join, dirname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { flowInput } from '../src/server.mjs';
+import { root } from '../src/config.mjs';
+
+const hash=data=>createHash('sha256').update(data).digest('hex');
+const read=path=>JSON.parse(readFileSync(path,'utf8'));
+function local(dir,name) {
+  const path=realpathSync(resolve(dir,name));
+  if(!path.startsWith(dir+sep)) throw new Error('素材超出工程目录。');
+  return path;
+}
+function storeOnce(path,data) {
+  if(!existsSync(path)) writeFileSync(path,data,{flag:'wx'});
+  if(hash(readFileSync(path))!==hash(data)) throw new Error('素材冲突，保留原文件：'+path);
+}
+function checkVideo(path) {
+  const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',path]));
+  if(!probe.streams.some(s=>s.codec_type==='video' && Number(s.duration)>0)) throw new Error('未检测到有效视频。');
+  execFileSync('ffmpeg',['-v','error','-xerror','-i',path,'-f','null','-']);
+}
+
+export async function batch(project,call,inputs=join(root,'inputs')) {
+  const dir=dirname(realpathSync(project)), shots=read(project).shots;
+  if(!Array.isArray(shots) || !shots.length) throw new Error('缺少 shots。');
+  const jobs=join(dir,'jobs');
+  mkdirSync(jobs,{recursive:true});
+  mkdirSync(inputs,{recursive:true});
+  mkdirSync(join(dir,'assets'),{recursive:true});
+  for(const path of [jobs,join(dir,'assets')]) {
+    if(realpathSync(path)!==path) throw new Error('工程输出目录不能是软链接。');
+  }
+  const requests=new Map();
+  for(const shot of shots) {
+    if(!shot.flow) {
+      checkVideo(local(dir,shot.source));
+      continue;
+    }
+    const args=flowInput.parse({track_result:true,...shot.flow,start_frame:shot.flow.start_frame?.split('/').pop()});
+    const id=args.request_id;
+    if(typeof id!=='string' || !/^[a-zA-Z0-9][\w-]{0,79}$/.test(id) || requests.has(id)
+      || shot.source!=='assets/'+id+'.mp4') throw new Error('请使用唯一请求号并指定 assets/<request_id>.mp4。');
+    if(args.start_frame) {
+      const frame=local(dir,shot.flow.start_frame);
+      const ext=frame.split('.').pop().toLowerCase();
+      if(!['png','jpg','jpeg','webp'].includes(ext)) throw new Error('首帧格式无效。');
+      let data=readFileSync(frame);
+      if(shot.jpeg) {
+        const fmt=execFileSync('ffprobe',['-v','error','-show_entries','stream=pix_fmt','-of','csv=p=0',frame],{encoding:'utf8'}).trim();
+        if(!/^(rgb24|bgr24|gray|yuvj?\d+p)$/.test(fmt)) throw new Error('可能包含透明度，请关闭 jpeg。');
+        data=execFileSync('ffmpeg',['-v','error','-i',frame,'-frames:v','1','-q:v','2','-f','mjpeg','-'],{maxBuffer:20*1024*1024});
+      }
+      args.start_frame=hash(data)+'.'+(shot.jpeg?'jpg':ext);
+      storeOnce(join(inputs,args.start_frame),data);
+    }
+    const record=join(jobs,id+'.json'), output=join(dir,shot.source);
+    const prev=existsSync(record)?read(record):null;
+    if(prev && JSON.stringify(prev.args)!==JSON.stringify(args)) throw new Error(id+' 参数有变化，请为新版本指定新编号。');
+    if(existsSync(output)) {
+      if(!prev?.sha256 || hash(readFileSync(output))!==prev.sha256) throw new Error('已有文件未通过校验：'+id);
+      checkVideo(output);
+    }
+    requests.set(id,{args,record,output,prev});
+  }
+  // Resolve earlier interrupted work before submitting even a reordered shot.
+  const ordered=[...requests].sort((a,b)=>Number(!!b[1].prev)-Number(!!a[1].prev));
+  for(const [request_id,{args,record,output,prev}] of ordered) {
+    if(prev?.sha256 && existsSync(output)) continue;
+    if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
+    const status=()=>call('job_status',{request_id,expected_flow:args});
+    let job=prev?await status():await call('flow_video',args);
+    for(;;) {
+      if(job.job_id!==request_id || job.kind!=='flow_video') throw new Error('任务身份不匹配。');
+      if(!['queued','preparing','submitted'].includes(job.status)) break;
+      await sleep(2500);
+      job=await status();
+    }
+    if(job.status!=='complete') throw new Error(request_id+' '+job.status+' '+(job.error??'请核对原任务'));
+    if(!job.result.clip_id || (prev?.clip_id && prev.clip_id!==job.result.clip_id)) throw new Error('素材 ID 不符。');
+    checkVideo(job.result.path);
+    const data=readFileSync(job.result.path), sha256=hash(data);
+    if(prev?.sha256 && prev.sha256!==sha256) throw new Error('原结果指纹改变。');
+    const tmp=record+'.'+process.pid;
+    writeFileSync(tmp,JSON.stringify({args,sha256,clip_id:job.result.clip_id},null,2),{flag:'wx'});
+    renameSync(tmp,record);
+    mkdirSync(dirname(output),{recursive:true});
+    storeOnce(output,data);
+    console.log(request_id,'complete',output);
+  }
+}
+
+if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const client=new Client({name:'video-director',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],
+      env:{STUDIO_HOME:root,STUDIO_CONFIG:resolve(process.env.STUDIO_CONFIG||'studio.json')}}));
+    await batch(process.argv[2],async(name,args)=>{
+      const r=await client.callTool({name,arguments:args});
+      if(r.isError || !r.structuredContent) throw new Error(r.structuredContent?.error??'MCP 调用失败，请检查原任务。');
+      return r.structuredContent;
+    });
+  } finally { await client.close(); }
+}

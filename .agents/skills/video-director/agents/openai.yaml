@@ -1,0 +1,4 @@
+interface:
+  display_name: "Video Director"
+  short_description: "编排 Flow 动画分镜和旁白，续剪本地工程并导出质检报告"
+  default_prompt: "请用 $video-director 检查已有分镜和音频，按旁白时间轴剪成竖屏短片。"

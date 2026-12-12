@@ -1,3 +1,5 @@
+import { flowRecipe } from './flow.mjs';
+import { existsSync } from 'node:fs';
 import { acquire, Store } from './store.mjs';
 import { resolveJobPlan } from './config.mjs';
 import { Studio } from './studio.mjs';
@@ -30,13 +32,41 @@ export class JobQueue {
   submit(kind,args) {
     if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
     const job=this.db.submit(kind,args,()=>resolveJobPlan(this.config,kind,args));
+    if(kind==='flow_video') flowRecipe(this.config,kind,args,JSON.parse(job.plan));
     this.schedule();
     return view(job);
   }
-  status(id) {
+  status(id,expectedFlow) {
     const job=this.db.get(id);
     if (!job) throw new Error('没有找到这个任务。');
+    if(expectedFlow) {
+      if(job.kind!=='flow_video' || job.args!==JSON.stringify(expectedFlow)) throw new Error('原任务参数不匹配。');
+      flowRecipe(this.config,job.kind,expectedFlow,JSON.parse(job.plan));
+    }
     return view(job);
+  }
+  async inspectFlow(tool,input) {
+    if(this.closing || this.browserClosing || this.worker || this.db.next()) throw new Error('请等队列空闲后检查 Flow。');
+    const inspection=this.studio.inspectFlow(tool,input);
+    this.worker=Promise.allSettled([inspection]);
+    try { return await inspection; }
+    finally { this.worker=undefined; this.schedule(); }
+  }
+  recoverFlow(id,downloadOnly) {
+    const job=this.db.get(id);
+    if(job?.kind!=='flow_video') throw new Error('需要原 Flow 视频任务编号。');
+    if(downloadOnly && job.state==='complete') {
+      if(this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
+      const {path,browserResult}=JSON.parse(job.result);
+      if(existsSync(path)) return view(job);
+      if(!browserResult?.clip_id) throw new Error('原任务缺少已确认的视频 ID，无法补下载。');
+      this.db.set(id,'download_queued',{browserResult});
+      this.schedule();
+      return this.status(id);
+    }
+    if(downloadOnly && job.state!=='complete' && !JSON.parse(job.result??'{}').browserResult?.clip_id)
+      throw new Error('缺少已确认的视频 ID，请先核对原任务。');
+    return this.retryDownload(id);
   }
   retryDownload(id) {
     if (this.closing || this.browserClosing) throw new Error('MCP 或 Chrome 正在关闭。');
@@ -71,18 +101,22 @@ export class JobQueue {
       try {
         const args=JSON.parse(job.args);
         const plan=JSON.parse(job.plan);
-        const result=retry
+        const confirm=confirmed=>{
+          browserResult=confirmed;
+          this.db.set(job.id,'submitted',{browserResult});
+        };
+        const result=retry && job.kind==='flow_video'
+          ? await this.studio.runFlowJob(job,args,plan,undefined,stage,confirm,browserResult)
+          : retry
           ? await this.studio.retryDownload(job,args,plan,browserResult,stage)
-          : await this.studio.run(job,args,plan,this.db,()=>{
+          : await this.studio.run(job,args,plan,this.db,proof=>{
             if (this.closing) throw new Error('MCP 正在关闭，未提交生成。');
-            this.db.set(job.id,'submitted');
+            if(proof) confirm(proof);
+            else this.db.set(job.id,'submitted');
             submitted=true;
-          },stage,confirmed=>{
-            browserResult=confirmed;
-            this.db.set(job.id,'submitted',{browserResult});
-          });
+          },stage,confirm);
         stage('complete');
-        this.db.set(job.id,'complete',{...result,timings_ms:timings});
+        this.db.set(job.id,'complete',{...result,...(job.kind==='flow_video'?{browserResult}:{}),timings_ms:timings});
       } catch (error) {
         const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
           ? error.message : '网页控件或浏览器操作未完成，请检查当前页面。';

@@ -134,3 +134,50 @@ test('外部 Chrome 不会被默认关闭；明确选择才关闭整个实例',a
     assert.equal(normal,0);
   } finally { await q.close(); await rm(home,{recursive:true,force:true}); }
 });
+
+test('网页检查被关闭打断也释放实例锁',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'relay-close-'));
+  const q=new JobQueue(home,config,launchDouble);
+  let stop;
+  q.studio.inspectFlow=()=>new Promise((_,reject)=>{stop=reject;});
+  const pending=assert.rejects(q.inspectFlow('flow_preflight',{}),/检查中断/);
+  const closing=q.close();
+  await sleep(10);
+  stop(new Error('检查中断'));
+  await pending;
+  await closing;
+  await new JobQueue(home,config,launchDouble).close();
+  await rm(home,{recursive:true,force:true});
+});
+
+test('重启后按原证据核对 Flow，丢失文件可补下载，绝不调用生成',async()=>{
+  const home=await mkdtemp(join(tmpdir(),'relay-flow-'));
+  try {
+    const cfg={flow_video:{ui:'google-flow',calibrated:true,projectUrl:'https://flow.google.com/project/test'}};
+    const db=new Store(home);
+    const input={request_id:'test',model:'lite',duration_seconds:8,aspect_ratio:'9:16'};
+    db.submit('flow_video',input,()=>resolveJobPlan(cfg,'flow_video',input));
+    db.set('test','submitted',{browserResult:{tag:'marker'}});
+    db.close();
+    for(const download of [false,true]) {
+      const q=new JobQueue(home,cfg,launchDouble);
+      try {
+        q.studio.run=()=>assert.fail('不应生成');
+        q.studio.runFlowJob=async(job,args,plan,mark,stage,confirm,proof)=>{
+          assert.equal(proof.tag,'marker');
+          assert.equal(Boolean(proof.clip_id),download);
+          confirm({...proof,clip_id:'same'});
+          return {clip_id:'same',path:join(home,'missing.mp4')};
+        };
+        assert.equal(q.status('test',input).job_id,'test');
+        assert.throws(()=>q.status('test',{...input,model:'other'}),/参数不匹配/);
+        if(!download) assert.throws(()=>q.recoverFlow('test',true),/缺少/);
+        q.recoverFlow('test',download);
+        await q.worker;
+        assert.equal(q.status('test').status,'complete');
+        assert.equal(q.status('test').result.browserResult,undefined);
+        assert.equal(JSON.parse(q.db.get('test').result).browserResult.clip_id,'same');
+      } finally {await q.close();}
+    }
+  } finally {await rm(home,{recursive:true,force:true});}
+});
