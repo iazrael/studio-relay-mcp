@@ -1,8 +1,14 @@
+import contextlib
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import release
+import videokit
 
 
 class ReleaseTest(unittest.TestCase):
@@ -28,6 +34,49 @@ class ReleaseTest(unittest.TestCase):
         del project['target_lufs']
         with self.assertRaisesRegex(ValueError, 'target_lufs'):
             release.preflight(project)
+
+
+    def test_render_shape_and_identity(self):
+        edit = dict(preset='standard')
+        original = dict(sha256='original')
+        report = dict(width=1080, height=1920, fps='30000/1000', sha256='original')
+        self.assertTrue(release.verify_render(edit, original, report))
+        self.assertFalse(release.verify_render(edit, {}, report))
+        with self.assertRaisesRegex(ValueError, '指纹不一致'):
+            release.verify_render(edit, original, dict(report, sha256='replaced'))
+        with self.assertRaisesRegex(ValueError, '尺寸或帧率'):
+            release.verify_render(edit, original, dict(report, fps='24/1'))
+
+
+class WatermarkTest(unittest.TestCase):
+    def batch(self, profiles, logos=()):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in logos:
+                (root/name).touch()
+            config = root/'watermarks.json'
+            config.write_text(json.dumps(profiles), encoding='utf8')
+            args = SimpleNamespace(path=root/'film.mp4', config=config, all=True,
+                                   platform=None, seed=42, output=root/'out', preview=False)
+            probe = dict(video=2, width=1080, height=1920)
+            with patch.object(videokit, 'probe', return_value=probe), patch.object(videokit, 'run') as run, \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                videokit.watermark(args)
+            return [call.args[-1] for call in run.call_args_list]
+
+    def test_same_id_does_not_merge_different_text_or_opacity(self):
+        base = dict(id='same', name='Brand', moving_opacity=.2)
+        self.assertEqual(self.batch(dict(a=base, b=dict(base, name='Other'),
+                                         c=dict(base, moving_opacity=.6), d=base)),
+                         ['a.mp4', 'b.mp4', 'c.mp4'])
+
+    def test_same_id_does_not_merge_different_logos_or_positions(self):
+        base = dict(id='same', logo='a.png')
+        self.assertEqual(self.batch(dict(a=base, b=dict(base, logo='b.png'),
+                                         c=dict(base, logo_position='bottom-left'),
+                                         d=dict(base, brand_opacity=.9), e=base),
+                                    logos=('a.png', 'b.png')),
+                         ['a.mp4', 'b.mp4', 'c.mp4', 'd.mp4'])
 
 
 if __name__ == '__main__':

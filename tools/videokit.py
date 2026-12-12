@@ -40,6 +40,14 @@ def save(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as src:
+        for chunk in iter(lambda: src.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def number(value, low, high):
     require(type(value) in (int, float) and low <= value <= high, f'数值超出范围 {low}..{high}，收到 {value!r}')
     return value
@@ -145,6 +153,7 @@ def validate(path, out):
     run(FF, '-v', 'error', '-n', '-i', path, '-vf',
         f"fps={16/info['video']},scale=200:-2,tile=4x4", '-frames:v', '1', '-update', '1', out/'review.jpg')
     require((out/'review.jpg').is_file(), '未生成审片图')
+    info['sha256'] = sha256_file(path)
     save(out/'report.json', info)
     return info
 
@@ -173,7 +182,7 @@ def render(file, out, preset, interpolate):
         source = asset(shot['source'])
         info = probe(source)
         require(info['video'], '镜头缺少视频')
-        inputs.append(dict(id=shot['id'], sha256=hashlib.sha256(source.read_bytes()).hexdigest(), **info))
+        inputs.append(dict(id=shot['id'], sha256=sha256_file(source), **info))
         a = number(shot.get('source_in', 0), 0, info['video'])
         b = number(shot.get('source_out', info['video']), a+.01, info['video'])
         rate = (b-a)/t
@@ -201,7 +210,7 @@ def render(file, out, preset, interpolate):
             continue
         path = asset(p[name])
         audio = probe(path)['audio']
-        inputs.append(dict(track=name, sha256=hashlib.sha256(path.read_bytes()).hexdigest(), duration=audio))
+        inputs.append(dict(track=name, sha256=sha256_file(path), duration=audio))
         require(audio and (name != 'voiceover' or audio <= duration+.02), '缺少音频或会截断旁白')
         cmd += ['-i', path]
         gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
@@ -319,12 +328,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                              + rf'{{\an7\pos(48,160){alpha}}}{label}')
                 continue
             lines.extend(moving_watermark(label, opacity, bottom, duration, seed))
+        script = '\n'.join(lines)+'\n'
+        # A shared moving ID is not enough: stationary text, logo and opacity can differ.
         if moving:
-            owner = owners.setdefault((p['id'], position if logo else None), platform)
+            key = (logo, position if logo else None, brand if logo else None, script)
+            owner = owners.setdefault(key, platform)
             if owner != platform:
-                print(f'{platform} 与 {owner} 的移动 ID 和 Logo 位置相同，共用 {owner} 输出', file=sys.stderr)
+                print(f'{platform} 与 {owner} 的水印完全一致，共用 {owner} 输出', file=sys.stderr)
                 continue
-        plans[platform] = logo, position, brand, '\n'.join(lines)+'\n'
+        plans[platform] = logo, position, brand, script
 
     if args.output:
         out = args.output

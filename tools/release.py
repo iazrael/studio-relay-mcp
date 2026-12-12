@@ -1,13 +1,13 @@
 """Offline checks and publication artwork for vertical VideoKit projects."""
 import argparse
-import hashlib
+from fractions import Fraction
 import json
 from pathlib import Path
 import re
 import subprocess
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from videokit import FF, number, require, validate
+from videokit import FF, PRESETS, number, require, sha256_file, validate
 
 
 def preflight(p):
@@ -52,6 +52,16 @@ def cover(args):
         ImageOps.fit(image, (1080, height)).save(args.out/f'裁切-{height}.jpg', quality=92)
 
 
+def verify_render(edit, original, report):
+    width, fps = PRESETS[edit['preset']]
+    require((report['width'], report['height']) == (width, width*16//9) and
+            Fraction(report['fps']) == fps, '成片尺寸或帧率与渲染预设不符')
+    expected_hash = original.get('sha256')
+    if expected_hash is not None:
+        require(report['sha256'] == expected_hash, '成片与渲染时的指纹不一致')
+    return expected_hash is not None
+
+
 def audit(args):
     edit = json.loads((args.render/'edit.json').read_text(encoding='utf8'))
     p = edit['project']
@@ -62,10 +72,13 @@ def audit(args):
     for name, record in zip(files, edit['inputs'], strict=True):
         path = (root/name).resolve()
         require(path.is_relative_to(root) and path.is_file(), '素材路径无效 '+name)
-        require(hashlib.sha256(path.read_bytes()).hexdigest() == record['sha256'], '素材变化 '+name)
+        require(sha256_file(path) == record['sha256'], '素材变化 '+name)
     film = args.render/'film.mp4'
+    receipt = args.render/'report.json'
+    original = json.loads(receipt.read_text(encoding='utf8')) if receipt.is_file() else {}
     args.out.mkdir()
     report = validate(film, args.out)
+    matched = verify_render(edit, original, report)
     require(not report['review'] and abs(report['video']-p['shots'][-1]['end']) <= .1, '请复核技术报告')
     require(abs(float(report['loudness'])-p['target_lufs']) <= 1 and
             float(report['peak']) <= p.get('peak_db', -1.5)+.1, '响度或峰值超出容差')
@@ -85,7 +98,10 @@ def audit(args):
             sheet.paste(Image.frombytes('RGB', (180, 320), data), (180*col, y))
         if i % 6 == 5 or i == len(p['shots'])-1:
             sheet.save(args.out/f'角色审查-{i//6+1}.jpg', quality=94)
-    print('技术检查通过。角色、动作、事实、音色与裁切仍需人工复核。')
+    if matched:
+        print('技术检查通过。角色、动作、事实、音色与裁切仍需人工复核。')
+    else:
+        print('基础技术检查通过；旧渲染缺少成片指纹，未验证文件身份。仍需人工复核。')
 
 
 if __name__ == '__main__':
