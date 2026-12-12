@@ -19,6 +19,20 @@ function clip(path) {
   execFileSync(ff,['-v','error','-f','lavfi','-i','testsrc2=s=180x320:r=24:d=1','-c:v','libx264',path]);
 }
 
+test('首次入库核对 MCP 指纹，拒绝可解码但内容不符的视频',{skip:!filters},async t=>{
+  const path=workspace(t), project=path('project.json'), source=path('source.mp4');
+  clip(source);
+  const flow={request_id:'take',prompt:'one',model:'Lite',duration_seconds:8,aspect_ratio:'9:16'};
+  writeFileSync(project,JSON.stringify({shots:[{source:'assets/take.mp4',flow}]}));
+  const run=sha256=>batch(project,async()=>({job_id:'take',kind:'flow_video',status:'complete',
+    result:{path:source,clip_id:'clip',sha256}}),path('inputs'));
+  await assert.rejects(run('0'.repeat(64)),/指纹/);
+  assert.equal(existsSync(path('assets/take.mp4')),false);
+  assert.equal(JSON.parse(readFileSync(path('jobs/take.json'))).sha256,undefined);
+  await run((await artifactFingerprint(source)).sha256);
+  assert.deepEqual(readFileSync(path('assets/take.mp4')),readFileSync(source));
+});
+
 test('批次中断后仅查询，跳过校验通过的素材，拒绝更换参数或损坏的素材',{skip:!filters},async t=>{
   const path=workspace(t), project=path('project.json');
   const shot={id:'one',source:'assets/take.mp4',flow:{request_id:'take',prompt:'one',model:'Lite',duration_seconds:8,aspect_ratio:'9:16'}};

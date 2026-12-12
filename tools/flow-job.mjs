@@ -32,9 +32,9 @@ export async function runBatchJob(args,previous,call,{now=()=>performance.now(),
   let delay=2500;
   for(;;) {
     if(job.status==='complete') {
-      if(previous?.clip_id && previous.clip_id!==job.result?.clip_id) throw new Error('素材 ID 不符。');
+      if(!job.result?.clip_id || (previous?.clip_id && previous.clip_id!==job.result.clip_id)) throw new Error('素材 ID 不符。');
       if(!previous || !checkOutput || await checkOutput(job.result,previous)) return job;
-      if(downloadRequested || !job.result?.clip_id)
+      if(downloadRequested)
         throw new Error(request_id+' 原产物补下载后仍不可用，请核对原任务。');
       downloadRequested=true;
       job=await invoke('flow_download',{request_id},deadline-now());

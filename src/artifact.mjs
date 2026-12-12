@@ -88,12 +88,17 @@ export async function publishArtifact(tmp,path,{mp4=false,image=false,recovery}=
     // Keep the original or any manually placed file. This name is stable if
     // the browser re-download completes before the SQLite update can commit.
     const ext=extname(path);
-    path=join(dirname(path),basename(path,ext)+'.recovered-'+identity.sha256.slice(0,16)+ext);
-    try { await link(tmp,path); }
-    catch(conflict) {
-      if(conflict.code!=='EEXIST') throw conflict;
-      if(!await matches(path)) throw new Error('补下载路径已存在且内容不同，未覆盖任何文件。');
+    const base=join(dirname(path),basename(path,ext)+'.recovered-'+identity.sha256.slice(0,16));
+    for(let i=0;i<100;i++) {
+      const candidate=base+(i?'-'+i:'')+ext;
+      try { await link(tmp,candidate); }
+      catch(conflict) {
+        if(conflict.code!=='EEXIST') throw conflict;
+        if(!await matches(candidate)) continue;
+      }
+      return {path:candidate,...identity};
     }
+    throw new Error('补下载路径均已占用，未覆盖任何文件。');
   }
   return {path,...identity};
 }

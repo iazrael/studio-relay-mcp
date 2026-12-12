@@ -36,6 +36,20 @@ class ReleaseTest(unittest.TestCase):
             release.preflight(project)
 
 
+    def test_bad_receipt_creates_no_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            args = SimpleNamespace(render=root, out=root/'out', copy=None)
+            (root/'edit.json').write_text(json.dumps(dict(preset='standard', project=dict(shots=[]), inputs=[])))
+            with patch.object(release, 'preflight'), patch.object(release, 'check_copy'), patch.object(release, 'validate') as validate:
+                validate.return_value = dict(width=1080, height=1920, fps='30')
+                for receipt in ([], dict(sha256=None), dict(sha256='bad'), dict(sha256=42)):
+                    (root/'report.json').write_text(json.dumps(receipt))
+                    with self.assertRaisesRegex(ValueError, 'report.json'):
+                        release.audit(args)
+                    self.assertFalse(args.out.exists())
+                validate.assert_not_called()
+
     def test_render_shape_and_identity(self):
         edit = dict(preset='standard')
         original = dict(sha256='original')

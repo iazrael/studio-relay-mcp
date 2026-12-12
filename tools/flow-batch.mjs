@@ -87,10 +87,9 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
       const expected=result?.sha256 ?? receipt.sha256;
       return Boolean(actual && (!expected || actual.sha256===expected));
     }});
-    if(!job.result.clip_id || (prev?.clip_id && prev.clip_id!==job.result.clip_id)) throw new Error('素材 ID 不符。');
     checkVideo(job.result.path);
     const data=readFileSync(job.result.path), sha256=hash(data);
-    if(prev?.sha256 && prev.sha256!==sha256) throw new Error('原结果指纹改变。');
+    if((job.result.sha256!==undefined && job.result.sha256!==sha256) || (prev?.sha256 && prev.sha256!==sha256)) throw new Error('原结果指纹改变。');
     const tmp=record+'.'+process.pid;
     writeFileSync(tmp,JSON.stringify({args,sha256,clip_id:job.result.clip_id},null,2),{flag:'wx'});
     renameSync(tmp,record);

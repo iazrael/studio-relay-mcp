@@ -76,6 +76,10 @@ def audit(args):
     film = args.render/'film.mp4'
     receipt = args.render/'report.json'
     original = json.loads(receipt.read_text(encoding='utf8')) if receipt.is_file() else {}
+    require(isinstance(original, dict), 'report.json 必须是对象')
+    if 'sha256' in original:
+        require(isinstance(original['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', original['sha256']),
+                'report.json 成片指纹格式无效')
     args.out.mkdir()
     report = validate(film, args.out)
     matched = verify_render(edit, original, report)

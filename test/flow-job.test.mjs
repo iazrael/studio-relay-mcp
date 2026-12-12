@@ -16,7 +16,7 @@ test('批次只恢复已核对的待提交或待下载记录，调用一次',asy
         return reply('paused',{resume_action:action});
       }
       if(name==='flow_video') assert.deepEqual(input,args);
-      return reply('complete');
+      return reply('complete',{result:{clip_id:'same'}});
     });
     assert.equal(job.status,'complete');
     assert.deepEqual(calls,['job_status',tool]);
@@ -66,4 +66,8 @@ test('原视频本地丢失或损坏，仅定向补下载一次，不重发生�
   },{checkOutput:()=>false}),/仍不可用/);
   assert.deepEqual(calls,['job_status','flow_download']);
   await assert.rejects(runBatchJob(args,{clip_id:'other'},async()=>result('bad'),{checkOutput:()=>assert.fail()}),/素材 ID 不符/);
+});
+
+test('批次拒绝缺少素材 ID 的完成结果',async()=>{
+  await assert.rejects(runBatchJob(args,null,async()=>reply('complete',{result:{}})),/素材 ID 不符/);
 });

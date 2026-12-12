@@ -51,6 +51,15 @@ test('补取输出事件重放时复用同名指纹文件，绝不覆盖原文�
   assert.deepEqual(await readFile(raw),altered);
   assert.deepEqual(await readFile(recovered.path),sample);
   assert.deepEqual(await publishArtifact(fresh,raw,{mp4:true,recovery:fingerprint}),recovered);
+  // Simulate a new browser download after the first hard link was damaged.
+  await writeFile(recovered.path,'damaged');
+  const next=join(dir,'next');
+  await writeFile(next,sample);
+  const again=await publishArtifact(next,raw,{mp4:true,recovery:fingerprint});
+  assert.deepEqual(await readFile(raw),altered);
+  assert.equal(await readFile(recovered.path,'utf8'),'damaged');
+  assert.deepEqual(await readFile(again.path),sample);
+  assert.deepEqual(await publishArtifact(next,raw,{mp4:true,recovery:fingerprint}),again);
 });
 
 test('同一任务同时补取只排一次，恢复后再次查询不打开浏览器',async t=>{
