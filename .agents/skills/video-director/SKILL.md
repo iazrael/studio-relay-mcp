@@ -39,3 +39,24 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 - 历史变化时等待页面稳定并核对上一轮身份，无法解释则停。
 - 已提交或状态未知的任务禁止换号或重按生成。AI Studio 先查 job_status，有 download_retryable 才用 job_retry_download。Flow 使用上文原号恢复流程。素材身份变化时停止。
 - 权限拒绝、配额不足、限流或异常活动时暂停同平台任务，记录页面提示和状态，尊重平台等待要求。人工确认解除后重启 MCP，先核对原号。暂停只保存在当前进程内。blocked 且确认从未提交的任务，修正原因并核对预算后才可另建任务。
+
+## 平台水印交付
+
+保留无水印母版。已配置发布平台时，从母版另导出对应版本。使用带 libass 的 FFmpeg，优先选旁边有同名 VideoKit ASS 字幕的 9:16 母版。移动层按最靠上的字幕位置留出空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
+
+本机共用 projects/watermarks.json（不入 Git），也可用 --config 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。未设 logo 时使用 name 作为固定文字。id 单独填写平台 ID，保留 @ 等需要展示的前缀，单层不透明度设为 0 可关闭该层。示例仅展示格式。
+
+```json
+{
+  "wechat": {"logo":"品牌/logo.png","name":"视频号名称","id":"@视频号ID","brand_opacity":0.94,"moving_opacity":0.18},
+  "douyin": {"name":"抖音名称","id":"@抖音号"}
+}
+```
+
+```sh
+python3 tools/videokit.py watermark film/final-1/film.mp4 --platform wechat --preview
+python3 tools/videokit.py watermark film/final-1/film.mp4 --platform wechat
+python3 tools/videokit.py watermark film/final-1/film.mp4 --all
+```
+
+--all 按启用的移动 ID 去重。ID 相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。默认每次在母版旁新建目录，也可在母版路径后指定新目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。

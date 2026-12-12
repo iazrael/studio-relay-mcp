@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
@@ -229,6 +231,111 @@ STYLES = {
 }
 
 
+def watermark(args):
+    source = args.path.resolve()
+    info = probe(source)
+    require(info['video'] and info['width']*16 == info['height']*9, '需要 9:16 竖屏母版')
+    profiles = json.loads(args.config.read_text(encoding='utf8'))
+    require(isinstance(profiles, dict) and profiles, '水印配置需要平台对象')
+    require(args.all or args.platform in profiles, '未配置该平台')
+    digest = hashlib.sha256()
+    with source.open('rb') as f:
+        for block in iter(lambda: f.read(1024*1024), b''):
+            digest.update(block)
+    duration = info['video']
+    # VideoKit captions use bottom-centred ASS positions in 1080x1920 coordinates.
+    ass = source.with_suffix('.ass')
+    bottom = 1360
+    if ass.exists():
+        positions = re.findall(r'Dialogue: 0,.*?\\pos\(540,([\d.]+)\)', ass.read_text(encoding='utf8'))
+        if positions:
+            bottom = min(bottom, int(min(map(float, positions)))-220)
+    plans = {}
+    owners = {}
+    for platform in (profiles if args.all else [args.platform]):
+        p = profiles[platform]
+        require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', platform) and isinstance(p, dict), '平台名或配置无效')
+        require(set(p) <= {'name', 'id', 'logo', 'brand_opacity', 'moving_opacity'}, '未知水印字段')
+        brand = number(p.get('brand_opacity', .55), 0, 1)
+        moving = number(p.get('moving_opacity', .16), 0, 1)
+        logo = None
+        if brand and 'logo' in p:
+            require(isinstance(p['logo'], str), 'logo 需为 PNG 路径')
+            logo = (args.config.parent/p['logo']).resolve()
+            require(logo.is_file() and logo.suffix.lower() == '.png', f'需要 PNG 品牌图 {logo}')
+        require(brand or moving, '至少启用一层水印')
+        require(not moving or bottom >= 480, '字幕位置过高，移动区域不足')
+        font = 'PingFang SC' if sys.platform == 'darwin' else 'Noto Sans CJK SC'
+        lines = [f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Mark,{font},40,&H00FFFFFF,&H00FFFFFF,&H00132234,&H00132234,-1,0,0,0,100,100,1,0,1,1.4,0,5,0,0,0,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
+        for field, opacity in [('name', brand), ('id', moving)]:
+            if not opacity or (field == 'name' and logo):
+                continue
+            label = p.get(field)
+            require(isinstance(label, str) and label.strip() and len(label) <= 12 and
+                    not re.search(r'[{}\\\x00-\x1f]', label), f'{platform}.{field} 需为 1–12 个有效字符')
+            alpha = rf'\alpha&H{round(255*(1-opacity)):02X}&'
+            if field == 'name':
+                lines.append(f'Dialogue: 1,{stamp(0)},{stamp(duration)},Mark,,0,0,0,,'
+                             + rf'{{\an7\pos(48,160){alpha}}}{label}')
+                continue
+            rng = random.Random(digest.digest())
+            margin = max(220, len(label)*27)
+            x, y, start = margin, rng.randint(400, bottom), 0
+            while start < duration:
+                interval = rng.randint(6, 10)
+                end = min(duration, start+interval)
+                nx = 1080-x
+                ny = rng.randint(400, bottom)
+                if end-start < 6:
+                    fraction = (end-start)/interval
+                    nx = round(x+(nx-x)*fraction)
+                    ny = round(y+(ny-y)*fraction)
+                lines.append(f'Dialogue: 0,{stamp(start)},{stamp(end)},Mark,,0,0,0,,'
+                             + rf'{{\fs48\move({x},{y},{nx},{ny}){alpha}}}{label}')
+                x, y, start = nx, ny, end
+        if moving:
+            owner = owners.setdefault(p['id'], platform)
+            if owner != platform:
+                print(f'{platform} 与 {owner} 的移动 ID 相同，共用 {owner} 输出', file=sys.stderr)
+                continue
+        plans[platform] = logo, brand, '\n'.join(lines)+'\n'
+
+    if args.output:
+        out = args.output
+        out.mkdir(parents=True)
+    else:
+        out = Path(tempfile.mkdtemp(prefix='watermarked-', dir=source.parent))
+    for platform, (logo, brand, script) in plans.items():
+        (out/f'{platform}.ass').write_text(script, encoding='utf8')
+        cmd = [FF, '-v', 'error', '-n', '-i', source]
+        graph = f'[0:V:0]ass={platform}.ass'
+        if logo:
+            cmd += ['-i', logo]
+            width = round(info['width']*.30)
+            graph = (f'[1:v]scale={width}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={brand}[logo];'
+                     + graph + '[video];[video][logo]overlay=W*0.04:H*0.012')
+        if args.preview:
+            graph += f',fps={4/duration},scale=540:-2,tile=2x2'
+        cmd += ['-filter_complex', graph+'[out]', '-map', '[out]']
+        if args.preview:
+            cmd += ['-frames:v', '1', '-update', '1', f'{platform}.jpg']
+        else:
+            cmd += ['-map', '0:a?', '-c:a', 'copy', '-c:v', 'libx264',
+                    '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+                    f'{platform}.mp4']
+        run(*cmd, cwd=out)
+        print(out/cmd[-1])
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest='command', required=True)
@@ -245,7 +352,17 @@ def main():
         if name == 'align':
             sub.add_argument('--words', type=Path, required=True)
             sub.add_argument('--voice', type=Path, required=True)
+    sub = commands.add_parser('watermark')
+    sub.add_argument('path', type=Path)
+    sub.add_argument('output', type=Path, nargs='?')
+    sub.add_argument('--config', type=Path, default=Path('projects/watermarks.json'))
+    sub.add_argument('--preview', action='store_true')
+    platforms = sub.add_mutually_exclusive_group(required=True)
+    platforms.add_argument('--platform')
+    platforms.add_argument('--all', action='store_true')
     args = cli.parse_args()
+    if args.command == 'watermark':
+        return watermark(args)
     if args.command == 'init':
         args.path.mkdir(parents=True)
         (args.path/'assets').mkdir()

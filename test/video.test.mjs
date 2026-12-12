@@ -103,3 +103,59 @@ test('首帧副本保留原图，透明 PNG 禁止转 JPEG',{skip:!filters},asyn
   assert.equal(readFileSync(path('inputs/'+file)).readUInt16BE(),0xffd8);
   assert.deepEqual(data,readFileSync(path('ref.png')));
 });
+
+test('水印按平台分层，从同一母版重复导出保持轨迹并避开字幕',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t), source=path('film.mp4'), config=path('marks.json');
+  clip(source);
+  writeFileSync(path('film.ass'), 'Dialogue: 0,0:00:00.00,0:00:01.00,Main,,0,0,0,,{\\pos(540,800)}字幕');
+  writeFileSync(config,JSON.stringify({wechat:{name:'账号',id:'@账号'},other:{name:'Other',moving_opacity:0}}));
+  const exportMarks=(dir,...args)=>kit('watermark',source,path(dir),'--config',config,...args);
+  exportMarks('batch','--all');
+  exportMarks('preview','--platform','wechat','--preview');
+  const script=readFileSync(path('batch/wechat.ass'),'utf8');
+  assert.equal(script,readFileSync(path('preview/wechat.ass'),'utf8'));
+  assert.match(script,/@账号/);
+  const move=script.match(/\\move\(\d+,(\d+),\d+,(\d+)\)/);
+  assert.ok(Number(script.match(/\\move\(\d+,\d+,(\d+)/)[1])<340);
+  const repeat=()=>kit('watermark',source,'--config',config,'--platform','wechat').trim();
+  const first=repeat(), second=repeat();
+  assert.ok(first!==second && existsSync(first) && existsSync(second));
+  assert.ok(+move[1]<=580 && +move[2]<=580);
+  assert.doesNotMatch(readFileSync(path('batch/other.ass'),'utf8'),/\\move/);
+  assert.ok(existsSync(path('preview/wechat.jpg')));
+  assert.equal(JSON.parse(kit('probe',path('batch/wechat.mp4'))).width,180);
+  assert.throws(()=>exportMarks('batch','--all'),/FileExistsError/);
+  assert.throws(()=>exportMarks('bad','--platform','unknown'),/未配置/);
+  writeFileSync(config,JSON.stringify({wechat:{name:'bad{tag}',id:'id'}}));
+  assert.throws(()=>exportMarks('bad','--all'),/有效字符/);
+  assert.ok(!existsSync(path('bad')));
+});
+
+test('透明品牌图替代固定名称，移动层使用独立平台 ID',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t), config=path('profiles.json');
+  clip(path('film.mp4'));
+  writeFileSync(config,JSON.stringify({demo:{logo:'brand.png',name:'固定名称',id:'@channel'}}));
+  const render=(dir,...args)=>kit('watermark',path('film.mp4'),path(dir),'--config',config,'--all',...args);
+  assert.throws(()=>render('out'),/需要 PNG/);
+  execFileSync(ff,['-v','error','-f','lavfi','-i','color=orange@0.8:s=180x60,format=rgba','-frames:v','1',path('brand.png')]);
+  render('out');
+  render('preview','--preview');
+  const script=readFileSync(path('out/demo.ass'),'utf8');
+  assert.match(script,/@channel/);
+  assert.doesNotMatch(script,/固定名称/);
+  assert.equal(JSON.parse(kit('probe',path('out/demo.mp4'))).video,1);
+  assert.ok(existsSync(path('preview/demo.jpg')));
+});
+
+test('批量按移动 ID 去重，保留不同 ID 和单平台导出',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t), source=path('film.mp4'), config=path('marks.json');
+  clip(source);
+  writeFileSync(config,JSON.stringify({
+    first:{name:'A',id:'@same'},second:{name:'B',id:'@same'},third:{name:'A',id:'@other'}
+  }));
+  kit('watermark',source,path('batch'),'--config',config,'--all');
+  assert.ok(existsSync(path('batch/first.mp4')) && existsSync(path('batch/third.mp4')));
+  assert.ok(!existsSync(path('batch/second.mp4')));
+  kit('watermark',source,path('single'),'--config',config,'--platform','second');
+  assert.ok(existsSync(path('single/second.mp4')));
+});
