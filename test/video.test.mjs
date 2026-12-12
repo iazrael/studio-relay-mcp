@@ -104,23 +104,28 @@ test('首帧副本保留原图，透明 PNG 禁止转 JPEG',{skip:!filters},asyn
   assert.deepEqual(data,readFileSync(path('ref.png')));
 });
 
-test('水印按平台分层，从同一母版重复导出保持轨迹并避开字幕',{skip:!filters.includes(' ass ')},t=>{
+test('水印按平台分层，相同种子复现轨迹并避开字幕',{skip:!filters.includes(' ass ')},t=>{
   const path=workspace(t), source=path('film.mp4'), config=path('marks.json');
   clip(source);
   writeFileSync(path('film.ass'), 'Dialogue: 0,0:00:00.00,0:00:01.00,Main,,0,0,0,,{\\pos(540,800)}字幕');
   writeFileSync(config,JSON.stringify({wechat:{name:'账号',id:'@账号'},other:{name:'Other',moving_opacity:0}}));
   const exportMarks=(dir,...args)=>kit('watermark',source,path(dir),'--config',config,...args);
   exportMarks('batch','--all');
-  exportMarks('preview','--platform','wechat','--preview');
+  const seed=readFileSync(path('batch/seed.txt'),'utf8').trim();
+  exportMarks('preview','--platform','wechat','--preview','--seed',seed);
   const script=readFileSync(path('batch/wechat.ass'),'utf8');
   assert.equal(script,readFileSync(path('preview/wechat.ass'),'utf8'));
   assert.match(script,/@账号/);
-  const move=script.match(/\\move\(\d+,(\d+),\d+,(\d+)\)/);
-  assert.ok(Number(script.match(/\\move\(\d+,\d+,(\d+)/)[1])<340);
+  const moves=[...script.matchAll(/\\move\((\d+),(\d+),(\d+),(\d+)\)/g)];
+  assert.equal(moves.length,10);
+  for (const [,x,y,nx,ny] of moves) {
+    assert.ok(+x>=220 && +nx<=860 && +y>=400 && +ny<=580);
+  }
   const repeat=()=>kit('watermark',source,'--config',config,'--platform','wechat').trim();
   const first=repeat(), second=repeat();
   assert.ok(first!==second && existsSync(first) && existsSync(second));
-  assert.ok(+move[1]<=580 && +move[2]<=580);
+  const track=file=>readFileSync(file.replace(/mp4$/,'ass'),'utf8');
+  assert.notEqual(track(first),track(second));
   assert.doesNotMatch(readFileSync(path('batch/other.ass'),'utf8'),/\\move/);
   assert.ok(existsSync(path('preview/wechat.jpg')));
   assert.equal(JSON.parse(kit('probe',path('batch/wechat.mp4'))).width,180);
@@ -158,4 +163,26 @@ test('批量按移动 ID 去重，保留不同 ID 和单平台导出',{skip:!fil
   assert.ok(!existsSync(path('batch/second.mp4')));
   kit('watermark',source,path('single'),'--config',config,'--platform','second');
   assert.ok(existsSync(path('single/second.mp4')));
+});
+
+test('曲线跨多次转向及短尾段保持时间、位置和透明度连续',()=>{
+  const script=execFileSync('python3',['-B','-c',
+    "from tools.videokit import moving_watermark; print(*moving_watermark('ID',.18,480,32.03,42),sep='\\n')"
+  ],{encoding:'utf8'});
+  let last, time='0:00:00.00';
+  const levels=new Set();
+  for (const line of script.trim().split('\n')) {
+    const [,start,end]=line.split(',');
+    assert.equal(start,time);
+    assert.ok(end>start);
+    time=end;
+    const [,x,y,nx,ny,a,b]=line.match(/\\move\((\d+),(\d+),(\d+),(\d+)\)\\alpha&H(..)&\\t\(\\alpha&H(..)&\)/);
+    if (last) assert.deepEqual([x,y,a],last);
+    last=[nx,ny,b];
+    assert.ok(+nx>=220 && +nx<=860 && +ny>=400 && +ny<=480);
+    assert.ok(parseInt(b,16)>=199 && parseInt(b,16)<=219);
+    levels.add(b);
+  }
+  assert.equal(time,'0:00:32.03');
+  assert.ok(levels.size>1);
 });

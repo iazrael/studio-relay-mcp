@@ -231,6 +231,37 @@ STYLES = {
 }
 
 
+def moving_watermark(label, opacity, bottom, duration, seed):
+    rng = random.Random(seed)
+    margin = max(220, len(label)*27)
+    spread = min(.04, opacity/2, 1-opacity)
+
+    def point():
+        return (rng.randint(margin, 1080-margin), rng.randint(400, bottom),
+                255*(1-rng.uniform(opacity-spread, opacity+spread)))
+
+    # Join quadratic Bézier arcs at midpoints. Convex interpolation keeps the
+    # entire curve inside the safe rectangle, including short final segments.
+    start, control = point(), point()
+    tick, stop = 0, round(duration*100)
+    x, y, alpha = map(round, start)
+    while tick < stop:
+        target = point()
+        end = tuple((a+b)/2 for a, b in zip(control, target))
+        interval = rng.randint(300, 900)
+        origin = tick
+        while tick < min(origin+interval, stop):
+            next_tick = min(tick+10, origin+interval, stop)
+            t = (next_tick-origin)/interval
+            t = t*t*(3-2*t)
+            nx, ny, na = (round((1-t)**2*a+2*(1-t)*t*b+t*t*c)
+                          for a, b, c in zip(start, control, end))
+            yield (f'Dialogue: 0,{stamp(tick/100)},{stamp(next_tick/100)},Mark,,0,0,0,,'
+                   + rf'{{\fs48\move({x},{y},{nx},{ny})\alpha&H{alpha:02X}&\t(\alpha&H{na:02X}&)}}{label}')
+            tick, x, y, alpha = next_tick, nx, ny, na
+        start, control = end, target
+
+
 def watermark(args):
     source = args.path.resolve()
     info = probe(source)
@@ -238,10 +269,7 @@ def watermark(args):
     profiles = json.loads(args.config.read_text(encoding='utf8'))
     require(isinstance(profiles, dict) and profiles, '水印配置需要平台对象')
     require(args.all or args.platform in profiles, '未配置该平台')
-    digest = hashlib.sha256()
-    with source.open('rb') as f:
-        for block in iter(lambda: f.read(1024*1024), b''):
-            digest.update(block)
+    seed = args.seed if args.seed is not None else int.from_bytes(os.urandom(8), 'big')
     duration = info['video']
     # VideoKit captions use bottom-centred ASS positions in 1080x1920 coordinates.
     ass = source.with_suffix('.ass')
@@ -287,21 +315,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                 lines.append(f'Dialogue: 1,{stamp(0)},{stamp(duration)},Mark,,0,0,0,,'
                              + rf'{{\an7\pos(48,160){alpha}}}{label}')
                 continue
-            rng = random.Random(digest.digest())
-            margin = max(220, len(label)*27)
-            x, y, start = margin, rng.randint(400, bottom), 0
-            while start < duration:
-                interval = rng.randint(6, 10)
-                end = min(duration, start+interval)
-                nx = 1080-x
-                ny = rng.randint(400, bottom)
-                if end-start < 6:
-                    fraction = (end-start)/interval
-                    nx = round(x+(nx-x)*fraction)
-                    ny = round(y+(ny-y)*fraction)
-                lines.append(f'Dialogue: 0,{stamp(start)},{stamp(end)},Mark,,0,0,0,,'
-                             + rf'{{\fs48\move({x},{y},{nx},{ny}){alpha}}}{label}')
-                x, y, start = nx, ny, end
+            lines.extend(moving_watermark(label, opacity, bottom, duration, seed))
         if moving:
             owner = owners.setdefault(p['id'], platform)
             if owner != platform:
@@ -314,6 +328,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         out.mkdir(parents=True)
     else:
         out = Path(tempfile.mkdtemp(prefix='watermarked-', dir=source.parent))
+    (out/'seed.txt').write_text(f'{seed}\n', encoding='utf8')
     for platform, (logo, brand, script) in plans.items():
         (out/f'{platform}.ass').write_text(script, encoding='utf8')
         cmd = [FF, '-v', 'error', '-n', '-i', source]
@@ -356,6 +371,7 @@ def main():
     sub.add_argument('path', type=Path)
     sub.add_argument('output', type=Path, nargs='?')
     sub.add_argument('--config', type=Path, default=Path('projects/watermarks.json'))
+    sub.add_argument('--seed', type=int, help='复用输出目录 seed.txt 中的随机种子')
     sub.add_argument('--preview', action='store_true')
     platforms = sub.add_mutually_exclusive_group(required=True)
     platforms.add_argument('--platform')
