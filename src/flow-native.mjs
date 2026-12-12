@@ -1,0 +1,472 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const wait=7000;
+const agent='button[aria-label="Flow Agent"]';
+const editor='.ProseMirror[aria-label="What do you want to create?"]';
+const header='button[aria-label="Settings trigger"]';
+const panel='.cdk-overlay-pane:has(button[role="radio"] .toggle-text:text-is("Video"))';
+const card='flow-grid-tile-container:has(flow-video-tile)';
+const download='button[aria-label="Download media"]';
+const timeline='flow-scene-timeline';
+const clipBody='.clip-body';
+const blocker='[role="dialog"], mat-dialog-container, mat-snack-bar-container';
+const text=s=>String(s??'').trim().replace(/\r\n/g,'\n');
+const compact=s=>text(s).replace(/\s+/g,' ');
+const vis=(p,s)=>p.locator(s).filter({visible:true});
+async function one(p,s) {
+  const loc=vis(p,s);
+  await loc.first().waitFor({timeout:wait});
+  if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+s+'。');
+  return loc;
+}
+const click=el=>el.click({timeout:wait});
+const bodyText=(el)=>el.innerText({timeout:wait});
+async function until(callback,{timeoutMs=wait,signal,error}={}) {
+  const deadline=Date.now()+timeoutMs;
+  do {
+    signal?.throwIfAborted();
+    const value=await callback();
+    if(value) return value;
+    await sleep(120,undefined,{signal});
+  } while (Date.now()<deadline);
+  throw new Error(error);
+}
+const item=(page,name)=>page.getByRole('menuitem',{name});
+const button=(page,name)=>page.getByRole('button',{name,exact:true});
+function projectPath(r) { return new URL(r.url).pathname.replace(/\/$/,''); }
+export function nativeRoute(page,r,kind) {
+  const url=URL.parse(page.url());
+  if (url?.hostname==='accounts.google.com') throw new Error('请在专用 Chrome 手动登录 Flow。');
+  if (!url || url.origin!==new URL(r.url).origin || url.username || url.password) throw new Error('Flow 页面离开指定项目。');
+  const path=projectPath(r), parts=url.pathname.replace(/\/$/,'').slice(path.length).split('/');
+  if(!url.pathname.startsWith(path+'/') || parts.length!==3 || parts[1]!==kind || !/^[a-z0-9_-]+$/i.test(parts[2]))
+    throw new Error('Flow 未打开指定项目内的'+(kind==='scene'?'场景':'视频')+'。');
+  return parts[2];
+}
+async function assertProject(page,r) {
+  const u=URL.parse(page.url());
+  if (u?.origin!==new URL(r.url).origin || u.pathname.replace(/\/$/,'')!==projectPath(r)) throw new Error('Flow 页面离开指定项目。');
+  await checkBlocker(page);
+}
+async function checkBlocker(page) {
+  if (await vis(page,blocker).filter({hasText:/Rights to use|Permission denied|Sign in|Not enough credits|Verify|Generation failed/i}).count()) throw new Error('Flow 显示验证、使用权确认、权限或额度提示，请在网页核对。');
+}
+async function ordinaryEditor(page,r) {
+  await assertProject(page,r);
+  const toggle=await one(page,agent);
+  if (await toggle.getAttribute('aria-pressed')==='true') await click(toggle);
+  const prompt=await one(page,editor);
+  if (await toggle.getAttribute('aria-pressed')!=='false') throw new Error('Flow Agent 未关闭。');
+  return prompt;
+}
+function checked(scope,value) {
+  return vis(scope,'button[role="radio"][aria-checked="true"] .toggle-text').filter({hasText:new RegExp('^'+value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$','i')});
+}
+async function choose(scope,value) {
+  if (await checked(scope,value).count()===1) return;
+  const choice=vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+value+'$','i')});
+  if (await choice.count()!==1 || !await choice.locator('xpath=ancestor::button[1]').isEnabled()) throw new Error('Flow 未提供选项：'+value+'。');
+  await click(choice);
+  await until(()=>checked(scope,value).count().then(n=>n===1),{error:'Flow 未确认选项：'+value+'。'});
+}
+const modelText=async scope=>compact(await bodyText(await one(scope,'.model-select-trigger-content'))).replace(/\s+arrow_drop_down$/,'');
+async function currentSummary(settings) {
+  const summary=compact(await bodyText(settings));
+  const fields=summary.match(/^Video · (\d+p) · (\d+)s crop_(9_16|16_9) x(\d)$/);
+  if(!fields) return null;
+  return {resolution:fields[1],seconds:Number(fields[2]),aspect:fields[3].replace('_',':'),outputs:Number(fields[4])};
+}
+async function generationSettings(page,args,apply) {
+  const settings=await one(page,header);
+  const scope=page.locator(panel);
+  await click(settings);
+  await scope.waitFor({timeout:wait});
+  try{
+    const required=['Video',args.start_frame?'Frames':'Ingredients',args.aspect_ratio,'x1'];
+    if (apply) {
+      await choose(scope,required[0]);
+      const current=await modelText(scope);
+      if(current!==args.model){
+        await click(await one(scope,'button[aria-label="Select model family"]'));
+        const choice=item(page,args.model);
+        await choice.first().waitFor({timeout:wait});
+        if (await choice.count()!==1) throw new Error('Flow 未提供模型：'+args.model+'。');
+        await click(choice);
+        await until(async()=>await modelText(scope)===args.model,{error:'Flow 未确认请求的模型。'});
+      }
+      for(const value of required.slice(1)) await choose(scope,value);
+      if(args.resolution && await checked(scope,args.resolution).count()!==1) {
+        const resolution=vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+args.resolution+'$','i')});
+        // Fixed-format models expose the resolution only in the summary.
+        if(await resolution.count()) await choose(scope,args.resolution);
+      }
+      const slider=vis(scope,'input[type="range"][aria-label="Length"]');
+      const summary=await currentSummary(settings);
+      if(summary && summary.seconds!==args.duration_seconds && await slider.count()===1) {
+        let observed=summary.seconds;
+        for(let i=0;i<15 && observed!==args.duration_seconds;i++){
+          const direction=Math.sign(args.duration_seconds-observed);
+          await slider.press(direction>0?'ArrowRight':'ArrowLeft',{timeout:wait});
+          const reading=await currentSummary(settings);
+          if(!reading || Math.sign(reading.seconds-observed)!==direction) throw new Error('Flow 时长控件不能到达请求的秒数。');
+          observed=reading.seconds;
+        }
+      }
+    }
+    for(const value of required) if(await checked(scope,value).count()!==1) throw new Error('Flow 未确认选项：'+value+'。');
+    if(await modelText(scope)!==args.model) throw new Error('Flow 未确认请求的模型。');
+    const summary=await currentSummary(settings);
+    if(!summary || summary.seconds!==args.duration_seconds || summary.aspect!==args.aspect_ratio || summary.outputs!==1 ||
+      args.resolution && summary.resolution!==args.resolution) throw new Error('Flow 未确认画幅、生成秒数、分辨率或输出数量。');
+    return summary;
+  }finally{
+    if(await scope.isVisible()){
+      await page.keyboard.press('Escape');
+      await scope.waitFor({state:'hidden',timeout:wait});
+    }
+  }
+}
+
+async function attachFrame(page,file) {
+  const chip='button[aria-label="Image ingredient"] img';
+  if(await vis(page,chip).count()) throw new Error('Flow 编辑器已有首帧。');
+  await click(button(page,'Start'));
+  const picker=page.locator('.cdk-overlay-pane').filter({hasText:'Select a frame image'});
+  await picker.waitFor({timeout:wait});
+  const option=picker.getByRole('option',{name:file.name,exact:true});
+  if(await option.count()) throw new Error('Flow 项目已有同名首帧，请使用唯一的文件名。');
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:wait}),click(button(picker,'Upload media'))]);
+  await chooser.setFiles(file,{timeout:wait});
+  await until(async()=>{
+    await checkBlocker(page);
+    return await option.count()===1;
+  },{timeoutMs:20000,error:'Flow 未显示本轮上传的首帧。'});
+  if(await option.getAttribute('aria-selected')!=='true') await click(option);
+  await until(async()=>await option.getAttribute('aria-selected')==='true',{error:'Flow 未选中上传的首帧。'});
+  await click(button(picker,'Add to prompt'));
+  await picker.waitFor({state:'hidden',timeout:wait});
+  await until(async()=>{
+    await checkBlocker(page);
+    const images=vis(page,chip);
+    return await images.count()===1 && await images.evaluate(img=>img.complete && img.naturalWidth>0);
+  },{error:'Flow 未确认首帧已添加。'});
+}
+
+async function gallery(page) {
+  return vis(page,card).evaluateAll(tiles=>tiles.map(el=>({
+    image:el.querySelector('flow-video-tile img')?.getAttribute('src') ?? '',
+    body:el.querySelector('flow-video-tile')?.innerText ?? '',
+  })));
+}
+function videoCard(page,image) {
+  return page.locator(card+':has(flow-video-tile img[src='+JSON.stringify(image)+'])');
+}
+function priorMedia(cards) {
+  const ids=new Set(cards.map(item=>item.image));
+  if(ids.size!==cards.length || ids.has('')) throw new Error('Flow 已有尚未完成的视频或无法区分的结果。');
+  return ids;
+}
+async function assertReceipt(page,prompt) {
+  const candidates=vis(page,'.prompt-text').filter({hasText:prompt});
+  const exact=[];
+  for(const el of await candidates.all()) if(text(await bodyText(el))===text(prompt)) exact.push(el);
+  if(exact.length!==1) throw new Error('Flow 详情中的提示词与本轮请求无法唯一匹配。');
+}
+async function openAsset(page,r,tile) {
+  await tile.dblclick({timeout:wait});
+  await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.startsWith(projectPath(r)+'/edit/'),{timeout:wait});
+  const id=nativeRoute(page,r,'edit');
+  await one(page,download);
+  await checkBlocker(page);
+  return id;
+}
+
+export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,protect,stage,saveVideo,frame}) {
+  stage('prepare');
+  const prompt=await ordinaryEditor(page,r);
+  if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
+  const originalCards=priorMedia(await gallery(page));
+  await generationSettings(page,args,true);
+  if(frame) await attachFrame(page,frame);
+  if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
+  await prompt.fill(args.prompt,{timeout:wait});
+  const summary=await generationSettings(page,args,false);
+  await assertProject(page,r);
+  const current=priorMedia(await gallery(page));
+  if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
+  if(text(await bodyText(prompt))!==text(args.prompt)) throw new Error('Flow 提示词未通过读回检查。');
+  if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==(frame?1:0)) throw new Error('Flow 首帧未通过读回检查。');
+  const generate=await one(page,'button[aria-label="Start generation"]');
+  if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
+  markSubmitted(); protect(); stage('generate');
+  await click(generate);
+  const result=await until(async()=>{
+    await assertProject(page,r);
+    const cards=await gallery(page);
+    const retained=cards.filter(row=>originalCards.has(row.image));
+    if(new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
+    const next=cards.filter(row=>!originalCards.has(row.image));
+    if(next.length>1) throw new Error('Flow 出现多个新结果。');
+    if(!next.length || !next[0].image || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(next[0].body)) return null;
+    return next[0];
+  },{timeoutMs:plan.timeoutMs,signal,error:'Flow 未确认本轮生成结果，请核对原任务。'});
+  const clip_id=await openAsset(page,r,await one(page,card+':has(flow-video-tile img[src='+JSON.stringify(result.image)+'])'));
+  await assertReceipt(page,args.prompt);
+  stage('download');
+  await click(await one(page,download));
+  const action=await one(page,'[role="menuitem"]:has-text("Original size")');
+  if(!compact(await bodyText(action)).includes(summary.resolution)) throw new Error('Flow 原始下载分辨率与生成设置不一致。');
+  return {clip_id,model:args.model,...await saveVideo(action)};
+}
+
+export async function checkNative(page,r,kind) {
+  if(kind==='flow_video') {
+    await assertProject(page,r);
+    await one(page,agent);
+    await one(page,'button[aria-label="Start generation"]');
+    return;
+  }
+  await assertProject(page,r);
+  await one(page,'button[aria-label="Add media menu"]');
+}
+
+export function timecodeFrames(value,fps) {
+  const match=text(value).match(/^(\d{2,}):([0-5]\d):(\d{2})$/);
+  if(!match || Number(match[3])>=fps) return null;
+  return (Number(match[1])*60+Number(match[2]))*fps+Number(match[3]);
+}
+const framesFor=(seconds,fps)=>{
+  const frames=seconds*fps;
+  if(Math.abs(frames-Math.round(frames))>1e-6) throw new Error('裁剪秒数无法精确落在 Flow 时间码的帧上。');
+  return Math.round(frames);
+};
+async function playhead(page,fps,label) {
+  const selector=label==='Current time'?'.playback-controls .timecode-label .timecode-value':'.playback-controls .duration-timecode-label .duration-timecode-value';
+  const frames=timecodeFrames(await bodyText(await one(page,selector)),fps);
+  if(frames===null) throw new Error('Flow 未显示可验证的'+label+'时间码。');
+  return frames;
+}
+async function initialGallery(page) {
+  await one(page,'button[aria-label="Add media menu"]');
+  await vis(page,card).first().waitFor({timeout:wait});
+  const cards=await gallery(page);
+  if(cards.length>16) throw new Error('请在可一屏核对的视频项目内选择裁剪素材。');
+  priorMedia(cards);
+  return cards;
+}
+async function findAsset(page,r,id) {
+  await assertProject(page,r);
+  const cards=await initialGallery(page);
+  for(const {image} of cards){
+    const candidates=(await gallery(page)).filter(row=>row.image===image);
+    if(candidates.length!==1) throw new Error('Flow 视频列表发生变化，无法确认裁剪素材。');
+    const actual=await openAsset(page,r,videoCard(page,image));
+    let frames=null;
+    if(actual===id) {
+      await page.waitForFunction(()=>/^(?!00:00:00)\d{2,}:\d{2}:\d{2}$/.test(document.querySelector('.playback-controls .duration-timecode-value')?.textContent.trim() ?? ''),undefined,{timeout:wait});
+      frames=await playhead(page,r.fps,'Total duration');
+    }
+    await page.goBack({waitUntil:'domcontentloaded',timeout:wait});
+    await until(async()=>{
+      await assertProject(page,r);
+      return (await gallery(page)).some(row=>row.image===image);
+    },{error:'Flow 未恢复到原视频列表。'});
+    if(frames!==null){
+      const found=(await gallery(page)).filter(row=>row.image===image);
+      if(found.length!==1) throw new Error('Flow 未能找回刚核对过的裁剪素材。');
+      return {tile:videoCard(page,image),frames};
+    }
+  }
+  throw new Error('当前 Flow 项目中未找到指定的原始视频。');
+}
+
+async function geometry(page,{allowTransient=false}={}) {
+  const clips=await vis(page,timeline+' '+clipBody).all();
+  const boxes=await Promise.all(clips.map(clip=>clip.boundingBox().catch(()=>null)));
+  if(!boxes.length || boxes.some(box=>!box || box.width<1)) {
+    if(allowTransient) return null;
+    throw new Error('无法读取 Flow 时间线片段。');
+  }
+  if(boxes.some((box,i)=>i>0 && Math.abs(box.x-boxes[i-1].x-boxes[i-1].width)>2)) {
+    if(allowTransient) return null;
+    throw new Error('Flow 时间线不是连续的单素材片段。');
+  }
+  return {clips,boxes};
+}
+async function seek(page,r,frame,total,signal) {
+  const ruler=await one(page,timeline+' .timeline-background');
+  const surface=await ruler.boundingBox();
+  const {boxes}=await geometry(page);
+  const origin=boxes[0].x;
+  const last=boxes.at(-1);
+  const pixelsPerFrame=(last.x+last.width-origin)/total;
+  if(!surface || !Number.isFinite(pixelsPerFrame) || pixelsPerFrame<1) throw new Error('Flow 时间线的缩放不足以准确寻帧。');
+  const y=surface.y+8;
+  let x=origin+frame*pixelsPerFrame;
+  // The layout locates a read-only seek. The visible playhead timecode, not
+  // the layout, authorizes the subsequent cut.
+  for(let attempt=0;attempt<8;attempt++){
+    signal.throwIfAborted();
+    if(x<surface.x || x>=surface.x+surface.width) break;
+    await page.mouse.click(x,y);
+    await sleep(180,undefined,{signal});
+    const actual=await playhead(page,r.fps,'Current time');
+    if(actual===frame) return;
+    x+=(frame-actual)*pixelsPerFrame+Math.sign(frame-actual)*0.25;
+  }
+  throw new Error('Flow 播放头未精确读回目标帧，未分割。');
+}
+
+async function settlePosts(page,origin,action,{quietMs=600,initialMs=1500}={}) {
+  const isSave=req=>req.method()==='POST' && URL.parse(req.url())?.origin===origin;
+  const pending=new Set();
+  let seen=0, ready=false, timer, done;
+  const arm=()=>{
+    clearTimeout(timer);
+    if(!ready || pending.size) return;
+    timer=setTimeout(()=>done?.(),seen?quietMs:initialMs);
+  };
+  const onReq=req=>{ if(isSave(req)){ seen++; pending.add(req); clearTimeout(timer); } };
+  const onEnd=req=>{ if(pending.delete(req)) arm(); };
+  const settled=new Promise(resolve=>{
+    done=()=>{ page.off('request',onReq); page.off('requestfinished',onEnd); page.off('requestfailed',onEnd); clearTimeout(timer); resolve(); };
+    page.on('request',onReq); page.on('requestfinished',onEnd); page.on('requestfailed',onEnd);
+  });
+  try {
+    const result=await action();
+    ready=true;
+    arm();
+    await settled;
+    return result;
+  } catch (error) {
+    done?.();
+    throw error;
+  }
+}
+
+async function cutOutside(page,r,sceneId,at,total,side,signal) {
+  if((await geometry(page)).clips.length!==1 || await playhead(page,r.fps,'Total duration')!==total)
+    throw new Error('Flow 裁剪副本已有其他片段或时长不匹配。');
+  await seek(page,r,at,total,signal);
+  if(nativeRoute(page,r,'scene')!==sceneId || await playhead(page,r.fps,'Current time')!==at)
+    throw new Error('分割前 Flow 场景或播放头发生变化。');
+  await checkBlocker(page);
+  const split=await one(page,timeline+' button.split-playhead-button[aria-label="Split clip"]');
+  if(!await split.isEnabled()) throw new Error('Flow 当前帧无法分割。');
+  const origin=new URL(r.url).origin;
+  const parts=await settlePosts(page,origin,async()=>{
+    await click(split);
+    return until(async()=>{
+      if(nativeRoute(page,r,'scene')!==sceneId) throw new Error('Flow 裁剪副本已切换。');
+      await checkBlocker(page);
+      const parts=await geometry(page,{allowTransient:true});
+      if(!parts) return null;
+      if(parts.clips.length>2) throw new Error('Flow 裁剪副本出现额外片段。');
+      if(parts.clips.length!==2 || /(?:^|\n)Splitting…/.test(await bodyText(page.locator('body')))) return null;
+      const [left,right]=parts.boxes;
+      const measured=total*left.width/(left.width+right.width);
+      return Math.abs(measured-at)<=0.5 && await playhead(page,r.fps,'Total duration')===total ? parts : null;
+    },{timeoutMs:20000,signal,error:'Flow 未保存本次分割。'});
+  });
+  const removeIndex=side==='left'?0:1;
+  const dropped=await parts.clips[removeIndex].elementHandle();
+  const retained=await parts.clips[1-removeIndex].elementHandle();
+  try {
+    await dropped.click({timeout:wait});
+    await until(()=>dropped.evaluate(e=>e.isConnected && e.closest('.clip')?.classList.contains('selected')),
+      {timeoutMs:3000,signal,error:'Flow 未选中裁剪副本内应移除的片段。'});
+    await dropped.click({button:'right',timeout:wait});
+    const menu=vis(page,'[role="menuitem"]').filter({hasText:/^(?:delete\s*)?Delete$/i});
+    await menu.first().waitFor({timeout:wait});
+    if(await menu.count()!==1 || nativeRoute(page,r,'scene')!==sceneId ||
+      !await dropped.evaluate(e=>e.isConnected && e.closest('.clip')?.classList.contains('selected')))
+      throw new Error('Flow 未显示所选片段的唯一删除操作。');
+    const expected=side==='left'?total-at:at;
+    await settlePosts(page,origin,async()=>{
+      await click(menu);
+      await until(async()=>{
+        if(nativeRoute(page,r,'scene')!==sceneId) throw new Error('Flow 裁剪副本已切换。');
+        await checkBlocker(page);
+        const current=await geometry(page,{allowTransient:true});
+        if(!current) return false;
+        return current.clips.length===1 && await playhead(page,r.fps,'Total duration')===expected
+          && await retained.evaluate(e=>e.isConnected && document.querySelector('flow-scene-timeline .clip-body')===e)
+          && !await dropped.evaluate(e=>e.isConnected);
+      },{timeoutMs:20000,signal,error:'Flow 未确认预期的片段已经保留。'});
+    });
+    return expected;
+  } finally {
+    await Promise.all([dropped.dispose(),retained.dispose()]);
+  }
+}
+
+export async function runNativeTrim({page,r,args,signal,markSubmitted,protect,stage,saveVideo}) {
+  stage('prepare');
+  if(!/^[a-z0-9_-]+$/i.test(args.clip_id)) throw new Error('Flow 视频 ID 无效。');
+  const start=framesFor(args.start_seconds,r.fps), end=framesFor(args.end_seconds,r.fps);
+  const source=await findAsset(page,r,args.clip_id);
+  if(start>=end || end>source.frames) throw new Error('Flow 裁剪范围超出源视频。');
+  const scenes='flow-grid-tile-container:has(flow-scene-tile)';
+  const sceneTitles=()=>vis(page,scenes).evaluateAll(els=>els.map(x=>x.getAttribute('aria-label') ?? ''));
+  const previous=await sceneTitles();
+  if(previous.includes('') || new Set(previous).size!==previous.length) throw new Error('Flow 现有场景无法唯一核对。');
+  await source.tile.hover();
+  await click(button(source.tile,'More options'));
+  await item(page,/Add to scene/).waitFor({timeout:wait});
+  await click(item(page,/Add to scene/));
+  const newScene=item(page,/New scene/);
+  await newScene.waitFor({timeout:wait});
+  markSubmitted();protect();stage('generate');
+  await click(newScene);
+  const title=await until(async()=>{
+    await assertProject(page,r);
+    const current=await sceneTitles();
+    if(!previous.every(name=>current.includes(name)) || new Set(current).size!==current.length)
+      throw new Error('Flow 场景列表发生非预期变化。');
+    const added=current.filter(name=>!previous.includes(name));
+    if(added.length>1 || added.includes('')) throw new Error('Flow 未唯一确认刚创建的裁剪副本。');
+    if(!added.length || /^Creating\b/i.test(added[0])) return null;
+    return added[0];
+  },{timeoutMs:12000,signal,error:'Flow 未显示新建的裁剪副本。'});
+  await until(async()=>await vis(page,'.cdk-overlay-backdrop').count()===0,{timeoutMs:wait,signal,error:'Flow 菜单遮罩未关闭。'});
+  const onScene=()=>URL.parse(page.url())?.origin===new URL(r.url).origin && URL.parse(page.url())?.pathname.startsWith(projectPath(r)+'/scene/');
+  await until(async()=>{
+    if(onScene()) return true;
+    await checkBlocker(page);
+    const tile=await one(page,scenes+'[aria-label='+JSON.stringify(title)+']');
+    await tile.dblclick({timeout:wait});
+    try { await page.waitForURL(url=>url.origin===new URL(r.url).origin&&url.pathname.startsWith(projectPath(r)+'/scene/'),{timeout:2500}); return true; }
+    catch { return onScene(); }
+  },{timeoutMs:15000,signal,error:'Flow 未能打开新建的裁剪副本。'});
+  const id=nativeRoute(page,r,'scene'), sceneUrl=page.url();
+  const name=await one(page,'input[aria-label="Editable text"]');
+  if(await name.inputValue()!==title) throw new Error('Flow 打开的场景不是新建的裁剪副本。');
+  await one(page,timeline+' '+clipBody);
+  await checkBlocker(page);
+  let total=await until(async()=>await playhead(page,r.fps,'Total duration')===source.frames?source.frames:null,{timeoutMs:12000,signal,error:'Flow 新场景未加载原视频时长。'});
+  if(total!==source.frames || (await geometry(page)).clips.length!==1) throw new Error('Flow 新场景与原视频不匹配。');
+  if(end<total) total=await cutOutside(page,r,id,end,total,'right',signal);
+  if(start>0) total=await cutOutside(page,r,id,start,total,'left',signal);
+  await settlePosts(page,new URL(r.url).origin,async()=>{
+    await click(await one(page,'button[aria-label="Done editing scene"]'));
+    await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.replace(/\/$/,'')===projectPath(r),{timeout:15000});
+  });
+  let confirmed=false;
+  for(let attempt=0;attempt<3 && !confirmed;attempt++){
+    if(attempt>0) await sleep(1800,undefined,{signal});
+    await page.goto(sceneUrl,{waitUntil:'domcontentloaded',timeout:15000});
+    await vis(page,timeline+' '+clipBody).first().waitFor({timeout:10000});
+    const d=await until(async()=>{
+      if(nativeRoute(page,r,'scene')!==id) throw new Error('Flow 重开场景后地址不匹配。');
+      await checkBlocker(page);
+      const frames=await playhead(page,r.fps,'Total duration');
+      return frames>0 ? frames : null;
+    },{timeoutMs:Math.min(10000,r.timeoutMs??10000),signal,error:'Flow 重开场景后未加载有效时长。'});
+    const current=await geometry(page);
+    if(current.clips.length===1 && d===end-start && total===end-start) confirmed=true;
+  }
+  if(!confirmed) throw new Error('Flow 重开场景后未确认目标裁剪时长。');
+  stage('download');
+  return {clip_id:args.clip_id,scene_id:id,scene_url:sceneUrl,start_seconds:args.start_seconds,end_seconds:args.end_seconds,
+    duration_seconds:total/r.fps,...await saveVideo(await one(page,'button[aria-label="Download scene"]'))};
+}

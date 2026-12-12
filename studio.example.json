@@ -93,35 +93,16 @@
   },
   "flow_video": {
     "calibrated": false,
+    "ui": "google-flow",
     "projectUrl": "https://flow.google.com/project/REPLACE_ME",
-    "ready": "",
-    "blocker": "",
-    "prompt": "",
-    "run": "",
-    "results": "",
-    "resultIdAttribute": "",
-    "receipt": "",
-    "pending": "",
-    "done": "",
-    "download": "",
-    "resultError": "",
-    "timeoutMs": 480000,
-    "options": {}
+    "fps": 24,
+    "timeoutMs": 480000
   },
   "flow_trim": {
     "calibrated": false,
+    "ui": "google-flow",
     "projectUrl": "https://flow.google.com/project/REPLACE_ME",
-    "ready": "",
-    "blocker": "",
-    "scene": "",
-    "openScene": "",
-    "clips": "",
-    "clipIdAttribute": "",
-    "start": "",
-    "end": "",
-    "save": "",
-    "savedStart": "",
-    "savedEnd": "",
-    "trimCommit": "draft"
+    "fps": 24,
+    "timeoutMs": 120000
   }
 }

@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flowPlan, flowRecipe, flowUrl, runFlow } from '../src/flow.mjs';
+import { nativeRoute, timecodeFrames } from '../src/flow-native.mjs';
 const url='https://flow.google.com/project/approved';
 const options=Object.fromEntries(['mode','model','aspect_ratio','duration','outputs'].map(k=>[k,{type:'select',control:k}]));
 const video={calibrated:true,projectUrl:url,ready:'ready',blocker:'blocker',prompt:'prompt',run:'run',
   results:'result',resultIdAttribute:'data-id',receipt:'receipt',pending:'pending',done:'done',download:'download',
-  resultError:'error',options,timeoutMs:1};
+  resultError:'error',options,timeoutMs:50};
 const trim={calibrated:true,projectUrl:url,ready:'ready',blocker:'blocker',scene:'scene',openScene:'open-scene',
   clips:'clip',clipIdAttribute:'data-id',start:'start',end:'end',save:'save',savedStart:'saved-start',savedEnd:'saved-end',
   trimCommit:'draft'};
@@ -86,4 +87,38 @@ test('trim only saves the selected clip, and same bounds are a no-op',async()=>{
   assert.deepEqual(m.first(),['0','8']);assert.deepEqual(m.counts(),[0,1]);
   assert.deepEqual(await run(m,'flow_trim',trimArgs,t),{...trimArgs,unchanged:true});
   assert.equal(t.filter(x=>x==='mark').length,1);
+});
+
+test('native Flow URL, recipe, plan, route and timecode validation',()=>{
+  const sceneUrl=url+'/scene/scene_01';
+  assert.equal(flowUrl(sceneUrl,{scene:true}).href,sceneUrl);
+  assert.throws(()=>flowUrl(sceneUrl),/官方网页/);
+  assert.throws(()=>flowUrl('https://flow.google.com/project/approved/scene/bad/extra',{scene:true}),/官方网页/);
+  assert.throws(()=>flowUrl('https://user:pass@flow.google.com/project/approved/scene/s1',{scene:true}),/官方网页/);
+
+  const nativeCfg={
+    flow_video:{calibrated:true,ui:'google-flow',projectUrl:url,fps:24},
+    flow_trim:{calibrated:true,ui:'google-flow',projectUrl:url,fps:24},
+  };
+  assert.throws(()=>flowPlan(config,'flow_video',{...args,start_frame:'hook.png'}),/未启用首帧/);
+  assert.throws(()=>flowPlan({flow_video:{...nativeCfg.flow_video,fps:0}},'flow_video',args),/帧率无效/);
+  assert.throws(()=>flowPlan(nativeCfg,'flow_video',{...args,resolution:'HD'}),/720p/);
+  const framePlan=flowPlan(nativeCfg,'flow_video',{...args,duration_seconds:8,resolution:'720p',start_frame:'hook.png'});
+  assert.equal(framePlan.options.mode,'Frames');
+  assert.equal(framePlan.options.outputs,'1');
+  assert.equal(framePlan.options.resolution,'720p');
+
+  assert.equal(timecodeFrames('00:00:00',24),0);
+  assert.equal(timecodeFrames('00:05:21',24),141);
+  assert.equal(timecodeFrames('00:06:00',24),144);
+  assert.equal(timecodeFrames('00:05:24',24),null);
+  assert.equal(timecodeFrames('00:60:00',24),null);
+  assert.equal(timecodeFrames('bad',24),null);
+
+  const r={url};
+  assert.equal(nativeRoute({url:()=>url+'/scene/sc-1'},r,'scene'),'sc-1');
+  assert.equal(nativeRoute({url:()=>url+'/edit/ed-2'},r,'edit'),'ed-2');
+  assert.throws(()=>nativeRoute({url:()=>'https://accounts.google.com/signin'},r,'scene'),/手动登录/);
+  assert.throws(()=>nativeRoute({url:()=>'https://flow.google.com/project/other/scene/sc-1'},r,'scene'),/未打开指定项目/);
+  assert.throws(()=>nativeRoute({url:()=>url+'/edit/ed-2'},r,'scene'),/未打开指定项目/);
 });

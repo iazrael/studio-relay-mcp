@@ -9,7 +9,7 @@ import { flowKinds, flowUrl, flowRecipe, flowCheck } from './flow.mjs';
 import { launch, preflight } from './studio.mjs';
 import { acquire } from './store.mjs';
 
-const targetUrl=value=>URL.parse(value)?.origin==='https://flow.google.com'?flowUrl(value,{home:true}):studioUrl(value);
+const targetUrl=value=>URL.parse(value)?.origin==='https://flow.google.com'?flowUrl(value,{home:true,scene:true}):studioUrl(value);
 const unlock=acquire(root);
 let context, input;
 try {

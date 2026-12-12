@@ -6,12 +6,13 @@ Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和�
 - [Google：模型/能力](https://support.google.com/flow/answer/16352836)
 - [Google：Scenebuilder 裁剪](https://support.google.com/flow/answer/16935718)
 
-## 登录与校准（还未在 Flow 真站验证）
+## 登录与校准
 
 1. 暂停 MCP。运行 `npm run setup -- https://flow.google.com/`，在独立窗口中正常登录；若已经配置 `chromeEndpoint`，在对应的专用窗口操作。手工建一个独立测试项目。
-2. 在仓库中使用 `STUDIO_INSPECT=1 npm run setup -- 'https://flow.google.com/project/你的项目ID'` 打开只读定位流程。把 `studio.example.json` 中的两个 Flow 段落复制进现有 `studio.json`，不要覆盖其他工具；把项目地址与实际控件对应起来。在确认前保持 `calibrated: false`，模板不猜站点选择器。
-3. 校准后运行 `STUDIO_CHECK=1 npm run setup -- flow_video`。检查只确认页面结构，不生成、不耗生成额度。裁剪另用 `STUDIO_CHECK=1 npm run setup -- flow_trim`；该检查要求打开后的页面已可见指定的 Scenebuilder 和至少一个片段。不要把只读检查当作实际生成或保存验收。
-4. 只在测试项目运行下面的一条短生成，确认点击一次、结果与提示词匹配、MP4 可播放。然后在 Flow 网页手动把测试视频加入场景，找到场景内的片段 ID，再测试裁剪，重开同一场景确认裁剪仍生效。
+2. 在仓库中可使用 `STUDIO_INSPECT=1 npm run setup -- 'https://flow.google.com/project/你的项目ID'`（也支持同项目下的 `/scene/场景ID`）检查页面。把 `studio.example.json` 中的 `flow_video`、`flow_trim` 段落（`ui: "google-flow"`）复制进现有 `studio.json`，填入实际 `projectUrl` 后将 `calibrated` 设为 `true`。
+3. 校准后运行 `STUDIO_CHECK=1 npm run setup -- flow_video` 与 `STUDIO_CHECK=1 npm run setup -- flow_trim`。只读检查只确认页面结构，不生成、不耗额度、不改场景。
+4. 真站生成会消耗一次额度。生成时可传 `start_frame`（位于 `.studio/inputs/` 下的图片文件名），提交前会关闭 Flow Agent 并核对模型、画幅、时长、分辨率与 `x1` 输出数，只提交一次；生成后进入 `/edit/…` 核对提示词归属并走 `Download media → Original size` 下载校验 MP4。
+5. 裁剪时传原片 `clip_id` 与源片相对秒数 `start_seconds` / `end_seconds`，工具会在同项目下新建场景副本（`/scene/…`）操作，仅在播放器读回时间码精确命中目标帧时分割并删除区间外片段，点击 `Done` 保存后重开副本核对剩余时长，再下载场景 MP4，保留原片和原场景。
 
 ## 生成器绑定
 
@@ -23,7 +24,7 @@ Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和�
 `results` 必须覆盖项目已加载的结果卡片，`resultIdAttribute` 必须是卡片稳定且唯一的 ID 属性；不支持只按列表序号识别或有虚拟滚动导致旧卡片突然出现的选择器。卡片内的 `receipt` 要能读取完整提示词，`done` 仅在此卡片可下载时匹配，`download` 是能实际触发浏览器 MP4 下载的动作。若站点必须通过多步菜单下载，当前绑定不支持。`pending` 是项目内正在生成的标识，`resultError` 是可见的生成错误。旧结果或其他提示词的新卡片不会被当成当前任务产物。
 
 ```json
-{"request_id":"flow-video-01","model":"Omni Flash 1.2","aspect_ratio":"9:16","duration_seconds":10,"prompt":"一张纸船在浅水里轻轻移动，无文字"}
+{"request_id":"flow-video-01","model":"Veo 3.1 - Lite","aspect_ratio":"9:16","duration_seconds":8,"resolution":"720p","start_frame":"01_hook.png","prompt":"镜头快速推进……"}
 ```
 
 `job_status` 确认 `complete` 后从 `result.path` 取 MP4。分辨率只在实际网页有对应可读回选项时设置；不保证生成文件精确帧率，也不会修改下载文件。

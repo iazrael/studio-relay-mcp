@@ -11,7 +11,8 @@ import { listOptions } from './options.mjs';
 const id=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/);
 const prompt=z.string().min(1).max(30000).refine(s=>Boolean(s.trim()),'输入不能为空。');
 const model=kind=>z.enum(modelIds(kind)).optional();
-const refs=z.array(z.string().min(1).max(200).refine(s=>![/[\/\\\0]/,/^\./].some(re=>re.test(s))))
+const inputFilename=z.string().min(1).max(200).refine(s=>![/[\/\\\0]/,/^\./].some(re=>re.test(s)));
+const refs=z.array(inputFilename)
   .max(4).refine(names=>new Set(names).size===names.length).default([]);
 const optionScalar=z.union([z.string().max(30000),z.number().finite(),z.boolean()]);
 const optionsField=z.record(z.string().regex(/^[a-z][a-z0-9_]{0,47}$/),optionScalar).refine(x=>Object.keys(x).length<=32).optional();
@@ -35,6 +36,7 @@ const definitions={
     request_id:id,prompt,model:z.string().trim().min(1).max(100),
     aspect_ratio:z.enum(['9:16','16:9']),duration_seconds:z.number().int().min(3).max(15),
     resolution:z.string().trim().min(1).max(40).optional(),
+    start_frame:inputFilename.optional(),
   })],
   flow_trim:['在已校准的 Flow Scenebuilder 裁剪指定片段（源片相对秒数），不重新生成。',z.strictObject({
     request_id:id,clip_id:z.string().min(1).max(200),

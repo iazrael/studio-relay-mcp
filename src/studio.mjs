@@ -1,12 +1,13 @@
 import { chromium } from 'playwright';
-import { mkdir, realpath, stat, readFile, link, rm, mkdtemp } from 'node:fs/promises';
+import { mkdir, realpath, stat, readFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
-import { join, basename, relative, isAbsolute } from 'node:path';
+import { join, basename, relative, isAbsolute, extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expectedModel, isAudio, localChrome, studioUrl, recipe, thinkingLabels, manualChromeProfile } from './config.mjs';
 import { audioFormat } from './audio.mjs';
 import { applyOptions, verifyOptions, optionBindings } from './options.mjs';
 import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
+import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
 
 const TIME = 7000;
@@ -34,7 +35,9 @@ export async function launch(root,config={}) {
         throw new Error('unexpected Chrome debugger address');
       }
       browser=await chromium.connectOverCDP(socket.href,{timeout:TIME});
+      await restoreCdpDownloads(browser);
     } catch (error) {
+      if(browser?.isConnected()) await browser.close();
       throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开。',{cause:error});
     }
     const [context]=browser.contexts();
@@ -50,6 +53,7 @@ export async function launch(root,config={}) {
         page.once('close',()=>pages.delete(page));
         return page;
       },
+      withDownload:(...args)=>withCdpDownload(browser,...args),
       isConnected:()=>browser.isConnected(),
       onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
       preservePage(page) { pages.delete(page); },
@@ -157,10 +161,10 @@ async function uploadFiles(root,refs) {
   }));
 }
 // A download event means the transfer started, not that saveAs completed.
-async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
+async function saveBeforeDeadline(download,tmp,cleanup,timeout,signal) {
   let timer, expired=false, onAbort;
   const saved=Promise.resolve().then(()=>download.saveAs(tmp)).finally(async()=>{
-    if (expired) await rm(scratch,{recursive:true,force:true});
+    if (expired) await cleanup();
   });
   try {
     await Promise.race([saved,new Promise((_,reject)=>{
@@ -181,19 +185,33 @@ async function saveBeforeDeadline(download,tmp,scratch,timeout,signal) {
   }
 }
 
-async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent,video=false) {
-  const button=await one(result,r.download);
+async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal,transparent,video=false,context,action) {
+  const button=action??await one(result,r.download);
   if (!audio && !video) {
     const image=visible(result,'img');
     if (await image.count()===1) await image.hover({timeout:TIME});
   }
-  const [download] = await Promise.all([page.waitForEvent('download',{timeout:25000}),button.click({timeout:TIME})]);
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
   const tmp=join(scratch,'artifact');
+  const cleanup=async()=>{
+    if(!context?.withDownload) return rm(scratch,{recursive:true,force:true});
+    await rm(tmp,{force:true});
+    try { await rmdir(scratch); }
+    catch(error) {
+      if(error.code==='ENOTEMPTY') console.error('保留 Chrome 下载目录中的其他文件：'+scratch);
+      else if(error.code!=='ENOENT') throw error;
+    }
+  };
+  const capture=async save=>{
+    const [download]=await Promise.all([page.waitForEvent('download',{timeout:video?Math.max(25000,transferTimeout):25000}),button.click({timeout:TIME})]);
+    const transfer=save ? {saveAs:dest=>save(download,dest),cancel:()=>download.cancel()} : download;
+    await saveBeforeDeadline(transfer,tmp,cleanup,transferTimeout,signal);
+  };
   try {
-    await saveBeforeDeadline(download,tmp,scratch,transferTimeout,signal);
+    if(context?.withDownload) await context.withDownload(scratch,capture);
+    else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > 80*1024*1024) throw new Error('下载超过 80 MB。');
     let format;
@@ -218,7 +236,7 @@ async function downloadResult(page,result,r,root,id,audio,transferTimeout,signal
     try { await link(tmp,path); }
     catch (error) { if (error.code!=='EEXIST') throw error; throw new Error('产物路径已存在，未覆盖原文件。'); }
     return {path,bytes,format};
-  } finally { await rm(scratch,{recursive:true,force:true}); }
+  } finally { await cleanup(); }
 }
 
 async function openEditor(page,r,kind) {
@@ -290,6 +308,8 @@ export class Studio {
   }
   async runFlowJob(job,args,plan,markSubmitted,stage) {
     const r=flowRecipe(this.config,job.kind,args,plan);
+    const [input]=await uploadFiles(this.root,args.start_frame?[args.start_frame]:[]);
+    const frame=input && {...input,name:job.id+extname(input.name)};
     const key='flow:'+r.url;
     stage('browser');
     const context=await this.browserContext();
@@ -305,7 +325,10 @@ export class Studio {
     if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
     const result=await runFlow({page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
       protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
-      saveVideo:(card,recipe)=>downloadResult(page,card,recipe,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,true),
+      frame,
+      saveVideo:(card,recipe)=>r.ui==='google-flow'
+        ? downloadResult(page,null,null,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,true,context,card)
+        : downloadResult(page,card,recipe,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,true,context),
     });
     if (this.context===context && context.reclaimPage) {
       context.reclaimPage(page);this.pages.set(key,page);
@@ -442,7 +465,7 @@ export class Studio {
             }
             if (!isChat) {
               stage('download');
-              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,job.kind==='draw' && String(optionValues.background).trim().toLowerCase()==='transparent')});
+              return complete({model:model.label,modelId:model.id,...await downloadResult(page,result,r,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,job.kind==='draw' && String(optionValues.background).trim().toLowerCase()==='transparent',false,context)});
             }
             const value=norm(await text(r.output ? await one(result,r.output) : result));
             if (!value) throw new Error('回复是空的。');

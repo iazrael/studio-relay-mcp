@@ -16,7 +16,7 @@ const args={model:'Omni Flash 1.2',aspect_ratio:'9:16',duration_seconds:10,promp
 const bounds={clip_id:'b',start_seconds:1.5,end_seconds:5};
 const select=(key,...values)=>'<select id="'+key+'">'+values.map(v=>'<option>'+v+'</option>').join('')+'</select>';
 const videoPage=({wrong=false,missing=false,invalid=false,locked=false,drift=false}={})=>
-  '<div id="ready"></div><textarea id="text"></textarea><button id="go">Generate</button>'
+  '<div id="ready">Ready</div><textarea id="text"></textarea><button id="go">Generate</button>'
   +(locked?'<div id="blocked">Permission denied</div>':'')
   +select('mode','Image','Video')+select('model','Veo 3.1 Lite','Omni Flash 1.2')+select('aspect_ratio','16:9','9:16')
   +select('duration','4',...(invalid?[]:['10']))+select('outputs','2','1')
@@ -27,7 +27,7 @@ const videoPage=({wrong=false,missing=false,invalid=false,locked=false,drift=fal
   +'}</script>';
 const clip=(id,slider=false)=>
   '<div class="clip" data-id="'+id+'"><input class="start" type="'+(slider?'range':'number')+'" min="0" max="8" step="0.5" value="0"><input class="end" type="number" min="0" max="8" step="0.5" value="8"><span class="saved-start">0</span><span class="saved-end">8</span><button class="save">Save</button></div>';
-const trimPage=(slider=false)=>'<div id=ready></div><div id=scene>'+clip('a')+clip('b',slider)+'</div>'+
+const trimPage=(slider=false)=>'<div id=ready>Ready</div><div id=scene>'+clip('a')+clip('b',slider)+'</div>'+
   '<script>window.clicks=0;for(const el of document.querySelectorAll(".clip")) el.querySelector(".save").onclick=()=>{window.clicks++; for(const k of ["start","end"]) el.querySelector(".saved-"+k).textContent=el.querySelector("."+k).value;}</script>';
 
 const enabled = process.env.FLOW_BROWSER_TEST==='1' || Boolean(process.env.FLOW_TEST_CHROMIUM);
@@ -38,7 +38,7 @@ after(async ()=>{await browser?.close();});
 async function scenario(html,kind,input,testFn,customConfig=config){
   const context=await browser.newContext();
   try{
-    await context.route(url,route=>route.fulfill({contentType:'text/html',body:html}));
+    await context.route(url,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:html}));
     const page=await context.newPage();await page.goto(url);
     const plan=flowPlan(customConfig,kind,input),r=flowRecipe(customConfig,kind,input,plan),trace=[];
     const run=()=>runFlow({page,r,kind,args:input,plan,stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),
@@ -88,3 +88,348 @@ browserTest('trim precisely moves a keyboard-readable range handle',()=>scenario
 browserTest('trim refuses an unrepresentable slider target without saving',()=>scenario(trimPage(true),'flow_trim',{...bounds,start_seconds:1.1},async({page,run,trace})=>{
   await assert.rejects(run,/无法精确/);assert.equal(await page.evaluate(()=>window.clicks),0);assert.ok(!trace.includes('marked'));
 }));
+
+const nativeConfig={
+  flow_video:{calibrated:true,ui:'google-flow',projectUrl:url,fps:24,timeoutMs:4000},
+  flow_trim:{calibrated:true,ui:'google-flow',projectUrl:url,fps:24,timeoutMs:4000},
+};
+const nativeArgs={model:'Veo 3.1 - Lite',aspect_ratio:'9:16',duration_seconds:8,resolution:'720p',prompt:'clay hook animation',start_frame:'hook.png'};
+const nativeTrimArgs={clip_id:'clip-orig',start_seconds:0,end_seconds:6};
+const tinyPng=Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082','hex');
+const pngData='data:image/png;base64,'+tinyPng.toString('base64');
+
+async function nativeScenario(opts,kind,input,testFn){
+  const state={
+    clicks:0, splitClicks:0, deleteClicks:0, downloads:0, newScenes:0,
+    videos:[{id:'clip-orig',img:pngData+'#orig',prompt:'old prompt',frames:192}],
+    scenes:[{id:'scene-orig',title:'Original Scene',clips:[{id:'c0',frames:192}],savedClips:[{id:'c0',frames:192}]}],
+    frames:opts.duplicateFrame?[opts.frameName??'job-frame.png']:[],
+    model:'Veo 3.1 - Quality', mode:'Video', submode:'Ingredients', aspect:'16:9', outputs:'x2', seconds:5, resolution:'720p',
+    agentOn:true, draft:opts.draft??'', hasFrame:Boolean(opts.existingFrame),
+  };
+  const context=await browser.newContext();
+  try{
+    await context.route(url+'**',route=>{
+      const reqUrl=new URL(route.request().url());
+      const path=reqUrl.pathname;
+      const editMatch=path.match(/\/edit\/([^/]+)$/);
+      const sceneMatch=path.match(/\/scene\/([^/]+)$/);
+      if(editMatch){
+        const vid=state.videos.find(v=>v.id===editMatch[1]);
+        const resLabel=opts.wrongResolution?'1080p':state.resolution;
+        const body=`<!doctype html><html><head><style>flow-grid-tile-container{display:block;min-height:36px;}</style></head><body>
+          <div class="prompt-text">${vid?.prompt??''}</div>
+          <div class="playback-controls">
+            <span class="timecode-label"><span class="timecode-value">00:00:00</span></span>
+            <span class="duration-timecode-label"><span class="duration-timecode-value">${fmtTc(vid?.frames??192)}</span></span>
+          </div>
+          <button aria-label="Download media" id="dl">Download</button>
+          <div id="menu" style="display:none">
+            <div role="menuitem" id="orig">${resLabel} Original size</div>
+          </div>
+          <script>
+            dl.onclick=()=>{menu.style.display='block';};
+            orig.onclick=()=>{fetch('/__api/download',{method:'POST'});};
+          </script></body></html>`;
+        return route.fulfill({contentType:'text/html; charset=utf-8',body});
+      }
+      if(sceneMatch){
+        const sc=state.scenes.find(s=>s.id===sceneMatch[1]);
+        if(opts.reloadReverts && sc.reloaded) sc.clips=[...sc.savedClips];
+        sc.reloaded=true;
+        const body=`<!doctype html><html><head><style>
+          body{margin:0;padding:0;}
+          flow-scene-timeline{display:block;position:relative;width:1000px;height:120px;}
+          .timeline-background{position:absolute;left:0;top:0;width:1000px;height:120px;z-index:1;}
+          .track{position:absolute;left:20px;top:40px;display:flex;height:50px;z-index:2;}
+          .split-playhead-button{position:relative;z-index:3;}
+          .clip{display:block;height:50px;}
+          .clip-body{height:50px;background:#ccc;}
+          .clip.selected .clip-body{outline:2px solid blue;}
+        </style></head><body>
+          <input aria-label="Editable text" value="${sc.title}">
+          <button aria-label="Done editing scene" id="donebtn">Done</button>
+          <div class="playback-controls">
+            <span class="timecode-label"><span class="timecode-value" id="cur">00:00:00</span></span>
+            <span class="duration-timecode-label"><span class="duration-timecode-value" id="dur">00:00:00</span></span>
+          </div>
+          <flow-scene-timeline>
+            <div class="timeline-background" id="ruler"></div>
+            <div class="track" id="track"></div>
+            <button class="split-playhead-button" aria-label="Split clip" id="split">Split</button>
+          </flow-scene-timeline>
+          <button aria-label="Download scene" id="dlscene">Download scene</button>
+          <div id="ctx" style="display:none"><div role="menuitem" id="del">Delete</div></div>
+          <script>
+            const fps=24, pxPerFrame=4, skew=${opts.seekSkew?-3:0}, stuck=${Boolean(opts.seekStuck)};
+            let clips=${JSON.stringify(sc.clips)}, curFrame=0, selectedIdx=-1, seekCount=0;
+            const tc=f=>{const s=Math.floor(f/fps),m=Math.floor(s/60);return String(m).padStart(2,'0')+':'+String(s%60).padStart(2,'0')+':'+String(f%fps).padStart(2,'0');};
+            const total=()=>clips.reduce((a,c)=>a+c.frames,0);
+            function updateSelection(){
+              [...track.children].forEach((el,idx)=>el.classList.toggle('selected',idx===selectedIdx));
+            }
+            function render(){
+              track.innerHTML='';
+              clips.forEach((c,i)=>{
+                const wrap=document.createElement('div'); wrap.className='clip'+(i===selectedIdx?' selected':'');
+                const body=document.createElement('div'); body.className='clip-body'; body.style.width=(c.frames*pxPerFrame)+'px';
+                body.onclick=()=>{selectedIdx=i;updateSelection();};
+                body.oncontextmenu=e=>{e.preventDefault();selectedIdx=i;updateSelection();ctx.style.display='block';};
+                wrap.appendChild(body); track.appendChild(wrap);
+              });
+              cur.textContent=tc(curFrame);
+              dur.textContent=tc(total());
+            }
+            setTimeout(render,40);
+            ruler.onclick=e=>{
+              const raw=Math.round((e.clientX-20)/pxPerFrame);
+              seekCount++;
+              curFrame=stuck?141:Math.max(0,Math.min(total(),raw+(seekCount===1?skew:0)));
+              cur.textContent=tc(curFrame);
+            };
+            split.onclick=async()=>{
+              await fetch('/__api/split',{method:'POST'});
+              if(clips.length===1 && curFrame>0 && curFrame<clips[0].frames){
+                clips=[{id:'p1',frames:curFrame},{id:'p2',frames:clips[0].frames-curFrame}];
+                await fetch('/__api/scene/${sc.id}',{method:'POST',body:JSON.stringify(clips)});
+                render();
+              }
+            };
+            del.onclick=async()=>{
+              await fetch('/__api/delete',{method:'POST'});
+              if(selectedIdx>=0){
+                clips.splice(selectedIdx,1);
+                track.children[selectedIdx]?.remove();
+                selectedIdx=-1; ctx.style.display='none';
+                cur.textContent=tc(curFrame); dur.textContent=tc(total());
+                await fetch('/__api/scene/${sc.id}',{method:'POST',body:JSON.stringify(clips)});
+              }
+            };
+            donebtn.onclick=async()=>{
+              await fetch('/__api/done',{method:'POST'});
+              location.href='${url}';
+            };
+            dlscene.onclick=()=>{fetch('/__api/download',{method:'POST'});};
+          </script></body></html>`;
+        return route.fulfill({contentType:'text/html; charset=utf-8',body});
+      }
+      const body=`<!doctype html><html><head><style>flow-grid-tile-container{display:block;min-height:36px;}</style></head><body>
+        ${opts.blocker?`<div role="dialog">${opts.blocker}</div>`:''}
+        <button aria-label="Flow Agent" aria-pressed="${state.agentOn}" id="agent">Agent</button>
+        <button aria-label="Add media menu" id="addmedia">Add</button>
+        <div class="ProseMirror" contenteditable="true" aria-label="What do you want to create?" id="editor">${state.draft}</div>
+        <button id="startbtn">Start</button>
+        <div id="chipwrap">${state.hasFrame?`<button aria-label="Image ingredient"><img src="${pngData}"></button>`:''}</div>
+        <button aria-label="Settings trigger" id="settings">Video · ${state.resolution} · ${state.seconds}s crop_${state.aspect.replace(':','_')} ${state.outputs}</button>
+        <button aria-label="Start generation" id="gen">Generate</button>
+        <div id="settings-panel" class="cdk-overlay-pane" style="display:none">
+          <button role="radio" aria-checked="true"><span class="toggle-text">Video</span></button>
+          <button role="radio" aria-checked="${state.submode==='Ingredients'}"><span class="toggle-text">Ingredients</span></button>
+          <button role="radio" aria-checked="${state.submode==='Frames'}"><span class="toggle-text">Frames</span></button>
+          <button role="radio" aria-checked="${state.aspect==='16:9'}"><span class="toggle-text">16:9</span></button>
+          <button role="radio" aria-checked="${state.aspect==='9:16'}"><span class="toggle-text">9:16</span></button>
+          <button role="radio" aria-checked="${state.outputs==='x1'}"><span class="toggle-text">x1</span></button>
+          <button role="radio" aria-checked="${state.outputs==='x2'}"><span class="toggle-text">x2</span></button>
+          <button aria-label="Select model family" id="modelbtn"><span class="model-select-trigger-content">${state.model} arrow_drop_down</span></button>
+          <div id="modelmenu" style="display:none">
+            <div role="menuitem">Veo 3.1 - Lite</div>
+            <div role="menuitem">Veo 3.1 - Quality</div>
+          </div>
+          <input type="range" aria-label="Length" min="4" max="10" value="${state.seconds}" id="len">
+        </div>
+        <div id="picker" class="cdk-overlay-pane" style="display:none">
+          <div>Select a frame image</div>
+          <input type="file" id="filein" style="display:none">
+          <button id="upbtn">Upload media</button>
+          <div id="optlist">${state.frames.map(n=>`<div role="option" aria-selected="false">${n}</div>`).join('')}</div>
+          <button id="addbtn">Add to prompt</button>
+        </div>
+        <div id="videos">${state.videos.map(v=>`<flow-grid-tile-container data-vid="${v.id}"><flow-video-tile><img src="${v.img}"><button aria-label="More options" class="more">More options</button></flow-video-tile></flow-grid-tile-container>`).join('')}</div>
+        <div id="scenes">${state.scenes.map(s=>`<flow-grid-tile-container aria-label="${s.title}" data-sid="${s.id}"><flow-scene-tile>${s.title}</flow-scene-tile></flow-grid-tile-container>`).join('')}</div>
+        <div id="tilemenu" style="display:none"><div role="menuitem" id="addscene">Add to scene</div></div>
+        <div id="scenemenu" style="display:none"><div role="menuitem" id="newscene">New scene</div></div>
+        <script>
+          const st={model:${JSON.stringify(state.model)},submode:${JSON.stringify(state.submode)},aspect:${JSON.stringify(state.aspect)},outputs:${JSON.stringify(state.outputs)},seconds:${state.seconds},resolution:${JSON.stringify(state.resolution)}};
+          const syncSettings=()=>{
+            settings.textContent='Video · '+st.resolution+' · '+st.seconds+'s crop_'+st.aspect.replace(':','_')+' '+st.outputs;
+            modelbtn.querySelector('.model-select-trigger-content').textContent=st.model+' arrow_drop_down';
+            for(const b of document.querySelectorAll('#settings-panel button[role="radio"]')){
+              const t=b.querySelector('.toggle-text').textContent;
+              b.setAttribute('aria-checked',String(t==='Video'||t===st.submode||t===st.aspect||t===st.outputs));
+            }
+          };
+          agent.onclick=()=>{agent.setAttribute('aria-pressed',agent.getAttribute('aria-pressed')==='true'?'false':'true');};
+          settings.onclick=()=>{document.getElementById('settings-panel').style.display='block';};
+          document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('settings-panel').style.display='none';picker.style.display='none';}});
+          for(const b of document.querySelectorAll('#settings-panel button[role="radio"]')){
+            b.onclick=()=>{
+              const t=b.querySelector('.toggle-text').textContent;
+              if(t==='Frames'||t==='Ingredients') st.submode=t;
+              if(t==='9:16'||t==='16:9') st.aspect=t;
+              if(t==='x1'||t==='x2') st.outputs=t;
+              syncSettings();
+            };
+          }
+          modelbtn.onclick=()=>{modelmenu.style.display='block';};
+          for(const m of modelmenu.querySelectorAll('[role="menuitem"]')){
+            m.onclick=()=>{st.model=m.textContent;modelmenu.style.display='none';syncSettings();};
+          }
+          len.onkeydown=e=>{
+            if(e.key==='ArrowRight'){e.preventDefault();st.seconds=Math.min(10,st.seconds+1);len.value=st.seconds;syncSettings();}
+            if(e.key==='ArrowLeft'){e.preventDefault();st.seconds=Math.max(4,st.seconds-1);len.value=st.seconds;syncSettings();}
+          };
+          ${opts.drift?`editor.addEventListener('input',()=>{st.model='Veo 3.1 - Quality';syncSettings();});`:''}
+          startbtn.onclick=()=>{picker.style.display='block';};
+          upbtn.onclick=()=>{filein.click();};
+          filein.onchange=()=>{
+            const f=filein.files[0]; if(!f) return;
+            const opt=document.createElement('div'); opt.setAttribute('role','option'); opt.setAttribute('aria-selected','false'); opt.textContent=f.name;
+            opt.onclick=()=>{for(const o of optlist.children) o.setAttribute('aria-selected','false'); opt.setAttribute('aria-selected','true');};
+            optlist.appendChild(opt);
+          };
+          addbtn.onclick=()=>{
+            picker.style.display='none';
+            chipwrap.innerHTML='<button aria-label="Image ingredient"><img src="${pngData}"></button>';
+          };
+          gen.onclick=async()=>{
+            const p=editor.innerText.trim();
+            const res=await fetch('/__api/generate',{method:'POST',body:JSON.stringify({prompt:p})});
+            const added=await res.json();
+            for(const v of added){
+              const tile=document.createElement('flow-grid-tile-container'); tile.dataset.vid=v.id;
+              tile.innerHTML='<flow-video-tile><img src="'+v.img+'"><span>50%</span></flow-video-tile>';
+              tile.ondblclick=()=>{location.href='${url}/edit/'+v.id;};
+              videos.prepend(tile);
+              setTimeout(()=>{tile.querySelector('span')?.remove();},80);
+            }
+          };
+          for(const tile of videos.querySelectorAll('flow-grid-tile-container')){
+            tile.ondblclick=()=>{location.href='${url}/edit/'+tile.dataset.vid;};
+            tile.querySelector('.more').onclick=e=>{e.stopPropagation();tilemenu.style.display='block';};
+          }
+          addscene.onclick=()=>{scenemenu.style.display='block';};
+          newscene.onclick=async()=>{
+            tilemenu.style.display='none'; scenemenu.style.display='none';
+            const res=await fetch('/__api/new-scene',{method:'POST'});
+            const sc=await res.json();
+            const tile=document.createElement('flow-grid-tile-container');
+            tile.setAttribute('aria-label','Creating...'); tile.dataset.sid=sc.id;
+            tile.innerHTML='<flow-scene-tile>Creating...</flow-scene-tile>';
+            tile.ondblclick=()=>{location.href='${url}/scene/'+sc.id;};
+            scenes.prepend(tile);
+            setTimeout(()=>{tile.setAttribute('aria-label',sc.title);tile.firstChild.textContent=sc.title;},120);
+          };
+          for(const tile of scenes.querySelectorAll('flow-grid-tile-container')){
+            tile.ondblclick=()=>{location.href='${url}/scene/'+tile.dataset.sid;};
+          }
+        </script></body></html>`;
+      return route.fulfill({contentType:'text/html; charset=utf-8',body});
+    });
+    await context.route('https://flow.google.com/__api/**',async route=>{
+      const p=new URL(route.request().url()).pathname;
+      if(p==='/__api/generate'){
+        state.clicks++;
+        const {prompt}=JSON.parse(route.request().postData()||'{}');
+        const created=[{id:'clip-new',img:pngData+'#new',prompt:opts.wrongReceipt?'other prompt':prompt,frames:192}];
+        if(opts.extraResult) created.push({id:'clip-extra',img:pngData+'#extra',prompt,frames:192});
+        state.videos.unshift(...created);
+        return route.fulfill({contentType:'application/json',body:JSON.stringify(created)});
+      }
+      if(p==='/__api/new-scene'){
+        state.newScenes++;
+        const sc={id:'scene-copy-'+state.newScenes,title:'Untitled Scene Copy '+state.newScenes,clips:[{id:'c1',frames:192}],savedClips:[{id:'c1',frames:192}]};
+        state.scenes.unshift(sc);
+        return route.fulfill({contentType:'application/json',body:JSON.stringify(sc)});
+      }
+      if(p==='/__api/split'){ state.splitClicks++; return route.fulfill({status:200,body:'ok'}); }
+      if(p==='/__api/delete'){ state.deleteClicks++; return route.fulfill({status:200,body:'ok'}); }
+      if(p==='/__api/done'){ return route.fulfill({status:200,body:'ok'}); }
+      if(p==='/__api/download'){ state.downloads++; return route.fulfill({status:200,body:'ok'}); }
+      if(p.startsWith('/__api/scene/')){
+        const id=p.split('/').pop();
+        const sc=state.scenes.find(s=>s.id===id);
+        if(sc) sc.clips=JSON.parse(route.request().postData());
+        return route.fulfill({status:200,body:'ok'});
+      }
+      return route.fulfill({status:404});
+    });
+    const page=await context.newPage();
+    await page.goto(url);
+    const plan=flowPlan(nativeConfig,kind,input),r=flowRecipe(nativeConfig,kind,input,plan),trace=[];
+    const frame=input.start_frame?{name:opts.frameName??'job-frame.png',buffer:tinyPng,mimeType:'image/png'}:undefined;
+    const run=()=>runFlow({
+      page,r,kind,args:input,plan,frame,
+      stage:s=>trace.push(s),markSubmitted:()=>trace.push('marked'),protect:()=>trace.push('protected'),
+      saveVideo:async action=>{await action.click(); return {path:'out.mp4',bytes:1024,format:'mp4'};},
+      signal:new AbortController().signal,
+    });
+    await testFn({page,run,trace,state});
+  } finally {await context.close();}
+}
+function fmtTc(frames,fps=24){
+  const s=Math.floor(frames/fps),m=Math.floor(s/60);
+  return String(m).padStart(2,'0')+':'+String(s%60).padStart(2,'0')+':'+String(frames%fps).padStart(2,'0');
+}
+
+browserTest('native video uploads start frame, verifies settings once, and downloads Original size',()=>nativeScenario({},'flow_video',nativeArgs,async({run,trace,state})=>{
+  const out=await run();
+  assert.deepEqual(out,{clip_id:'clip-new',model:nativeArgs.model,path:'out.mp4',bytes:1024,format:'mp4'});
+  assert.equal(state.clicks,1); assert.equal(state.downloads,1);
+  assert.deepEqual(trace,['prepare','marked','protected','generate','download']);
+}));
+
+browserTest('native video refuses existing draft, duplicate frame, blocker, and settings drift before submit',async()=>{
+  for(const [opts,reason] of [
+    [{draft:'leftover'},/已有草稿/],
+    [{existingFrame:true},/已有首帧/],
+    [{duplicateFrame:true},/同名首帧/],
+    [{blocker:'Not enough credits'},/额度提示/],
+    [{drift:true},/未确认请求的模型/],
+  ]){
+    await nativeScenario(opts,'flow_video',nativeArgs,async({run,trace,state})=>{
+      await assert.rejects(run,reason);
+      assert.equal(state.clicks,0); assert.ok(!trace.includes('marked'));
+    });
+  }
+});
+
+browserTest('native video refuses wrong receipt, multiple results, and mismatched download resolution',async()=>{
+  for(const [opts,reason] of [
+    [{wrongReceipt:true},/提示词与本轮请求无法唯一匹配/],
+    [{extraResult:true},/多个新结果/],
+    [{wrongResolution:true},/分辨率与生成设置不一致/],
+  ]){
+    await nativeScenario(opts,'flow_video',nativeArgs,async({run,trace,state})=>{
+      await assert.rejects(run,reason);
+      assert.equal(state.clicks,1); assert.equal(state.downloads,0);
+    });
+  }
+});
+
+browserTest('native trim iterates seek from 00:05:21 to exact 00:06:00, splits in copy, reloads and preserves original',()=>nativeScenario({seekSkew:true},'flow_trim',nativeTrimArgs,async({run,trace,state})=>{
+  const out=await run();
+  assert.equal(out.clip_id,'clip-orig');
+  assert.equal(out.scene_id,'scene-copy-1');
+  assert.equal(out.scene_url,url+'/scene/scene-copy-1');
+  assert.equal(out.duration_seconds,6);
+  assert.equal(state.splitClicks,1); assert.equal(state.deleteClicks,1); assert.equal(state.downloads,1);
+  assert.equal(state.scenes.find(s=>s.id==='scene-orig').clips[0].frames,192);
+  assert.deepEqual(trace,['prepare','marked','protected','generate','download']);
+}));
+
+browserTest('native trim refuses non-frame target, out-of-range end, unverified playhead seek, and unpersisted reload',async()=>{
+  await nativeScenario({},'flow_trim',{...nativeTrimArgs,end_seconds:6.1},async({run,state})=>{
+    await assert.rejects(run,/无法精确落在/); assert.equal(state.newScenes,0);
+  });
+  await nativeScenario({},'flow_trim',{...nativeTrimArgs,end_seconds:10},async({run,state})=>{
+    await assert.rejects(run,/超出源视频/); assert.equal(state.newScenes,0);
+  });
+  await nativeScenario({seekStuck:true},'flow_trim',nativeTrimArgs,async({run,state})=>{
+    await assert.rejects(run,/未精确读回目标帧/);
+    assert.equal(state.splitClicks,0); assert.equal(state.deleteClicks,0); assert.equal(state.downloads,0);
+  });
+  await nativeScenario({reloadReverts:true},'flow_trim',nativeTrimArgs,async({run,state})=>{
+    await assert.rejects(run,/重开场景后未确认目标裁剪时长/);
+    assert.equal(state.downloads,0);
+  });
+});

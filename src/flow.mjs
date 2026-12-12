@@ -1,13 +1,15 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { checkNative, runNativeVideo, runNativeTrim } from './flow-native.mjs';
 import { applyOptions, verifyOptions, optionBindings, resolveOptions } from './options.mjs';
 
 const wait=7000;
 const required=['mode','model','aspect_ratio','duration','outputs'];
 export const flowKinds=['flow_video','flow_trim'];
-export function flowUrl(value,{home=false}={}) {
+export function flowUrl(value,{home=false,scene=false}={}) {
   const url=URL.parse(value);
   if (typeof value!=='string' || !url || url.origin!=='https://flow.google.com' || url.username || url.password ||
-      !(home && url.pathname==='/' || /^\/project\/[a-z\d_-]+\/?$/i.test(url.pathname)))
+      !(home && url.pathname==='/' || /^\/project\/[a-z\d_-]+\/?$/i.test(url.pathname)
+        || scene && /^\/project\/[a-z\d_-]+\/scene\/[a-z\d_-]+\/?$/i.test(url.pathname)))
     throw new Error('需要 Flow 官方网页的项目地址：https://flow.google.com/project/…');
   return url;
 }
@@ -19,6 +21,11 @@ export function flowRecipe(config,kind,args,plan) {
   if (r?.calibrated!==true) throw new Error('Flow 网页未校准，参见 docs/flow.md。');
   const url=flowUrl(r.projectUrl).href;
   if (plan && plan.newUrl!==url) throw new Error('Flow 项目配置已变更，未重定向任务。');
+  if (r.ui==='google-flow') {
+    const fps=r.fps??24;
+    if(!Number.isInteger(fps)||fps<1||fps>60) throw new Error('Flow 时间码帧率无效。');
+    return {...r,url,fps};
+  }
   for (const key of ['ready','blocker',...(kind==='flow_video'
     ? ['prompt','run','results','receipt','pending','done','download','resultError']
     : ['scene','openScene','clips','start','end','savedStart','savedEnd',...(r.trimCommit==='immediate'?[]:['save'])])]) sel(r,key);
@@ -51,7 +58,13 @@ export function flowPlan(config,kind,args) {
       if (typeof label!=='string' || !label.trim()) throw new Error('Flow 选项标签无效：'+key+'。');
       return label;
     };
-    options=resolveOptions(r,chosen,{
+    if(args.start_frame && r.ui!=='google-flow') throw new Error('当前 Flow 配置未启用首帧上传。');
+    if(r.ui==='google-flow' && args.resolution && !/^\d{3,4}p$/.test(args.resolution)) throw new Error('Flow 分辨率必须使用网页标签，例如 720p。');
+    if(r.ui==='google-flow') options={
+      mode:args.start_frame?'Frames':'Video',model:chosen,aspect_ratio:args.aspect_ratio,duration,outputs:'1',
+      ...(args.resolution ? {resolution:args.resolution} : {}),
+    };
+    else options=resolveOptions(r,chosen,{
       mode:uiLabel('mode','Video'), model:uiLabel('model',chosen),
       aspect_ratio:uiLabel('aspect_ratio',args.aspect_ratio),
       duration:uiLabel('duration',duration),outputs:uiLabel('outputs','1'),
@@ -98,6 +111,7 @@ async function scopedScene(page,r,{enter=true}={}) {
   return single(page,r.scene);
 }
 export async function flowCheck(page,r,kind) {
+  if(r.ui==='google-flow') return checkNative(page,r,kind);
   await assertStill(page,r);
   if (kind==='flow_video') {
     await single(page,r.prompt); await single(page,r.run);
@@ -107,7 +121,8 @@ export async function flowCheck(page,r,kind) {
     if (!(await cards(scene,r.clips,r.clipIdAttribute)).size) throw new Error("请先在测试场景中加入一个片段。");
   }
 }
-export async function runFlow({page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo}) {
+export async function runFlow({page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame}) {
+  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
   await assertStill(page,r);
   stage('prepare');
   if (kind==='flow_trim') {
