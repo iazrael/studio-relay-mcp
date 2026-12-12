@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, openSync, writeFileSync, closeSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,11 +25,100 @@ export class Store {
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(
         name TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS studio_tabs(
+        epoch TEXT NOT NULL, kind TEXT NOT NULL, slot INTEGER NOT NULL CHECK(slot IN (1,2)),
+        lease TEXT NOT NULL UNIQUE, session_key TEXT NOT NULL, target TEXT,
+        phase TEXT NOT NULL CHECK(phase IN ('reserved','bound','unknown','closing')),
+        active INTEGER NOT NULL DEFAULT 0, job_id TEXT NOT NULL, reason TEXT,
+        PRIMARY KEY(epoch,kind,slot), UNIQUE(epoch,target), UNIQUE(epoch,kind,session_key));
+      UPDATE studio_tabs SET phase='unknown',reason='上次开页或关闭中断，请人工核对原窗口'
+        WHERE phase IN ('reserved','closing') OR (phase='bound' AND job_id IN
+          (SELECT id FROM jobs WHERE state='preparing'));
       -- Opening the DB for status/inspection must not authorise a previous process's work.
       UPDATE jobs SET state=CASE state WHEN 'queued' THEN 'held' ELSE 'download_held' END
         WHERE state IN ('queued','download_queued');
       UPDATE jobs SET state='blocked', error='上次中断发生在点击之前；请人工检查页面，再用新请求编号提交。' WHERE state='preparing';
       UPDATE jobs SET state='uncertain', error='上次中断发生在点击边界之后；不要重发，请在网页核对。' WHERE state='submitted';`);
+  }
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result=fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch(error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  tabs(epoch=null,kind=null) {
+    return this.db.prepare(`SELECT * FROM studio_tabs WHERE (? IS NULL OR epoch=?)
+      AND (? IS NULL OR kind=?) ORDER BY epoch,kind,slot`).all(epoch,epoch,kind,kind);
+  }
+  reserveTab(epoch,kind,key,id) {
+    return this.transaction(()=>{
+      const rows=this.tabs(epoch,kind);
+      const slot=[1,2].find(n=>!rows.some(row=>row.slot===n));
+      if(!slot || rows.some(row=>row.session_key===key)) return;
+      const lease=randomUUID();
+      this.db.prepare(`INSERT INTO studio_tabs(epoch,kind,slot,lease,session_key,phase,job_id)
+        VALUES(?,?,?,?,?,'reserved',?)`).run(epoch,kind,slot,lease,key,id);
+      return this.db.prepare('SELECT * FROM studio_tabs WHERE lease=?').get(lease);
+    });
+  }
+  bindTab(row,target) {
+    if(!target || this.db.prepare("UPDATE studio_tabs SET phase='bound', target=? WHERE lease=? AND phase='reserved'")
+      .run(target,row.lease).changes!==1) throw new Error('标签页预留失效，未提交。');
+    return {...row,target,phase:'bound'};
+  }
+  tabPhase(row,phase,reason=null) {
+    return this.db.prepare('UPDATE studio_tabs SET phase=?,reason=? WHERE lease=? AND phase=? AND target IS ?')
+      .run(phase,reason,row.lease,row.phase,row.target).changes===1;
+  }
+  releaseGone(row) {
+    return !!row.target && this.db.prepare('DELETE FROM studio_tabs WHERE lease=? AND target=? AND phase=?')
+      .run(row.lease,row.target,row.phase).changes===1;
+  }
+  // The serial worker never points a lease at a later job before its predecessor
+  // completes. Neither restart nor a write to jobs.result erases this association.
+  submitTab(row,id,recovery=false) {
+    this.transaction(()=>{
+      const job=this.get(id);
+      if(job?.state!==(recovery?'submitted':'preparing') || job.kind!==row.kind ||
+        JSON.parse(job.plan).sessionKey!==row.session_key) throw new Error('标签页任务状态不一致。');
+      if(recovery) {
+        if(row.job_id!==id || !this.tabs(row.epoch,row.kind).some(t=>t.lease===row.lease && t.target===row.target && t.phase==='bound' && t.job_id===id))
+          throw new Error('原标签页绑定失效，无法恢复。');
+        return;
+      }
+      this.db.prepare('UPDATE studio_tabs SET active=0 WHERE epoch=? AND kind=?').run(row.epoch,row.kind);
+      const update=this.db.prepare(`UPDATE studio_tabs SET active=1,job_id=? WHERE lease=? AND target=?
+        AND epoch=? AND kind=? AND session_key=? AND phase='bound' AND job_id=?`)
+        .run(id,row.lease,row.target,row.epoch,row.kind,row.session_key,row.job_id);
+      if(update.changes!==1) throw new Error('标签页绑定失效，未提交。');
+      this.set(id,'submitted');
+    });
+  }
+  tabHold(row) {
+    if(row.phase!=='bound') return row.reason ?? '等待核实标签页';
+    const job=this.get(row.job_id);
+    if(job?.state!=='complete') return '原任务未完成，请核对原编号或补下载';
+    const proof=JSON.parse(job.result ?? '{}').browserResult;
+    if(!proof) return '缺少原网页凭证';
+    if(!proof.resumable && row.session_key.startsWith(row.kind+':named:')) return '具名会话不能重开，请在原浏览器保存并手动结束';
+    const queued=this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND json_extract(plan,'$.sessionKey')=?
+      AND state IN ('queued','held','preparing','submitted','uncertain','download_queued','download_held') LIMIT 1`)
+      .get(row.kind,row.session_key);
+    if(queued) return '仍有依赖此页的任务：'+queued.id;
+  }
+  legacyPending() {
+    return this.db.prepare(`SELECT json_extract(result,'$.browserResult.tabId') AS target FROM jobs
+      WHERE kind IN ('draw','tts','lyria','discuss') AND state IN ('uncertain','download_held','download_queued','submitted')
+      AND json_extract(result,'$.browserResult') IS NOT NULL AND json_extract(result,'$.browserResult.epoch') IS NULL`).all();
+  }
+  tabDiagnostics() {
+    return {tabs:this.tabs().map(row=>({
+      instance:createHash('sha256').update(row.epoch).digest('hex').slice(0,12),
+      tool:row.kind,slot:row.slot,phase:row.phase,active:Boolean(row.active),request_id:row.job_id,
+      reason:this.tabHold(row) ?? '关闭前仍需校验原页'
+    }))};
   }
   get(id) { return this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id); }
   close() { this.db.close(); }
@@ -52,11 +142,14 @@ export class Store {
   saveSession(name, url) {
     this.db.prepare('INSERT INTO sessions VALUES(?,?) ON CONFLICT(name) DO UPDATE SET url=excluded.url').run(name,url);
   }
-  checkSessionOrder(kind,key,id) {
+  earlierHold(kind,key,id) {
     if (!key) return;
-    const prior=this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND state IN ('held','download_held')
+    return this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND state IN ('held','download_held')
       AND json_extract(plan,'$.sessionKey')=? AND rowid<COALESCE((SELECT rowid FROM jobs WHERE id=?),9223372036854775807)
       ORDER BY rowid LIMIT 1`).get(kind,key,id);
+  }
+  checkSessionOrder(kind,key,id) {
+    const prior=this.earlierHold(kind,key,id);
     if(prior) throw new Error('请先恢复同一会话中更早的任务：'+prior.id+'。');
   }
   latestSessionJob(kind,key,name,id) {

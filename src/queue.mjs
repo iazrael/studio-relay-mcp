@@ -2,6 +2,7 @@ import { flowRecipe } from './flow.mjs';
 import { artifactFingerprint } from './artifact.mjs';
 import { acquire, Store } from './store.mjs';
 import { resolveJobPlan } from './config.mjs';
+import { TabCapacity } from './tab-slots.mjs';
 import { Studio } from './studio.mjs';
 
 const stages={preflight:'校准检查',browser:'打开网页',prepare:'准备提交',generate:'等待生成',download:'下载产物'};
@@ -19,11 +20,12 @@ const canRetry=(kind,proof)=>Boolean(proof)
 
 const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 function view(job) {
-  const {browserResult,recoveryFile,...result}=JSON.parse(job.result ?? '{}');
+  const {browserResult,recoveryFile,capacity,...result}=JSON.parse(job.result ?? '{}');
   const resume=job.state==='held'?'submit_same_request':job.state==='download_held'?'job_retry_download':null;
   return {
     job_id:job.id,kind:job.kind,status:resume?'paused':job.state==='download_queued'?'queued':job.state,
     ...(resume?{resume_action:resume}:{}),
+    ...(resume && capacity?{pause_reason:'tab_capacity',blocking_request_ids:capacity}:{}),
     effective:publicPlan(JSON.parse(job.plan)),
     ...(job.error ? {error:job.error} : {}),
     ...(canRetry(job.kind,browserResult) && job.state==='uncertain' ? {download_retryable:true} : {}),
@@ -39,7 +41,7 @@ export class JobQueue {
     this.unlock=unlock;
     try { this.db=new Store(root); }
     catch (error) { unlock(); throw error; }
-    this.studio=new Studio(root,config,open);
+    this.studio=new Studio(root,config,open,this.db);
     this.closing=false;
   }
   submit(kind,args) {
@@ -161,6 +163,13 @@ export class JobQueue {
       try {
         const args=JSON.parse(job.args);
         const plan=JSON.parse(job.plan);
+        if(!retry && !isFlow(job.kind)) {
+          const earlier=this.db.earlierHold(job.kind,plan.sessionKey,job.id);
+          if(earlier) {
+            this.db.set(job.id,'held',null,'请先恢复同一会话中更早的任务：'+earlier.id+'。');
+            continue;
+          }
+        }
         const confirm=confirmed=>{
           browserResult=confirmed;
           this.db.set(job.id,'submitted',privateResult());
@@ -169,21 +178,28 @@ export class JobQueue {
           ? await this.studio.runFlowJob(job,args,plan,undefined,stage,confirm,browserResult,recoveryFile)
           : retry
           ? await this.studio.retryDownload(job,args,plan,browserResult,stage)
-          : await this.studio.run(job,args,plan,this.db,proof=>{
+          : await this.studio.run(job,args,plan,this.db,(proof,tab)=>{
             if (this.closing) throw new Error('MCP 正在关闭，未提交生成。');
-            if(proof) confirm(proof);
+            if(tab) this.db.submitTab(tab,job.id);
+            else if(proof) confirm(proof);
             else this.db.set(job.id,'submitted');
             submitted=true;
           },stage,confirm);
         stage('complete');
         this.db.set(job.id,'complete',{...result,...(isFlow(job.kind)?{browserResult}:{}),timings_ms:timings});
       } catch (error) {
+        if(error instanceof TabCapacity && (retry || !submitted)) {
+          this.db.set(job.id,retry?'download_held':'held',{...privateResult(),capacity:error.blockers},error.message);
+          continue;
+        }
         const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
           ? error.message : '网页控件或浏览器操作未完成，请检查当前页面。';
         if(/异常活动|配额|速率限制|额度提示|套餐限制|模型请求被拒绝|当前账号无法使用指定模型/.test(message)) {
           this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
         }
         this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():null,stages[phase]+'：'+message);
+      } finally {
+        if(!isFlow(job.kind)) await this.studio.slots.finish(this.studio.context,job);
       }
     }
   }

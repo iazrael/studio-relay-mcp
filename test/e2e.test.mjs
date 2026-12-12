@@ -59,7 +59,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','list_options','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download']);
+  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','list_options','browser_tabs','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');

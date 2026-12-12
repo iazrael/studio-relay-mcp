@@ -159,7 +159,7 @@ export async function launchDouble(root) {
       },60);
     }
     const page={
-      url:()=>url, isClosed:()=>closed, bringToFront:()=>{},
+      pageId, url:()=>url, isClosed:()=>closed, bringToFront:()=>{},
       on(event,listener) { if (event==='response') responseListeners.add(listener); },
       off(event,listener) { if (event==='response') responseListeners.delete(listener); },
       goto(target) {
@@ -205,7 +205,11 @@ export async function launchDouble(root) {
     pages.add(page);
     return page;
   }
-  const context={newPage,close,isConnected:()=>connected,onDisconnect(callback){onDisconnect=callback;}};
+  const context={newPage,close,epoch:randomUUID(),pages:()=>[...pages],pageId:page=>page.pageId,
+    targetPage(id) {
+      if(!connected) throw new Error('Browser has disconnected');
+      return [...pages].find(page=>page.pageId===id) ?? null;
+    },isConnected:()=>connected,onDisconnect(callback){onDisconnect=callback;}};
   if (process.env.FIXTURE_OTHER_DOWNLOAD==='1') {
     context.withDownload=async (scratch,action)=>{
       await writeFile(join(scratch,'another-download'),'another tab');

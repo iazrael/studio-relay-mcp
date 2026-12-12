@@ -28,6 +28,8 @@ const tools=['discuss','draw','tts','lyria',...flowKinds];
 const jobOutput=z.object({
   job_id:id, kind:z.enum(tools),
   status:z.enum(['queued','preparing','submitted','complete','blocked','uncertain','paused']),
+  pause_reason:z.literal('tab_capacity').optional(),
+  blocking_request_ids:z.array(z.string()).optional(),
   resume_action:z.enum(['submit_same_request','job_retry_download']).optional(),
   effective, download_retryable:z.boolean().optional(), result:z.record(z.string(),z.unknown()).optional(), error:z.string().optional(),
 });
@@ -110,8 +112,12 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     const chosen=expectedModel({...r,...(model?{modelId:model}:{})},tool);
     return {tool,model:chosen.id,calibrated:r.calibrated===true,options:listOptions(r,chosen.id)};
   }));
+  server.registerTool('browser_tabs',{
+    description:'只读查看受管 AI Studio 标签页登记、占槽任务与保护原因。不是浏览器实时列表，不打开窗口或恢复任务。',
+    inputSchema:z.strictObject({}),annotations:{readOnlyHint:true,openWorldHint:false},
+  },()=>safeReply(()=>queue().db.tabDiagnostics()));
   server.registerTool('browser_close',{
-    description:'没有排队或运行中的任务时关闭 Chrome。任务状态和登录配置会保留。外部启动的 Chrome 仅在明确传 close_external: true 时关闭整个实例。',
+    description:'无排队、运行、保护或待核实任务时关闭 Chrome。任务状态和登录配置会保留。外部启动的 Chrome 仅在明确传 close_external: true 时关闭整个实例。',
     inputSchema:z.strictObject({close_external:z.boolean().optional()}),
     annotations:{destructiveHint:true,idempotentHint:true,openWorldHint:false},
   },async ({close_external})=>{

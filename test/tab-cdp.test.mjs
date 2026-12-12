@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { JobQueue } from '../src/queue.mjs';
+
+const origin='https://aistudio.google.com';
+function fixtureScript() {
+  const q=s=>document.querySelector(s);
+  const historyList=q('#history'), promptBox=q('#prompt');
+  const add=(type,cls,text,where)=>{
+    const node=document.createElement(type);node.className=cls;node.textContent=text;where.append(node);return node;
+  };
+  const run=()=>{
+    const value=promptBox.value;
+    if (!value) return;
+    window.testClicks=(window.testClicks||0)+1;
+    window.testInput=value;
+    promptBox.value='';
+    add('div','user',value,historyList);
+    const result=add('div','result','',historyList);
+    q('#busy').hidden=false;
+    if(value==='WAITED_AFTER_CLICK') return;
+    add('div','output','fixture result',result);
+    add('button','done','Copy',result);
+    q('#busy').hidden=true;
+  };
+  q('#run').onclick=run;
+  promptBox.addEventListener('keydown',event=>{
+    if(event.key==='Enter' && (event.ctrlKey||event.metaKey)) {event.preventDefault();run();}
+  });
+}
+const fixture='<!doctype html><meta charset=utf-8><div id=model>Gemini 4 Neon</div><div id=history></div>'
+  +'<textarea id=prompt></textarea><button id=run>Run</button><div id=busy hidden>busy</div>'
+  +'<script>('+fixtureScript.toString()+')()</script>';
+
+async function eventually(fn) {
+  for(let i=0;i<120;i++){
+    const value=await fn();
+    if(value) return value;
+    await sleep(75);
+  }
+  assert.fail('did not reach expected fixture state');
+}
+
+test('real local CDP: exact-target restart and dual-slot pause with no late replay',
+  {skip:process.env.STUDIO_SLOT_CDP_TEST!=='1',timeout:45000},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'studio-slot-cdp-'));
+  const profile=join(root,'profile');
+  const chrome=spawn(process.env.TEST_CHROMIUM||chromium.executablePath(),
+    ['--headless=new','--no-sandbox','--disable-background-networking','--disable-component-update',
+      '--no-first-run','--no-default-browser-check','--remote-debugging-port=0',
+      '--host-resolver-rules=MAP * ~NOTFOUND','--user-data-dir='+profile,'about:blank'],
+    {stdio:'ignore'});
+  let stopped=false, startupError, first, second, control;
+  chrome.on('exit',()=>{stopped=true;});
+  chrome.on('error',error=>{startupError=error;});
+  t.after(async()=>{
+    try {
+      await Promise.allSettled([first?.close(),second?.close()]);
+      await control?.close().catch(()=>{});
+    } finally {
+      if(!stopped && chrome.pid) {
+        const exit=once(chrome,'exit').catch(()=>{});
+        chrome.kill('SIGKILL');
+        await exit;
+      }
+      await rm(root,{recursive:true,force:true});
+    }
+  });
+  const port=await eventually(async()=>{
+    if(startupError) throw startupError;
+    if(stopped) assert.fail('fixture Chromium exited during launch');
+    return (await readFile(join(profile,'DevToolsActivePort'),'utf8').catch(error=>{
+      if(error.code!=='ENOENT') throw error;
+      return '';
+    })).split('\n')[0];
+  });
+  const endpoint='http://127.0.0.1:'+port;
+  control=await chromium.connectOverCDP(endpoint);
+  const [context]=control.contexts();
+  await context.route('**/*',route=>{
+    const request=route.request();
+    return request.isNavigationRequest() && new URL(request.url()).origin===origin
+      ?route.fulfill({contentType:'text/html; charset=utf-8',body:fixture}):route.abort();
+  });
+  const config={chromeEndpoint:endpoint,timeoutMs:1700,discuss:{
+    modelId:'gemini-4-neon',calibrated:true,newUrl:origin+'/prompts/new_chat',
+    sessionPath:'^/prompts/s-[a-z0-9]+$',temporaryChat:true,model:'#model',prompt:'#prompt',
+    run:'#run',users:'.user',results:'.result',done:'.done',output:'.output',busy:'#busy',
+  }};
+  const manual=await context.newPage();
+  const exactUrl=origin+'/prompts/new_chat?model=gemini-4-neon';
+  await manual.goto(exactUrl);
+  await manual.evaluate(()=>{window.manualMarker=true;});
+  const a={request_id:'a',session:'named-unsafe',prompt:'WAITED_AFTER_CLICK'};
+  const b={request_id:'b',session:'named-keep',prompt:'B'};
+  const c={request_id:'c',session:'named-next',prompt:'C'};
+  const submit=async(queue,args)=>{
+    await queue.submit('discuss',args);
+    await queue.worker;
+    return queue.status(args.request_id);
+  };
+  const pageFor=value=>eventually(async()=>{
+    for(const page of context.pages()) {
+      try {if(await page.evaluate(()=>window.testInput)===value) return page;} catch {}
+    }
+  });
+  const targetId=async page=>{
+    const session=await context.newCDPSession(page);
+    try {return (await session.send('Target.getTargetInfo')).targetInfo.targetId;}
+    finally {await session.detach();}
+  };
+  first=new JobQueue(root,config);
+  const pa=await submit(first,a);
+  assert.equal(pa.status,'uncertain',pa.error);
+  const original=await pageFor(a.prompt);
+  const id=await targetId(original);
+  const pb=await submit(first,b);
+  assert.equal(pb.status,'complete',pb.error);
+  const completedB=await pageFor(b.prompt);
+  const pc=await submit(first,c);
+  assert.equal(pc.status,'paused',pc.error);
+  assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
+  assert.equal(await manual.evaluate(()=>window.manualMarker),true);
+  await first.close();
+  assert.equal(original.isClosed(),false,'do not close a protected external target on MCP shutdown');
+  assert.equal(completedB.isClosed(),false,'keep an opted-in named temporary session');
+  second=new JobQueue(root,config);
+  assert.equal((await second.status(a.request_id)).status,'uncertain');
+  assert.equal((await second.status(c.request_id)).status,'paused');
+  assert.equal((await submit(second,c)).status,'paused','retained lease survives restart');
+  assert.equal(await targetId(original),id);
+  assert.equal(await original.evaluate(()=>window.testClicks),1);
+  await completedB.close();
+  const resumed=await submit(second,c);
+  assert.equal(resumed.status,'complete',resumed.error);
+  assert.equal(await (await pageFor(c.prompt)).evaluate(()=>window.testClicks),1);
+  assert.equal(await original.evaluate(()=>window.testClicks),1);
+  assert.equal(await manual.evaluate(()=>window.manualMarker),true);
+  assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
+});

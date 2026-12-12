@@ -1,3 +1,4 @@
+import { TabSlots, tabIdentity } from './tab-slots.mjs';
 import { chromium } from 'playwright';
 import { mkdir, realpath, stat, lstat, readFile, writeFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
@@ -27,12 +28,12 @@ const controlValue = (el) => el.evaluate(e => typeof e.value === 'string' ? e.va
 export async function launch(root,config={}) {
   const endpoint=localChrome(config.chromeEndpoint);
   if (endpoint) {
-    let browser;
+    let browser,socket;
     try {
       const response=await fetch(new URL('/json/version',endpoint),{redirect:'error',signal:AbortSignal.timeout(TIME)});
       if (!response.ok) throw new Error('unexpected Chrome status');
       const {webSocketDebuggerUrl}=await response.json();
-      const socket=URL.parse(webSocketDebuggerUrl);
+      socket=URL.parse(webSocketDebuggerUrl);
       if (!socket || socket.protocol!=='ws:' || socket.host!==new URL(endpoint).host || socket.username || socket.password || socket.search || socket.hash || !/^\/devtools\/browser\/[a-f0-9-]+$/i.test(socket.pathname)) {
         throw new Error('unexpected Chrome debugger address');
       }
@@ -48,11 +49,6 @@ export async function launch(root,config={}) {
       throw new Error('独立 Chrome 没有唯一的默认浏览器上下文。');
     }
     const pages=new Set();
-    async function pageId(page) {
-      const session=await context.newCDPSession(page);
-      try { return (await session.send('Target.getTargetInfo')).targetInfo.targetId; }
-      finally { await session.detach(); }
-    }
     return {
       async newPage() {
         const page=await context.newPage();
@@ -60,14 +56,8 @@ export async function launch(root,config={}) {
         page.once('close',()=>pages.delete(page));
         return page;
       },
-      pageId,
+      ...tabIdentity(context,socket.pathname),
       withDownload:(...args)=>withCdpDownload(browser,...args),
-      async findPage(id,url) {
-        if (!id) return;
-        for (const page of context.pages()) {
-          if (page.url()===url && await pageId(page)===id) return page;
-        }
-      },
       reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
       isConnected:()=>browser.isConnected(),
       onDisconnect(callback) { browser.once('disconnected',callback); context.once('close',callback); },
@@ -381,7 +371,8 @@ export async function preflight(page,r,kind) {
 }
 
 export class Studio {
-  constructor(root,config,open=launch) {
+  constructor(root,config,open=launch,db) {
+    this.slots=new TabSlots(db,(page,job)=>this.verifyRetirement(page,job),(page,job)=>this.pristine(page,job));
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
     this.closed=false;
@@ -399,6 +390,7 @@ export class Studio {
     if (this.context) return this.context;
     const context=await this.open(this.root,this.config);
     if (this.closed) { await context.close(); throw new Error('MCP 正在关闭。'); }
+    if(!context.epoch) Object.assign(context,tabIdentity(context));
     this.context=context;
     const disconnected=()=>this.forget(context);
     if (context.onDisconnect) context.onDisconnect(disconnected);
@@ -415,6 +407,7 @@ export class Studio {
     if (context.closeExternal && !closeExternal) {
       throw new Error('当前 Chrome 由外部启动。仅当它是本项目的独立窗口时，才传 close_external: true 关闭整个实例。');
     }
+    await this.slots.guardClose(context);
     try {
       if (context.closeExternal) await context.closeExternal();
       else await context.close();
@@ -429,33 +422,49 @@ export class Studio {
     this.stop.abort();
     if (this.context) await this.context.close();
   }
-  async sessionPage(key,browserResult,r) {
-    const context=await this.browserContext();
-    let page=this.pages.get(key);
-    if (page?.isClosed()) page=undefined;
-    // A named persistent chat can be restored even after Chrome has been closed.
-    let target;
-    if (browserResult) {
-      const url=studioUrl(browserResult.url).href;
-      if (page && page.url()!==url) throw new Error('会话标签页已被切换。');
-      page ??= await context.findPage?.(browserResult.tabId,url);
-      if (!page && !browserResult.resumable) throw new Error('原会话标签页已关闭，无法接续。请使用新的会话名。');
-      if (browserResult.resumable) target=sessionUrl(url,r);
+  async pristine(page,job) {
+    const r=recipe(this.config,job.kind,JSON.parse(job.args),JSON.parse(job.plan));
+    const prompt=visible(page,r.prompt);
+    return !await visible(page,r.results).count()
+      && (isAudio(job.kind) || !await visible(page,r.users).count())
+      && (!r.busy || !await visible(page,r.busy).count())
+      && (!r.attachments || !await visible(page,r.attachments).count())
+      && await prompt.count()===1 && !norm(await controlValue(prompt));
+  }
+  async verifyRetirement(page,job) {
+    const args=JSON.parse(job.args);
+    const r=recipe(this.config,job.kind,args,JSON.parse(job.plan));
+    const {browserResult:proof,text:answer}=JSON.parse(job.result);
+    const changed=()=>{throw new Error('原标签页内容已变化，未关闭。');};
+    if(page.url()!==proof.url) changed();
+    await checkPage(page,r);
+    await verifyModel(page,r,job.kind);
+    const results=visible(page,r.results);
+    if(await results.count()!==proof.resultIndex+1 || (r.busy && await visible(page,r.busy).count())
+      || (r.attachments && await visible(page,r.attachments).count())) changed();
+    const result=results.nth(proof.resultIndex);
+    if(await visible(result,r.done).count()!==1) changed();
+    const draft=norm(await controlValue(await one(page,r.prompt)));
+    if(isAudio(job.kind)) {
+      if(draft!==norm(args.prompt) || (await audioProof(result))?.key!==proof.audioKey) changed();
     } else {
-      target=r.newUrl;
-      if (page && page.url()!==target) throw new Error('会话标签页已被切换。');
+      const users=visible(page,r.users);
+      if(draft || await users.count()!==proof.resultIndex+1 || norm(await text(users.nth(proof.resultIndex)))!==norm(args.prompt)) changed();
+      if(job.kind==='draw' ? await imageProof(result,r)!==proof.imageKey
+        : norm(await text(r.output ? await one(result,r.output) : result))!==answer) changed();
     }
-    if (!page) {
-      page=await context.newPage();
-      await page.goto(target,{waitUntil:'domcontentloaded',timeout:20000});
-    }
-    this.pages.set(key,page);
+    if(page.url()!==proof.url) changed();
+  }
+  async sessionPage(job,key,browserResult,r,owner) {
+    const context=await this.browserContext();
+    const url=browserResult ? (browserResult.resumable ? sessionUrl(browserResult.url,r) : studioUrl(browserResult.url).href) : r.newUrl;
+    const {page,row}=await this.slots.acquire(context,job,key,browserResult,url,owner);
     await page.bringToFront();
-    if (page.url()!==(browserResult?.url ?? target)) {
+    if(page.url()!==url) {
       await checkPage(page,r);
       throw new Error('页面跳转到了不同的会话地址。');
     }
-    return {context,page};
+    return {context,page,row};
   }
   async saveArtifact(job,plan,r,context,page,result,audioKey) {
     const audio=isAudio(job.kind);
@@ -483,7 +492,7 @@ export class Studio {
     const r=recipe(this.config,job.kind,args,plan);
     const key=plan.sessionKey ?? sessionKey(job.kind,args,plan.modelId);
     stage('browser');
-    const {context,page}=await this.sessionPage(key,browserResult,r);
+    const {context,page,row}=await this.sessionPage(job,key,browserResult,r,job.id);
     await checkPage(page,r);
     await verifyModel(page,r,job.kind);
     const results=visible(page,r.results);
@@ -502,9 +511,11 @@ export class Studio {
       if (await imageProof(result,r)!==browserResult.imageKey) throw new Error('本轮图片内容已变化，无法安全补下载。');
     }
     if (await visible(result,r.done).count()!==1 || (r.busy && await visible(page,r.busy).count())) throw new Error('本轮网页结果还未就绪。');
+    if(await context.pageId(page)!==row.target || page.url()!==browserResult.url) throw new Error('原标签页已变化。');
+    if(!row.legacy) this.slots.db.submitTab(row,job.id,true);
     stage('download');
     const file=await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey);
-    return {...browserResult.output,...file,browserResult};
+    return {...browserResult.output,...file,browserResult:row.legacy?browserResult:{...browserResult,tabId:row.target,epoch:row.epoch}};
   }
   async inspectFlow(tool,input) {
     const r=flowRecipe(this.config,'flow_video',{});
@@ -572,7 +583,7 @@ export class Studio {
       if (new Set(files.map(file=>file.name)).size!==files.length) throw new Error('参考图文件名重复。');
     }
     stage('browser');
-    const {context,page}=await this.sessionPage(key,prior,r);
+    const {context,page,row}=await this.sessionPage(job,key,prior,r,previous?.id);
     await checkPage(page,r);
     stage('prepare');
     await verifyModel(page,r,job.kind);
@@ -654,7 +665,8 @@ export class Studio {
       if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
       if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
       if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
-      tabId=await context.pageId?.(page);
+      tabId=await context.pageId(page);
+      if(tabId!==row.target || page.url()!==submissionUrl) throw new Error('原标签页身份已变化。');
     } catch (error) {
       if ((uploaded || filled) && !page.isClosed() && page.url()===initialUrl
         && (!users || await users.count()===beforeUser) && await results.count()===beforeResult) {
@@ -675,8 +687,7 @@ export class Studio {
       }
       throw error;
     }
-    markSubmitted();
-    context.preservePage?.(page);
+    markSubmitted(undefined,row);
     stage('generate');
     let generationError;
     const onResponse=response=>{
@@ -733,7 +744,7 @@ export class Studio {
               if (resumable) sessionUrl(url,r);
               if (!resumable && !audio && !r.temporaryChat && isDiscuss) throw new Error('Google 未显示可恢复的独立对话地址。');
               const output={model:model.label,modelId:model.id,session:args.session ?? null,resumable};
-              const browserResult={url,tabId,resultIndex:index,resumable,audioKey:media?.key,output};
+              const browserResult={url,tabId,epoch:row.epoch,resultIndex:index,resumable,audioKey:media?.key,output};
               if (job.kind==='draw') browserResult.imageKey=await imageProof(result,r);
               if (isDiscuss) {
                 const value=norm(await text(r.output ? await one(result,r.output) : result));
