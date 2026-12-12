@@ -14,7 +14,8 @@ jobs:
       - run: npm install --ignore-scripts
       - run: npm test
   flow-browser:
-    runs-on: ubuntu-latest
+    # Match the Ubuntu release supported by the pinned Playwright version.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
