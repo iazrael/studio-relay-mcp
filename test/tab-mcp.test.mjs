@@ -33,7 +33,8 @@ test('MCP returns capacity pause with original blockers and a read-only tab inve
   }
   const clicks=async()=>(await readFile(join(home,'clicks.jsonl'),'utf8'))
     .trim().split('\n').filter(Boolean).map(JSON.parse);
-  const start=(id,session)=>call('tts',{request_id:id,session,text:id});
+  const scripts={a:'欢迎来到社区书店，今天的读书会将在二楼举行。',b:'春季新书已经上架，欢迎到窗边的展台翻阅。',c:'书店将在晚上九点打烊，请带好随身物品。'};
+  const start=(id,session)=>call('tts',{request_id:id,session,text:scripts[id]});
   assert.deepEqual((await call('browser_tabs',{})).tabs,[]);
   await start('a','keep-a');
   await settled('a','complete');
@@ -46,5 +47,5 @@ test('MCP returns capacity pause with original blockers and a read-only tab inve
   assert.equal(paused.resume_action,'submit_same_request');
   const tabs=await call('browser_tabs',{});
   assert.deepEqual(tabs.tabs.filter(tab=>tab.tool==='tts').map(tab=>tab.request_id).sort(),['a','b']);
-  assert.deepEqual((await clicks()).map(event=>event.input),['a','b']);
+  assert.deepEqual((await clicks()).map(event=>event.input),[scripts.a,scripts.b]);
 });

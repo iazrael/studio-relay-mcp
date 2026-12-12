@@ -114,29 +114,29 @@ test('模型不正确则不点击',async()=>{
 test('Neon High 排除思考节点，临时对话在原标签页续聊', {skip:process.env.TEST_BROWSER!=='1'}, async()=>{
   const home=join(root,'neon');
   let c=await start(home,{FIXTURE_NEON:'1'});
-  await ask(c,'n1','temporary','portrait');
+  await ask(c,'n1','temporary','给社区书店写一条周六下午三点的读书会邀请');
   const {result}=await wait(c,'n1','complete');
   assert.equal(result.model,'Gemini 4 Neon');
   assert.equal(result.thinkingLevel,'High');
-  assert.equal(result.text,'preview 1: portrait');
+  assert.equal(result.text,'preview 1: 给社区书店写一条周六下午三点的读书会邀请');
   assert.equal(result.resumable,false);
   assert.ok(result.timings_ms.generate>=0);
-  await ask(c,'n-live','temporary','同一标签页继续');
-  assert.equal((await wait(c,'n-live','complete')).result.text,'preview 2: portrait | 同一标签页继续');
+  await ask(c,'n-live','temporary','改成两行海报文案，保留活动时间');
+  assert.equal((await wait(c,'n-live','complete')).result.text,'preview 2: 给社区书店写一条周六下午三点的读书会邀请 | 改成两行海报文案，保留活动时间');
   await c.close();
   c=await start(home,{FIXTURE_NEON:'1'});
-  assert.deepEqual((await ask(c,'n1','temporary','portrait')).structuredContent.result,result);
-  await ask(c,'n2','temporary','续聊');
+  assert.deepEqual((await ask(c,'n1','temporary','给社区书店写一条周六下午三点的读书会邀请')).structuredContent.result,result);
+  await ask(c,'n2','temporary','再写一个适合朋友圈的版本');
   assert.match((await wait(c,'n2','blocked')).error,/使用新的会话名/);
-  await ask(c,'n3','denied','PERMISSION_DENIED');
+  await ask(c,'n3','denied','帮我整理阳台薄荷的夏季养护要点');
   assert.match((await wait(c,'n3','uncertain')).error,/等待生成：模型请求被拒绝/);
   await c.close();
   c=await start(home,{FIXTURE_NEON:'1'});
-  await ask(c,'n4','saved-neon','SAVED_NEON');
+  await ask(c,'n4','saved-neon','写一份两人份的柠檬意面食谱');
   assert.equal((await wait(c,'n4','complete')).result.resumable,true);
-  await ask(c,'n5','saved-neon','saved continuation');
-  assert.equal((await wait(c,'n5','complete')).result.text,'preview 2: SAVED_NEON | saved continuation');
-  assert.deepEqual((await clicks(home)).map(c=>c.input),['portrait','同一标签页继续','PERMISSION_DENIED','SAVED_NEON','saved continuation']);
+  await ask(c,'n5','saved-neon','把配料表换算成四人份');
+  assert.equal((await wait(c,'n5','complete')).result.text,'preview 2: 写一份两人份的柠檬意面食谱 | 把配料表换算成四人份');
+  assert.deepEqual((await clicks(home)).map(c=>c.input),['给社区书店写一条周六下午三点的读书会邀请','改成两行海报文案，保留活动时间','帮我整理阳台薄荷的夏季养护要点','写一份两人份的柠檬意面食谱','把配料表换算成四人份']);
 });
 
 test('TTS 与 Lyria 下载本轮音频并拒绝格式错误的文件', async()=>{

@@ -126,7 +126,7 @@ run.onclick=async()=>{
   await window.recordClick({input,names,page});
   prompt.value='';
   if (files) { files.value=''; q('#attached').replaceChildren(); }
-  if (!draw && (!neon || input==='SAVED_NEON') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-','')+location.search);
+  if (!draw && (!neon || input==='写一份两人份的柠檬意面食谱') && location.pathname.endsWith('/new_chat')) window.history.pushState(null,'','/prompts/s-'+crypto.randomUUID().replaceAll('-','')+location.search);
   history.append(el('div','user',input));
   busy.hidden=false; run.disabled=true;
   const {box,body}=resultView('partial');
@@ -134,7 +134,7 @@ run.onclick=async()=>{
   history.append(box);
   if (input==='CUT_AFTER_CLICK') return;
   setTimeout(()=>{
-    if (input==='PERMISSION_DENIED') {
+    if (input==='帮我整理阳台薄荷的夏季养护要点') {
       box.append(el('div','model-error','Permission denied'));
       busy.hidden=true; run.disabled=false;
       return;

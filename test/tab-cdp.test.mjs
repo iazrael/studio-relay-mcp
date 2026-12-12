@@ -31,9 +31,13 @@ function fixtureScript() {
     if(value.includes('咖啡店') || value.includes('茶馆') || value.includes('面包店')) {
       q('#busy').hidden=true;
       add('div','model-error','error\nPermission denied. Please check your account permissions and project settings.',result);
-      if(value.includes('面包店')) add('div','output','今日新鲜出炉',result);
       const retry=add('button','','Rerun this turn',result);
       retry.name='rerun-button';
+      if(value.includes('面包店')) {
+        retry.style.pointerEvents='none';
+        setTimeout(()=>add('div','output','今日新鲜出炉',result),400);
+        setTimeout(()=>{retry.style.pointerEvents='auto';},850);
+      }
       retry.onclick=()=>{
         window.retries=(window.retries||0)+1;
         if(value.includes('茶馆')) return;
@@ -164,7 +168,9 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal((await submit(second,c)).status,'paused','retained lease survives restart');
   assert.equal(await targetId(original),id);
   assert.equal(await original.evaluate(()=>window.testClicks),1);
+  const completedTarget=await second.studio.context.targetPage(await targetId(completedB));
   await completedB.close();
+  await eventually(()=>completedTarget.isClosed());
   const resumed=await submit(second,c);
   assert.equal(resumed.status,'complete',resumed.error);
   assert.equal(resumed.result.text,'桂花香气融入燕麦奶，尾韵清甜。');
@@ -172,7 +178,9 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal(await original.evaluate(()=>window.testClicks),1);
   assert.equal(await manual.evaluate(()=>window.manualMarker),true);
   assert.equal(context.pages().filter(p=>p.url()===exactUrl).length,3);
+  const originalTarget=await second.studio.context.targetPage(id);
   await original.close();
+  await eventually(()=>originalTarget.isClosed());
   const d={request_id:'d',session:'tea',prompt:'给茶馆写一条春茶到店通知'};
   const denied=await submit(second,d);
   assert.equal(denied.status,'uncertain');

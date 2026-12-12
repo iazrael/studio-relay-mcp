@@ -762,7 +762,28 @@ export class Studio {
               if (busy || rc!==beforeResult+1 || await rerun.count()!==1 ||
                 await visible(result,r.done).count() || !await rerun.isEnabled({timeout:TIME})) throw new Error(denied);
               const target=await rerun.elementHandle({timeout:TIME});
+              let guard;
               try {
+                await target.click({trial:true,steps:10,timeout:Math.max(1,Math.min(TIME,deadline-Date.now()))});
+                // Playwright 点击期间仍可能等待布局稳定。仅拦截本次按钮上已过时的点击。
+                guard=await result.evaluateHandle((turn,button)=>{
+                  const original=turn.innerText,url=location.href;
+                  let blocked=false;
+                  const check=event=>{
+                    if(!button.contains(event.target)) return;
+                    if(!blocked && turn.contains(button) && location.href===url &&
+                      turn.innerText===original && !turn.querySelector('img,audio,video,canvas')) return;
+                    blocked=true;
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                  };
+                  const events=['pointerdown','mousedown','click'];
+                  for(const type of events) window.addEventListener(type,check,true);
+                  return {remove(){
+                    for(const type of events) window.removeEventListener(type,check,true);
+                    return blocked;
+                  }};
+                },target);
                 await verifyModel(page,r,job.kind);
                 await checkPage(page,r,true);
                 if (isDiscuss && !r.output) throw new Error(denied);
@@ -784,7 +805,14 @@ export class Studio {
                 rerunAt=Date.now();
                 generationError=deniedAt=undefined;
                 await target.click({timeout:Math.max(1,Math.min(TIME,deadline-rerunAt)),steps:10});
-              } finally { await target.dispose(); }
+              } finally {
+                await target.dispose();
+                if(guard) {
+                  const blocked=await guard.evaluate(state=>state.remove());
+                  await guard.dispose();
+                  if(blocked) throw new Error('重跑前本轮结果已变化，请核对原页。');
+                }
+              }
               continue;
             }
             if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error(denied);
