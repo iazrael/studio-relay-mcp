@@ -1,6 +1,6 @@
 # 高级配置与维护
 
-> 基准：d8607eb / 2026-12-12
+> 基准：0e790aa / 2026-12-12
 
 第一次使用请从 [README 的 TTS 快速开始](../README.md#快速开始先生成一句语音) 走一遍。这里是配置其他模型、排查任务和维护项目的说明。
 
@@ -17,7 +17,7 @@ open -na "Google Chrome" --args --user-data-dir="$HOME/.zcode-chrome-profile" \
   --profile-directory="Profile 1" --remote-debugging-port=9223
 ```
 
-MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已经提交过的标签会保留，MCP 重连后可以找回原标签。已经提交的任务不会自动重发。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
+MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已经提交过的标签会保留，MCP 重连后可以找回原标签。重连不会重新提交任务。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
 
 连续校准多个工具时，可以让这个独立 Chrome 保持打开。每次检查只关闭自己打开的标签。
 
@@ -49,7 +49,7 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 | `sessionPath`, `temporaryChat` | `sessionPath` 是已保存对话的独立路径正则，必须有 `^` 和 `$`。启用 `temporaryChat` 后，出现 Google Drive 保存提示时选择临时聊天。若回复完成后仍停在新建入口，返回 `resumable:false`；有合格独立地址时仍可续聊。 |
 | `download` | 本条音频结果内可触发 Chrome 下载的按钮。下载前会等待本轮播放器就绪。 |
 | `imageViewer` | 生图查看器的 `image`、`dialog`、`download` 和 `close`。依次放大图片、下载并等待文件写入，再关闭查看器。标准 Nano Banana 入口有默认定位。 |
-| `submitMethod` | `shortcut` 或 `button`。默认由 Lyria 点击 Generate，其他工具在编辑器内使用快捷键。 |
+| `submitMethod` | `shortcut` 或 `button`。默认分步移动鼠标并点击 Run 或 Generate。指定 `shortcut` 时仍在编辑器内使用快捷键。 |
 | `fileInput` 或 `uploadButton`, `attachments` | 参考图上传入口（直接文件框或点击后的原生选择器任选其一），以及逐个显示完整文件名的元素。可用 `attachmentsBusy` 标记仍在上传的附件，通过 `attachmentRemove` 校准删除按钮，供提交前失败时清理本轮附件。页面若用多级菜单或不显示文件名，该配置需要额外适配，不建议放宽校验。 |
 | `blocker` | 登录弹层、验证、限额或错误通知的可见控件，可写多个 CSS 选择器。 |
 | `accessBlocker`, `quotaBlocker`, `resultError` | 可选定位，分别用于账号权限提示、配额提示、本轮回复内的错误。 |
@@ -70,6 +70,8 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 - `discuss` 和 `draw` 在原对话中发送后续提示词。有保存地址时，`resumable:true` 表示可以从该地址恢复。临时对话返回 `resumable:false`，同一标签仍打开时可以接续。
 - `tts` 和 `lyria` 在同一个编辑器标签页上生成下一段音频。编辑器每轮使用本次的文案或音乐提示词。原标签关闭后请使用新会话名。
 - 重启后的历史排队任务为 `paused`，仅查询、检查网页或补取其他产物不会启动它们。`resume_action: submit_same_request` 表示尚未提交，用相同工具、原编号和原参数继续；`job_retry_download` 表示只补下载。接续同一会话时按原顺序恢复。`uncertain` 不适用此规则，不能自动重发。
+- AI Studio 当前轮明确显示 `Permission denied`，且能核对原任务、原页、唯一重跑按钮并确认尚无产物时，最多点击一次 `Rerun this turn`，可能额外消耗额度。仅有 HTTP 拒绝、配额限制、超时、断连或任务重启均不触发重跑。需要校准本轮的 `resultError` 和产物定位。
+- `discuss` 会在完成控件出现后等待正文稳定再返回。站点若长时间暂停流式输出，仍须核对原页。
 - `job_status` 用原 `request_id` 查进度。完成时返回本地路径、格式和大小。状态为 `uncertain` 且带 `download_retryable:true` 时，用 `job_retry_download` 和原编号只补下载。
 - 新下载的 Flow 产物另带 SHA-256。文件丢失或损坏时用原编号调用 `flow_download`：先核对本地结构和指纹，只下载已确认的同一产物；旧路径被占用时保留原文件，返回带 `.recovered-` 的新路径。没有既存摘要的旧任务只能做结构和大小检查；有摘要的任务若网页返回不同字节会停止。
   真站补下载的手工验收见 [Flow 补下载验收清单](flow-recovery-checklist.md)。
