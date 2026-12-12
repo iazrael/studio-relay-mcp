@@ -6,6 +6,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync, realpathSync, renam
 import { resolve, join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { runBatchJob } from './flow-job.mjs';
 import { flowInput } from '../src/server.mjs';
 import { root } from '../src/config.mjs';
 
@@ -73,20 +74,14 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
   const ordered=[...requests].sort((a,b)=>Number(!!b[1].prev)-Number(!!a[1].prev));
   for(const [request_id,{args,record,output,prev}] of ordered) {
     if(prev?.sha256 && existsSync(output)) continue;
-    if(!prev && submitted) await sleep(5000);
-    if(!prev) submitted=true;
-    if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
-    const status=()=>call('job_status',{request_id,expected_flow:args});
-    let job=prev?await status():await call('flow_video',args);
-    let delay=2500;
-    for(;;) {
-      if(job.job_id!==request_id || job.kind!=='flow_video') throw new Error('任务身份不匹配。');
-      if(!['queued','preparing','submitted'].includes(job.status)) break;
-      await sleep(delay);
-      delay=Math.min(delay*2,15000);
-      job=await status();
-    }
-    if(job.status!=='complete') throw new Error(request_id+' '+job.status+' '+(job.error??'请核对原任务'));
+    const job=await runBatchJob(args,prev,async(name,input)=>{
+      if(name==='flow_video') {
+        if(submitted) await sleep(5000);
+        submitted=true;
+        if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
+      }
+      return call(name,input);
+    });
     if(!job.result.clip_id || (prev?.clip_id && prev.clip_id!==job.result.clip_id)) throw new Error('素材 ID 不符。');
     checkVideo(job.result.path);
     const data=readFileSync(job.result.path), sha256=hash(data);

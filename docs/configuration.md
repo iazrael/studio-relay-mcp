@@ -69,6 +69,7 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 
 - `discuss` 和 `draw` 在原对话中发送后续提示词。有保存地址时，`resumable:true` 表示可以从该地址恢复。临时对话返回 `resumable:false`，同一标签仍打开时可以接续。
 - `tts` 和 `lyria` 在同一个编辑器标签页上生成下一段音频。编辑器每轮使用本次的文案或音乐提示词。原标签关闭后请使用新会话名。
+- 重启后的历史排队任务为 `paused`，仅查询、检查网页或补取其他产物不会启动它们。`resume_action: submit_same_request` 表示尚未提交，用相同工具、原编号和原参数继续；`job_retry_download` 表示只补下载。接续同一会话时按原顺序恢复。`uncertain` 不适用此规则，不能自动重发。
 - `job_status` 用原 `request_id` 查进度。完成时返回本地路径、格式和大小。状态为 `uncertain` 且带 `download_retryable:true` 时，用 `job_retry_download` 和原编号只补下载。
 - `blocked` 表示未发送生成操作。修正原因后可以用新编号提交。`uncertain` 表示提交结果不明，或结果已出现但本地文件未确认。请保留原标签，避免重复提交。同一会话有待处理任务时会暂停接续。
 
