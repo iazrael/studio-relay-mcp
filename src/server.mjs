@@ -63,6 +63,7 @@ const definitions={
     request_id:id,session:id.optional(),prompt,model:model('lyria'),options:optionsField,
   })],
 };
+export const studioInputs=Object.fromEntries(['tts','lyria','draw'].map(kind=>[kind,definitions[kind][1]]));
 export const flowInput=definitions.flow_video[1];
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
 const errorReply=error=>{
@@ -95,12 +96,19 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
   }
   server.registerTool('job_status',{
     description:'查询任务和本地产物，不启动历史任务。paused 时按 resume_action 用原工具同号同参恢复，或只补下载。uncertain 表示可能已点击，不要重复生成。',
-    inputSchema:z.strictObject({request_id:id,expected_flow:flowInput.optional()}),outputSchema:jobOutput,
-  },({request_id,expected_flow})=>safeReply(()=>queue().status(request_id,expected_flow)));
+    inputSchema:z.strictObject({request_id:id,expected_flow:flowInput.optional(),
+      expected_studio:z.discriminatedUnion('tool',Object.entries(studioInputs).map(([tool,args])=>
+        z.strictObject({tool:z.literal(tool),args}))).optional()}),outputSchema:jobOutput,
+  },({request_id,expected_flow,expected_studio})=>safeReply(()=>queue().status(request_id,expected_flow,
+    expected_studio && {kind:expected_studio.tool,args:normalize(expected_studio.tool,expected_studio.args)})));
   server.registerTool('job_retry_download',{
     description:'只补取原编号已经确认的网页结果。不会再次生成。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
   },({request_id})=>safeReply(()=>queue().retryDownload(request_id)));
+  server.registerTool('studio_reconcile',{
+    description:'按原号检查未确认图像或音频。先省略 fingerprint，只读核实原页。人工核对后带回指纹，仅补下载，不生成。',
+    inputSchema:z.strictObject({request_id:id,fingerprint:z.string().regex(/^[a-f0-9]{64}$/).optional()}),
+  },({request_id,fingerprint})=>safeReply(()=>queue().reconcileStudio(request_id,fingerprint)));
   server.registerTool('list_options',{
     description:'查看本地已校准的网页选项名称、类型和默认值。不猜测账号当前可用的实际选项。',
     inputSchema:z.strictObject({tool:z.enum(tools),model:z.string().max(100).optional()}),

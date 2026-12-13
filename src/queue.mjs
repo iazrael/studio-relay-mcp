@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { flowRecipe } from './flow.mjs';
 import { artifactFingerprint } from './artifact.mjs';
 import { acquire, Store } from './store.mjs';
@@ -20,7 +21,7 @@ const canRetry=(kind,proof)=>Boolean(proof)
 
 const publicPlan=({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options})=>({modelId,thinkingLevel,timeoutMs,downloadTimeoutMs,temporaryChat,options:options ?? {}});
 function view(job) {
-  const {browserResult,recoveryFile,capacity,...result}=JSON.parse(job.result ?? '{}');
+  const {browserResult,recoveryFile,capacity,pending,...result}=JSON.parse(job.result ?? '{}');
   const resume=job.state==='held'?'submit_same_request':job.state==='download_held'?'job_retry_download':null;
   return {
     job_id:job.id,kind:job.kind,status:resume?'paused':job.state==='download_queued'?'queued':job.state,
@@ -74,9 +75,11 @@ export class JobQueue {
     this.schedule();
     return view(job);
   }
-  status(id,expectedFlow) {
+  status(id,expectedFlow,expectedStudio) {
     const job=this.db.get(id);
     if (!job) throw new Error('没有找到这个任务。');
+    if(expectedStudio && (job.kind!==expectedStudio.kind || job.args!==JSON.stringify(expectedStudio.args)))
+      throw new Error('原任务参数不匹配。');
     if(expectedFlow) {
       if(job.kind!=='flow_video' || job.args!==JSON.stringify(expectedFlow)) throw new Error('原任务参数不匹配。');
       flowRecipe(this.config,job.kind,expectedFlow,JSON.parse(job.plan));
@@ -89,6 +92,25 @@ export class JobQueue {
     this.worker=Promise.allSettled([inspection]);
     try { return await inspection; }
     finally { this.worker=undefined; this.schedule(); }
+  }
+  async reconcileStudio(id,fingerprint) {
+    if(this.closing || this.browserClosing || this.worker || this.db.next()) throw new Error('请等队列空闲后核对原页。');
+    const job=this.db.get(id);
+    const pending=JSON.parse(job?.result??'{}').pending;
+    if(!pending || job.state!=='uncertain' || !['draw','tts','lyria'].includes(job.kind))
+      throw new Error('仅支持保留提交现场的未确认图像或音频任务。');
+    const inspection=this.studio.inspectStudio(job,pending);
+    this.worker=Promise.allSettled([inspection]);
+    try {
+      const browserResult=await inspection;
+      const digest=createHash('sha256').update(JSON.stringify([id,pending,browserResult])).digest('hex');
+      if(!fingerprint) return {request_id:id,tool:job.kind,result_index:browserResult.resultIndex,fingerprint:digest};
+      const current=this.db.get(id);
+      if(this.closing || current.state!==job.state || current.result!==job.result || digest!==fingerprint)
+        throw new Error('任务或网页产物已变化，请重新核对。');
+      this.db.set(id,'download_queued',{browserResult});
+      return view(this.db.get(id));
+    } finally { this.worker=undefined; this.schedule(); }
   }
   recoverFlow(id,downloadOnly) {
     const job=this.db.get(id);
@@ -156,7 +178,7 @@ export class JobQueue {
         continue;
       }
       const {browserResult:previousProof,recoveryFile}=retry ? JSON.parse(job.result) : {};
-      let browserResult=previousProof;
+      let browserResult=previousProof,pending;
       const privateResult=()=>({browserResult,recoveryFile});
       if (retry) { submitted=true; this.db.set(job.id,'submitted',privateResult()); }
       else this.db.set(job.id,'preparing');
@@ -178,9 +200,9 @@ export class JobQueue {
           ? await this.studio.runFlowJob(job,args,plan,undefined,stage,confirm,browserResult,recoveryFile)
           : retry
           ? await this.studio.retryDownload(job,args,plan,browserResult,stage)
-          : await this.studio.run(job,args,plan,this.db,(proof,tab)=>{
+          : await this.studio.run(job,args,plan,this.db,(proof,tab,baseline)=>{
             if (this.closing) throw new Error('MCP 正在关闭，未提交生成。');
-            if(tab) this.db.submitTab(tab,job.id);
+            if(tab) { pending=baseline; this.db.submitTab(tab,job.id,false,pending); }
             else if(proof) confirm(proof);
             else this.db.set(job.id,'submitted');
             submitted=true;
@@ -197,7 +219,7 @@ export class JobQueue {
         if(/异常活动|配额|速率限制|额度提示|套餐限制|模型请求被拒绝|当前账号无法使用指定模型/.test(message)) {
           this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
         }
-        this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():null,stages[phase]+'：'+message);
+        this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():pending?{pending}:null,stages[phase]+'：'+message);
       } finally {
         if(!isFlow(job.kind)) await this.studio.slots.finish(this.studio.context,job);
       }

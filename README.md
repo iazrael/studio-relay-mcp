@@ -29,6 +29,8 @@
 | `lyria` | Lyria 3.5，可显式选 Lyria 3 Clip Preview | 音乐文件 |
 | `job_status` | 不调用模型 | 查询进度、文字或本地文件路径 |
 | `job_retry_download` | 不调用模型 | 用原编号补取已确认的网页产物 |
+| `studio_reconcile` | 不调用模型 | 核对未确认的原页，按指纹认领图像或音频并补下载 |
+| `browser_tabs` | 不调用模型 | 查看槽位、占用任务及保护原因 |
 | `list_options` | 不调用模型 | 查看本机为该网页校准的可选参数 |
 | `browser_close` | 不调用模型 | 全部任务结束后关闭独立 Chrome |
 
@@ -79,6 +81,12 @@ STUDIO_CHECK=1 npm run setup -- tts
 让客户端调用 **`tts`**：`{"request_id":"hello-tts-01","text":"你好，欢迎来到江南。"}`。然后用 **`job_status`** 查询 `{"request_id":"hello-tts-01"}`。看到 `complete` 后，打开 `result.path` 返回的本地音频试听。这才算第一次跑通。
 
 连续任务沿用原 `session`，每轮提交新的 `request_id`。生图、语音和音乐也可省略 `session`，使用当前工具和模型的默认会话。任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
+
+## 分镜制作与续跑
+
+按[系列制作规范](.agents/skills/video-director/references/series.md)准备 `production.json`。从仓库根目录运行 `node tools/production.mjs status 工程/production.json` 查看台账。首次执行用 `run`，审核通过后用 `resume`，首帧全部通过后用 `video` 启动 Flow 批次。生成会消耗平台额度。
+
+`draw`、`tts` 或 `lyria` 返回 `uncertain` 时先查 `job_status`。已确认产物用 `job_retry_download`。缺少产物凭证时，可用 `studio_reconcile({request_id})` 核对提交时的原标签页。人工确认画面或音频属于本单后，再调用 `studio_reconcile({request_id, fingerprint})` 带回刚才的指纹。它会重新核验并排队补下载。旧任务缺少提交记录、原页已关闭或归属有疑问时停止。下载成功后仍需单独检查会话是否可接续。
 
 ## Google Flow
 

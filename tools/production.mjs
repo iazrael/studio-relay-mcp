@@ -1,0 +1,174 @@
+// Run from the repository root. A plan is ordered: each step depends on earlier approvals.
+import { execFileSync } from 'node:child_process';
+import { batch } from './flow-batch.mjs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { z } from 'zod';
+import { root, configPath } from '../src/config.mjs';
+import { studioInputs } from '../src/server.mjs';
+
+const key=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_]{0,27}$/);
+const attempt=z.number().int().min(1).max(999).default(1);
+const manifest=z.strictObject({episode:key,steps:z.array(z.strictObject({
+  tool:z.enum(['draw','tts','lyria']),shot:key,attempt,video_attempt:attempt,
+  role:z.enum(['card','character','scene']).optional(),card:key.optional(),
+  target_seconds:z.number().min(.1).max(86400).optional(),
+  approved_sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  args:z.record(z.string(),z.unknown()),timeout_ms:z.number().int().positive().max(86400000).default(900000)
+})).nonempty()});
+const hash=data=>createHash('sha256').update(data).digest('hex');
+const read=file=>JSON.parse(readFileSync(file,'utf8'));
+
+function compile(input,managed) {
+  const {episode,steps}=manifest.parse(input);
+  const cards=new Map(),seen=new Set(),sessions=new Set();
+  return steps.map(step=>{
+    const {tool,shot,role,card}=step;
+    if(seen.has(tool+'-'+shot)) throw new Error('重复镜头 '+shot);
+    seen.add(tool+'-'+shot);
+    const id=(kind,n)=>[episode,kind,shot,'a'+String(n).padStart(2,'0')].join('-');
+    const request_id=id(tool,step.attempt);
+    if('request_id' in step.args) throw new Error('任务编号由制作清单生成。');
+    if((tool==='draw')!==Boolean(role) || Boolean(card)!==(role==='character'))
+      throw new Error('生图须指定角色用途，人物镜头须关联角色卡。');
+    if((tool==='tts')!==(step.target_seconds!==undefined)) throw new Error('配音步骤须提供 target_seconds。');
+    const args=studioInputs[tool].parse({...step.args,request_id});
+    if(managed) {
+      args.session??=request_id;
+      if(sessions.has(tool+':'+args.session)) throw new Error('托管浏览器跨审核不能接续，请为每步指定独立会话或省略 session。');
+      sessions.add(tool+':'+args.session);
+    }
+    if(role==='card') cards.set(shot,args);
+    if(card) {
+      const anchor=cards.get(card);
+      if(!anchor) throw new Error('缺少前置角色卡 '+card);
+      if(!args.session || args.session!==anchor.session) {
+        args.reference_jobs=[...new Set([anchor.request_id,...args.reference_jobs??[]])];
+        studioInputs.draw.parse(args);
+      }
+    }
+    return {...step,card:cards.get(card)?.request_id,args,request_id,video_id:tool==='draw' && role!=='card'?id('video',step.video_attempt):undefined};
+  });
+}
+
+export async function production(input,dir,mode,call,managed=false) {
+  const steps=compile(input,managed);
+  z.enum(['run','resume','status']).parse(mode);
+  const ledger=join(dir,'jobs','studio');
+  if(mode!=='status') mkdirSync(ledger,{recursive:true});
+  if(existsSync(ledger) && realpathSync(ledger)!==join(realpathSync(dir),'jobs','studio'))
+    throw new Error('制作台账目录不能是软链接。');
+  const rows=steps.map(({tool,shot,args,request_id,video_id,card,role})=>{
+    const file=join(ledger,request_id+'.json');
+    const digest=hash(JSON.stringify({tool,args,card,role}));
+    const prior=existsSync(file)?read(file):null;
+    if(prior && prior.digest!==digest) throw new Error(request_id+' 参数变化，请核实原任务。');
+    const row={shot,request_id,video_id,digest,job:prior?.job,sha256:prior?.sha256};
+    if(mode==='status' && prior?.driver_error) row.driver_error=prior.driver_error;
+    if(video_id && mode==='status') {
+      const receipt=join(dir,'jobs',video_id+'.json'),file=join(dir,'assets',video_id+'.mp4');
+      row.video_status=!existsSync(receipt)?'untracked':
+        existsSync(file) && read(receipt).sha256===hash(readFileSync(file))?'verified':'check_required';
+    }
+    return row;
+  });
+  for(const [index,step] of steps.entries()) {
+    const row=rows[index],{request_id,tool,args}=step;
+    const file=join(ledger,request_id+'.json');
+    const known=existsSync(file);
+    if(!known && mode==='status') continue;
+    const save=()=>{
+      if(mode==='status') return;
+      const tmp=file+'.'+process.pid;
+      writeFileSync(tmp,JSON.stringify(row,null,2),{flag:'wx'});
+      renameSync(tmp,file);
+    };
+    const invoke=async(name,input)=>{
+      const job=await call(name,input);
+      if(job?.job_id!==request_id || job.kind!==tool) throw new Error('任务身份不匹配 '+request_id);
+      row.job=job;
+      save();
+    };
+    const query={request_id,expected_studio:{tool,args}};
+    const deadline=Date.now()+step.timeout_ms;
+    if(known) {
+      await invoke('job_status',query);
+      if(mode==='resume' && !row.sha256) {
+        const {status,resume_action,download_retryable}=row.job;
+        if(status==='paused' && resume_action==='submit_same_request') await invoke(tool,args);
+        else if((status==='paused' && resume_action==='job_retry_download') || (status==='uncertain' && download_retryable))
+          await invoke('job_retry_download',{request_id});
+      }
+    } else {
+      // Record intent before the first call. A lost reply must never cause a second generation.
+      writeFileSync(file,JSON.stringify(row),{flag:'wx'});
+      await invoke(tool,args);
+    }
+    while(mode!=='status' && ['queued','preparing','submitted'].includes(row.job.status)) {
+      if(Date.now()>=deadline) { row.driver_error='timeout'; break; }
+      await sleep(Math.min(2500,deadline-Date.now()));
+      await invoke('job_status',query);
+    }
+    if(row.job.status==='complete') {
+      const {path,bytes}=row.job.result;
+      const data=readFileSync(path);
+      const sha256=hash(data);
+      if(!data.length || data.length!==bytes || (row.sha256 && row.sha256!==sha256))
+        throw new Error(request_id+' 文件长度或指纹变化。');
+      row.sha256=sha256;
+      if(tool==='tts') {
+        const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
+        row.seconds=JSON.parse(execFileSync('python3',['-B',kit,'probe',path,'--target-seconds',String(step.target_seconds)])).audio;
+      }
+      row.review=step.approved_sha256===sha256?'approved':'required';
+    }
+    save();
+    if(mode!=='status' && row.review!=='approved') break;
+  }
+  return rows;
+}
+
+export async function videoBatch(dir,rows,call) {
+  const project=join(dir,'project.json'),base=realpathSync(dir)+sep;
+  if(rows.some(row=>row.review!=='approved')) throw new Error('请先完成配音和首帧审核。');
+  const frames=new Map(rows.filter(row=>row.video_id).map(row=>[row.video_id,row]));
+  const shots=read(project).shots.filter(shot=>shot.flow);
+  for(const {id,flow} of shots) {
+    const frame=frames.get(flow.request_id);
+    if(!frame || frame.shot!==id || !flow.start_frame ||
+      !realpathSync(resolve(dir,flow.start_frame)).startsWith(base) ||
+      hash(readFileSync(resolve(dir,flow.start_frame)))!==frame.sha256)
+      throw new Error('视频编号或首帧与审核清单不一致。');
+    frames.delete(flow.request_id);
+  }
+  if(!shots.length || frames.size) throw new Error('视频镜头清单不完整。');
+  const release=fileURLToPath(new URL('./release.py',import.meta.url));
+  execFileSync('python3',['-B',release,'preflight',project]);
+  await batch(project,call);
+}
+
+if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const [mode,path]=process.argv.slice(2);
+  const client=new Client({name:'production',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
+  try {
+    const plan=read(path);
+    await client.connect(new StdioClientTransport({command:process.execPath,
+      args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],env:{STUDIO_HOME:root,STUDIO_CONFIG:configPath}}));
+    const dir=dirname(resolve(path));
+    const call=async(name,args)=>{
+      const reply=await client.callTool({name,arguments:args});
+      if(reply.isError) throw new Error(reply.structuredContent?.error??'请核对原任务。');
+      return reply.structuredContent;
+    };
+    const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
+    const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed);
+    console.log(JSON.stringify(rows,null,2));
+    if(mode==='video') await videoBatch(dir,rows,call);
+    if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
+  } finally { await client.close(); }
+}

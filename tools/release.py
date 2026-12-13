@@ -7,15 +7,21 @@ import re
 import subprocess
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from videokit import FF, PRESETS, number, require, sha256_file, validate
+from videokit import FF, PRESETS, number, require, sha256_file, shot_timing, validate
 
 
-def preflight(p):
+def preflight(p, edit=None):
     require('target_lufs' in p, '发布工程缺少 target_lufs')
     number(p['target_lufs'], -35, -10)
     require(p['shots'], '缺少镜头')
-    for shot in p['shots']:
-        prompt = shot.get('flow', {}).get('prompt', '')
+    for index, shot in enumerate(p['shots']):
+        flow = shot.get('flow', {})
+        if edit:
+            shot_timing(shot, PRESETS[edit['preset']][1], edit['inputs'][index]['video'])
+        elif 'duration_seconds' in flow:
+            for _, fps in PRESETS.values():
+                shot_timing(shot, fps, number(flow['duration_seconds'], 3, 15))
+        prompt = flow.get('prompt', '')
         require(not re.search(r'[\U0001F000-\U0001FAFF\u2600-\u27bf]|\{\{|\$\{|\[[^]]*icon\]', prompt, re.I),
                 f"{shot['id']} 含图标或占位符，请改为动作描述或后期叠加")
 
@@ -65,7 +71,7 @@ def verify_render(edit, original, report):
 def audit(args):
     edit = json.loads((args.render/'edit.json').read_text(encoding='utf8'))
     p = edit['project']
-    preflight(p)
+    preflight(p, edit)
     check_copy(args.copy)
     root = args.render.resolve().parent
     files = [s['source'] for s in p['shots']] + [p[k] for k in ('voiceover', 'bgm') if k in p]

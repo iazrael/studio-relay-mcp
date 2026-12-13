@@ -25,6 +25,21 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '视频介绍'):
                 release.check_copy(copy)
 
+    def test_quantized_rate(self):
+        shot = dict(id='last', start=84.9, end=88.26, source_in=.5, source_out=7.2, flow=dict(duration_seconds=8))
+        project = dict(target_lufs=-14, shots=[shot])
+        with self.assertRaisesRegex(ValueError, 'last.*24'):
+            release.preflight(project)
+        release.preflight(project, dict(preset='enhanced', inputs=[dict(video=8)]))
+        shot['source_out'] = 7
+        release.preflight(project)
+        self.assertAlmostEqual(videokit.shot_timing(shot, 24, 8)[-1], 1.95)
+
+    def test_voice_budget(self):
+        videokit.check_voice(63, 60)
+        with self.assertRaisesRegex(ValueError, '配音'):
+            videokit.check_voice(88.26, 60)
+
     def test_preflight(self):
         project = dict(target_lufs=-14, shots=[dict(id='one', flow=dict(prompt='晴天'))])
         release.preflight(project)

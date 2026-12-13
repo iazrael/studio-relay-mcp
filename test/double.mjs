@@ -23,6 +23,7 @@ export async function launchDouble(root) {
     const pageId=randomUUID();
     let viewer, failedViewer=false;
     const responseListeners=new Set();
+    let foreground=false;
     let url='about:blank', closed=false, busy=false, draft='', refs=[], users=[], results=[], drawing=false, audio=null, editor=false, thinking='Low', menu=false, downloaded, deniedOnce=false, lastSubmitted='', drawRetried=false, uploadBusyUntil=0;
     const withOptions=process.env.FIXTURE_OPTIONS==='1';
     let background='Opaque', ratio='1:1', voice='Mako', query='', system='';
@@ -69,7 +70,7 @@ export async function launchDouble(root) {
       innerText() { return this.read()[0].text; }
       allInnerTexts() { return this.read().map(r=>r.text); }
       evaluate(fn,arg) { return fn(this.read()[0]?.node?.() ?? {value:draft},arg); }
-      fill(value) { const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value;
+      fill(value) { foreground=false; const row=this.read()[0]; if(row?.fill) row.fill(value); else draft=value;
         if (value==='HISTORY_DELAY') historyHidden=true;
         if (value==='HISTORY_ADDED') users.push('other'); }
       setInputFiles(files) { refs=files.map(f=>f.name); if (files[0]?.name?.startsWith('slow-')) uploadBusyUntil=Date.now()+2000; }
@@ -96,6 +97,7 @@ export async function launchDouble(root) {
       }
     }
     async function submit(method) {
+      if(!foreground) throw new Error('提交前没有重新置前。');
       const input=method==='rerun'?lastSubmitted:draft, names=refs.slice();
       if (method!=='rerun') lastSubmitted=input;
       const applied=withOptions?{background,ratio,voice,system}:undefined;
@@ -156,10 +158,10 @@ export async function launchDouble(root) {
         }
         delete row.errorText;
         Object.assign(row,{text:value,done:true,src:randomUUID(),duration:0.1}); busy=false;
-      },60);
+      },input==='late'?2000:60);
     }
     const page={
-      pageId, url:()=>url, isClosed:()=>closed, bringToFront:()=>{},
+      pageId, url:()=>url, isClosed:()=>closed, bringToFront:()=>{foreground=true;},
       on(event,listener) { if (event==='response') responseListeners.add(listener); },
       off(event,listener) { if (event==='response') responseListeners.delete(listener); },
       goto(target) {

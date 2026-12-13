@@ -158,6 +158,22 @@ def validate(path, out):
     return info
 
 
+def check_voice(actual, target):
+    number(target, .1, 86400)
+    require(actual and abs(actual-target) <= target*.05, f'配音 {actual}s 不符合目标 {target}s ±5%，请调整口播或确认新时长')
+
+
+def shot_timing(shot, fps, duration):
+    start = number(shot['start'], 0, 86400)
+    end = number(shot['end'], start+.2, 86400)
+    frames = round(end*fps)-round(start*fps)
+    a = number(shot.get('source_in', 0), 0, duration)
+    b = number(shot.get('source_out', duration), a+.01, duration)
+    rate = (b-a)/(frames/fps)
+    require(.5 <= rate <= 2, f"{shot['id']} 在 {fps}fps 下变速超过两倍 ({rate:.4f}x)，请拆镜或补充素材")
+    return a, b, frames, rate
+
+
 def render(file, out, preset, interpolate):
     p = json.loads(file.read_text(encoding='utf8'))
     directory = file.resolve().parent
@@ -176,17 +192,13 @@ def render(file, out, preset, interpolate):
     for i, shot in enumerate(shots):
         require(shot['start'] == prev, '镜头时间轴存在重叠或空隙')
         stop = number(shot['end'], prev+.2, duration)
-        frames = round(stop*fps)-round(prev*fps)
-        t = frames/fps
         prev = stop
         source = asset(shot['source'])
         info = probe(source)
         require(info['video'], '镜头缺少视频')
         inputs.append(dict(id=shot['id'], sha256=sha256_file(source), **info))
-        a = number(shot.get('source_in', 0), 0, info['video'])
-        b = number(shot.get('source_out', info['video']), a+.01, info['video'])
-        rate = (b-a)/t
-        require(.5 <= rate <= 2, '变速超过两倍，请拆镜或补充素材')
+        a, b, frames, rate = shot_timing(shot, fps, info['video'])
+        t = frames/fps
         cmd += ['-i', source]
         motion = f'minterpolate=fps={fps},' if interpolate else ''
         filters.append(f'[{i}:v]trim=start={a}:end={b},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
@@ -376,6 +388,8 @@ def main():
         sub.add_argument('path', type=Path)
         if name in ('validate', 'render', 'align'):
             sub.add_argument('output', type=Path)
+        if name == 'probe':
+            sub.add_argument('--target-seconds', type=float)
         if name == 'init':
             sub.add_argument('--style', choices=STYLES, default='science')
         if name == 'render':
@@ -401,7 +415,10 @@ def main():
         (args.path/'assets').mkdir()
         save(args.path/'project.json', dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES[args.style]))
     elif args.command == 'probe':
-        print(json.dumps(probe(args.path)))
+        info = probe(args.path)
+        if args.target_seconds is not None:
+            check_voice(info['audio'], args.target_seconds)
+        print(json.dumps(info))
     elif args.command == 'align':
         result = align(args.path.read_text(encoding='utf8'), json.loads(args.words.read_text(encoding='utf8')), probe(args.voice)['audio'])
         save(args.output, result)

@@ -26,7 +26,8 @@ test('重启后排队任务使用入队时模型与思考等级；新任务使�
     assert.equal(replay.effective.thinkingLevel,'medium');
     const fresh=queue.submit('discuss',{request_id:'new',session:'new-session',prompt:'use new defaults'});
     assert.equal(fresh.effective.modelId,'gemini-4-neon');
-    for (let i=0;i<100 && queue.status('new').status!=='complete';i++) await sleep(30);
+    // 拟人化提交带来真实节奏的停顿，等待预算相应放宽。
+    for (let i=0;i<400 && queue.status('new').status!=='complete';i++) await sleep(30);
     const a=queue.status('old'),b=queue.status('new');
     assert.equal(a.status,'complete',a.error);
     assert.equal(a.result.modelId,'gemini-4-carbon');

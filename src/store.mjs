@@ -101,7 +101,7 @@ export class Store {
   }
   // The serial worker never points a lease at a later job before its predecessor
   // completes. Neither restart nor a write to jobs.result erases this association.
-  submitTab(row,id,recovery=false) {
+  submitTab(row,id,recovery=false,pending) {
     this.transaction(()=>{
       const job=this.get(id);
       if(job?.state!==(recovery?'submitted':'preparing') || job.kind!==row.kind ||
@@ -116,12 +116,12 @@ export class Store {
         AND epoch=? AND kind=? AND session_key=? AND phase='bound' AND job_id=?`)
         .run(id,row.lease,row.target,row.epoch,row.kind,row.session_key,row.job_id);
       if(update.changes!==1) throw new Error('标签页绑定失效，未提交。');
-      this.set(id,'submitted');
+      this.set(id,'submitted',pending?{pending}:null);
     });
   }
   markRerun(row,id) {
     const changed=this.db.prepare(`UPDATE jobs SET result=json_set(COALESCE(result,'{}'),'$.rerun',1)
-      WHERE id=? AND state='submitted' AND result IS NULL AND EXISTS
+      WHERE id=? AND state='submitted' AND (result IS NULL OR (json_extract(result,'$.pending') IS NOT NULL AND json_extract(result,'$.rerun') IS NULL)) AND EXISTS
       (SELECT 1 FROM studio_tabs WHERE lease=? AND target=? AND phase='bound' AND active=1 AND job_id=?)`)
       .run(id,row.lease,row.target,id).changes;
     if(changed!==1) throw new Error('无法确认当前轮的重试资格，已停止。');
@@ -151,7 +151,8 @@ export class Store {
     return {legacy,tabs:this.tabs().map(row=>({
       instance:createHash('sha256').update(row.epoch).digest('hex').slice(0,12),
       tool:row.kind,slot:row.slot,phase:row.phase,active:Boolean(row.active),request_id:row.job_id,
-      reason:this.tabHold(row) ?? '关闭前仍需校验原页'
+      state:this.get(row.job_id)?.state,
+      reason:this.tabHold(row) ?? (row.active?'当前活跃页，仅在后续提交后可自动退休':'关闭前仍需校验原页')
     }))};
   }
   get(id) { return this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id); }

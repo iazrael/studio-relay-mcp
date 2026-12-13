@@ -59,7 +59,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','list_options','browser_tabs','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download']);
+  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','studio_reconcile','list_options','browser_tabs','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
@@ -77,6 +77,10 @@ test('参考图进入正确轮次，产物下载到本地而不是返回旧图',
   await writeFile(join(root,'inputs','ref.png'),Buffer.from(png,'base64'));
   await client.tool('draw',{request_id:'d1',prompt:'drawing',references:['ref.png']});
   const {result}=await wait(client,'d1','complete');
+  const check=prompt=>client.tool('job_status',{request_id:'d1',
+    expected_studio:{tool:'draw',args:{request_id:'d1',prompt,references:['ref.png']}}});
+  assert.equal((await check('drawing')).structuredContent.status,'complete');
+  assert.match((await check('changed')).structuredContent.error,/参数不匹配/);
   assert.equal(result.format,'png');
   assert.equal(await readFile(result.path,'base64'),png);
   assert.deepEqual((await clicks()).at(-1).names,['ref.png']);

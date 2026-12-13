@@ -24,6 +24,11 @@ const one = async (scope, selector) => {
 };
 const text = (el) => el.innerText({ timeout: TIME });
 const controlValue = (el) => el.evaluate(e => typeof e.value === 'string' ? e.value : e.innerText, undefined, {timeout:TIME});
+// 在最后一次页面身份核验前完成移动和等待，核验后直接提交。
+async function prepareClick(el,signal) {
+  await el.hover({timeout:TIME,steps:10});
+  await sleep(150+Math.floor(Math.random()*331),undefined,{signal});
+}
 
 export async function launch(root,config={}) {
   const endpoint=localChrome(config.chromeEndpoint);
@@ -97,12 +102,14 @@ export async function launch(root,config={}) {
     ...(useManualProfile ? {ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain']} : {}),
   });
 }
-async function checkPage(page,r,afterSubmit=false) {
+async function checkPage(page,r,readOnly=false) {
   if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请结束当前检查或 MCP，再运行 npm run setup 手动登录。');
   studioUrl(page.url());
-  if (afterSubmit && r.temporaryChat) {
+  // 临时会话的 Drive 保存弹窗可能在任意阶段出现，见到即安全取消，避免被通用 blocker 拦截。
+  if (r.temporaryChat || readOnly) {
     const dialog=visible(page,'mat-dialog-container:has-text("Save your conversations in Google Drive")');
     if (await dialog.count()) {
+      if(readOnly) throw new Error('原标签页存在弹窗，请人工核对。');
       const cancel=await one(dialog,'button:text-is("Cancel and use Temporary chat")');
       await cancel.click({timeout:TIME});
       await dialog.waitFor({state:'hidden',timeout:TIME});
@@ -344,7 +351,7 @@ async function audioProof(result,includeData=false) {
   },includeData,{timeout:TIME});
 }
 
-async function waitForRun(page,r) {
+export async function waitForRun(page,r) {
   const until=Date.now()+TIME;
   // 参考图上传处理可能明显超过 7 秒（实测约 11 秒+），busy 态单独放宽到 90 秒。
   const busyUntil=Date.now()+90000;
@@ -354,7 +361,8 @@ async function waitForRun(page,r) {
     const busy=r.attachmentsBusy && await visible(page,r.attachmentsBusy).count()>0;
     if (!busy && await run.isEnabled({timeout:TIME})) return run;
     if (busy && Date.now()>=busyUntil) throw new Error('参考图附件长时间未完成上传，未发送生成。');
-    if (Date.now()>=until) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
+    // 附件仍在上传（busy）时不触发 7 秒兜底，让 busyUntil 的 90 秒窗口真正生效。
+    if (!busy && Date.now()>=until) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
     await sleep(100);
   }
 }
@@ -450,7 +458,7 @@ export class Studio {
     const {browserResult:proof,text:answer}=JSON.parse(job.result);
     const changed=()=>{throw new Error('原标签页内容已变化，未关闭。');};
     if(page.url()!==proof.url) changed();
-    await checkPage(page,r);
+    await checkPage(page,r,true);
     await verifyModel(page,r,job.kind);
     await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,proof.optionSnapshot);
     if(r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) changed();
@@ -502,6 +510,35 @@ export class Studio {
       return action(await one(result,r.download),()=>verify(false));
     }
     return job.kind==='draw' ? imageViewer(page,result,r,action) : action(await one(result,r.download));
+  }
+  async inspectStudio(job,pending) {
+    const args=JSON.parse(job.args),plan=JSON.parse(job.plan);
+    const r=recipe(this.config,job.kind,args,plan);
+    const context=await this.browserContext();
+    const row=this.slots.db.tabs(context.epoch,job.kind).find(t=>t.job_id===job.id);
+    if(!row || row.phase!=='bound' || row.lease!==pending.lease || row.target!==pending.tabId
+      || context.epoch!==pending.epoch || row.session_key!==plan.sessionKey)
+      throw new Error('无法确认原标签页绑定。');
+    const page=await context.targetPage(row.target);
+    if(!page || page.url()!==pending.url || await context.pageId(page)!==row.target)
+      throw new Error('原页面已变化，无法核实。');
+    const results=visible(page,r.results);
+    const audio=isAudio(job.kind);
+    const count=await results.count();
+    if(!count || (count!==pending.beforeResult+1 && !(audio && count===pending.beforeResult)))
+      throw new Error('无法确认唯一新增结果。');
+    const result=results.nth(count-1);
+    const model=expectedModel(r,job.kind);
+    const output={model:model.label,modelId:model.id,session:args.session ?? null,resumable:false};
+    const proof={url:pending.url,epoch:pending.epoch,tabId:row.target,optionSnapshot:pending.optionSnapshot,
+      resultIndex:count-1,resumable:false,output};
+    if(audio) {
+      proof.audioKey=(await audioProof(result))?.key;
+      if(!proof.audioKey || proof.audioKey===pending.oldAudioKey) throw new Error('没有可确认的新音频。');
+    } else proof.imageKey=await imageProof(result,r);
+    // 复用关闭前的只读核验，禁止处理弹窗、修改草稿或切换页面。
+    await this.verifyRetirement(page,{...job,result:JSON.stringify({browserResult:proof})});
+    return proof;
   }
   async retryDownload(job,args,plan,browserResult,stage) {
     const r=recipe(this.config,job.kind,args,plan);
@@ -671,6 +708,8 @@ export class Studio {
         }
         if (norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('提交前历史变化。');
       }
+      await page.bringToFront();
+      if(r.submitMethod==='button') await prepareClick(button,this.stop.signal);
       await verifyOptions(page,bindings,optionValues);
       optionSnapshot=await snapshotOptions(page,bindings);
       await checkPage(page,r);
@@ -707,7 +746,9 @@ export class Studio {
       }
       throw error;
     }
-    markSubmitted(undefined,row);
+    const pending=isDiscuss ? undefined : {url:submissionUrl,epoch:row.epoch,tabId,lease:row.lease,
+      beforeResult,oldAudioKey:oldAudio?.key,optionSnapshot};
+    markSubmitted(undefined,row,pending);
     stage('generate');
     let generationError,deniedAt,rerunAt;
     const denied='模型请求被拒绝，请检查当前账号和项目权限。';
@@ -736,7 +777,7 @@ export class Studio {
           if (generationError.includes('速率限制') || !audio || count!==beforeResult+1 || !await visible(results.nth(count-1),r.done).count()) throw new Error(generationError);
           generationError=null;
         }
-        await checkPage(page,r,true);
+        await checkPage(page,r);
         if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
         const uc=users ? await users.count() : 0;
         const rc=await results.count();
@@ -764,6 +805,7 @@ export class Studio {
               const target=await rerun.elementHandle({timeout:TIME});
               let guard;
               try {
+                await page.bringToFront();
                 await target.click({trial:true,steps:10,timeout:Math.max(1,Math.min(TIME,deadline-Date.now()))});
                 // Playwright 点击期间仍可能等待布局稳定。仅拦截本次按钮上已过时的点击。
                 guard=await result.evaluateHandle((turn,button)=>{
@@ -785,7 +827,7 @@ export class Studio {
                   }};
                 },target);
                 await verifyModel(page,r,job.kind);
-                await checkPage(page,r,true);
+                await checkPage(page,r);
                 if (isDiscuss && !r.output) throw new Error(denied);
                 const content=result.locator(r.output || 'ms-text-chunk');
                 if (await context.pageId(page)!==tabId || page.url()!==submissionUrl ||
@@ -804,7 +846,8 @@ export class Studio {
                 db.markRerun(row,job.id);
                 rerunAt=Date.now();
                 generationError=deniedAt=undefined;
-                await target.click({timeout:Math.max(1,Math.min(TIME,deadline-rerunAt)),steps:10});
+                if(rerunAt>=deadline) throw new Error(denied);
+                await target.click({steps:10,timeout:Math.min(TIME,deadline-rerunAt)});
               } finally {
                 await target.dispose();
                 if(guard) {

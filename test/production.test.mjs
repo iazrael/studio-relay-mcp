@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { production,videoBatch } from '../tools/production.mjs';
+
+function fixture(t) {
+  const dir=mkdtempSync(join(tmpdir(),'production-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'card.png');
+  writeFileSync(file,'picture');
+  const plan={episode:'ep03',steps:[
+    {shot:'cast',tool:'draw',role:'card',args:{session:'s',prompt:'host'}},
+    {shot:'s01',tool:'draw',role:'character',card:'cast',args:{session:'s',prompt:'host smiles'}}]};
+  const run=(call,mode='run')=>production(plan,dir,mode,call);
+  const complete=id=>({job_id:id,kind:'draw',status:'complete',result:{path:file,bytes:7}});
+  return {run,plan,complete,file};
+}
+
+test('暂停保留阻塞信息，只在明确续跑时恢复一次，不执行依赖镜头',async t=>{
+  const {run}=fixture(t);
+  const calls=[];
+  const call=async(name,args)=>{
+    calls.push(name);
+    return {kind:'draw',job_id:args.request_id,status:'paused',blocking_request_ids:['other'],resume_action:'submit_same_request'};
+  };
+  const [row]=await run(call);
+  assert.deepEqual(row.job.blocking_request_ids,['other']);
+  await run(call,'resume');
+  assert.deepEqual(calls,['draw','job_status','draw']);
+});
+
+test('审核绑定实际文件，同一镜头可使用垫图，变更内容禁止继续',async t=>{
+  const {run,plan,complete,file}=fixture(t);
+  const calls=[];
+  const call=async(name,args)=>{calls.push([name,args]);return complete(args.request_id);};
+  const [row]=await run(call);
+  assert.equal(calls.length,1);
+  plan.steps[0].approved_sha256=row.sha256;
+  plan.steps[1].args.session='new';
+  const rows=await run(call,'resume');
+  assert.deepEqual(calls.at(-1)[1].reference_jobs,['ep03-draw-cast-a01']);
+  assert.equal(rows[1].video_id,'ep03-video-s01-a01');
+  writeFileSync(file,'changed');
+  await assert.rejects(run(call,'resume'),/指纹/);
+});
+
+test('超时保留原状态，未知任务禁止重发，预检拒绝丢失的角色卡',async t=>{
+  const {run,plan}=fixture(t);
+  plan.steps[0].timeout_ms=1;
+  const [row]=await run(async(name,args)=>{
+    await new Promise(resolve=>setTimeout(resolve,5));
+    return {kind:'draw',job_id:args.request_id,status:'submitted'};
+  });
+  assert.equal(row.job.status,'submitted');
+  assert.equal(row.driver_error,'timeout');
+  plan.steps[1].card='missing';
+  await assert.rejects(run(()=>assert.fail()),/角色卡/);
+});
+
+test('同会话更换角色卡版本后不能沿用已审核的旧图',async t=>{
+  const {run,plan,complete}=fixture(t);
+  const call=async(name,args)=>{
+    if(name==='job_status') assert.equal(args.expected_studio.args.prompt,'host');
+    return complete(args.request_id);
+  };
+  plan.steps[0].approved_sha256=(await run(call))[0].sha256;
+  await run(call,'resume');
+  plan.steps[0].attempt=2;
+  await assert.rejects(run(()=>assert.fail(),'resume'),/参数变化/);
+});
+
+test('配音缺目标时长拒绝执行，视频错用首帧时零提交',async t=>{
+  const {run,plan,file}=fixture(t);
+  plan.steps.unshift({tool:'tts',shot:'voice',args:{text:'voice'}});
+  await assert.rejects(run(()=>assert.fail()),/target_seconds/);
+  const dir=join(file,'..');
+  writeFileSync(join(dir,'project.json'),JSON.stringify({shots:[{flow:{request_id:'s01',start_frame:'card.png'}}]}));
+  await assert.rejects(videoBatch(dir,[{video_id:'s01',review:'approved',sha256:'bad'}],()=>assert.fail()),/首帧/);
+});
+
+test('托管浏览器每步使用独立会话，跨审核的人物图绑定原卡',async t=>{
+  const {plan,complete,file}=fixture(t);
+  const dir=join(file,'..');
+  const calls=[];
+  const call=async(name,args)=>{calls.push(args);return complete(args.request_id);};
+  await assert.rejects(production(plan,dir,'run',call,true),/独立会话/);
+  for(const step of plan.steps) delete step.args.session;
+  plan.steps[0].approved_sha256=(await production(plan,dir,'run',call,true))[0].sha256;
+  await production(plan,dir,'resume',call,true);
+  assert.notEqual(calls[0].session,calls.at(-1).session);
+  assert.deepEqual(calls.at(-1).reference_jobs,[calls[0].request_id]);
+});
+
+test('两镜互换视频编号和对应的首帧时不提交',async t=>{
+  const {file,run,plan,complete}=fixture(t);
+  const dir=join(file,'..');
+  const call=async(name,args)=>complete(args.request_id);
+  const [card]=await run(call);
+  plan.steps[0].approved_sha256=card.sha256;
+  plan.steps[1].approved_sha256=card.sha256;
+  plan.steps.push({...plan.steps[1],shot:'s02'});
+  const rows=await run(call,'resume');
+  const shots=rows.slice(1).map((row,i)=>({id:rows[2-i].shot,flow:{request_id:row.video_id,start_frame:'card.png'}}));
+  writeFileSync(join(dir,'project.json'),JSON.stringify({shots}));
+  await assert.rejects(videoBatch(dir,rows,()=>assert.fail()),/首帧/);
+});
