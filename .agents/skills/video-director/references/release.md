@@ -19,6 +19,8 @@ python3 -B tools/release.py cover "$ep/发布/封面素材/竖屏底图.jpg" "$f
 python3 -B tools/release.py cover "$ep/发布/封面素材/横屏底图.jpg" "$font" "$ep/发布/封面素材/横屏预览" "$line1" "$line2" --ratio 16:9
 ```
 
+cover 的字体参数可传 `auto`，从内置候选自动选一个可用的中文粗体字体，一个都没找到时报错，此时显式传字体路径。输出目录已存在时 cover 直接报错；调整 `--y` 或构图重跑须加 `--force` 复用该目录并覆盖其中的同名产物。
+
 将定稿 `封面.jpg` 与 `封面-横屏.jpg` 复制到 `$ep/发布/`，与 `$ep/发布/发布文案.md` 同级（底图与预览裁切留在 `$ep/发布/封面素材/`）。
 
 ## 发布文案.md
