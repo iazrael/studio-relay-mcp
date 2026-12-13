@@ -31,36 +31,64 @@ def preflight(p, edit=None):
                 f"{shot['id']} 含图标或占位符，请改为动作描述或后期叠加")
 
 
-def check_copy(file):
+LANDSCAPE_PLATFORMS = {'bilibili', 'wechat_mp', 'wechat-mp', 'mp'}
+
+
+def check_copy(file, require_landscape=False):
     text = file.read_text(encoding='utf8')
-    match = re.search(r'^封面图[：:]\s*`?([^/`\s]+?\.(?:jpg|jpeg|png))`?(?=。|\s|$)', text, re.M | re.I)
+    match = re.search(r'^封面图[：:]\s*`?([^/`\s]+?\.(?:jpg|jpeg|png))`?(?=。|，|,|；|;|（|\(|\s|$)', text, re.M | re.I)
     require(match and (file.parent/match[1]).is_file(), '封面文件不存在或引用格式错误')
     with Image.open(file.parent/match[1]) as cover:
         require(cover.width >= 1080 and cover.width*16 == cover.height*9, '封面须至少 1080×1920 且为 9:16')
         cover.verify()
+    has_landscape = re.search(r'^横屏封面[：:]', text, re.M)
+    landscape = re.search(r'^横屏封面[：:]\s*`?([^/`\s]+?\.(?:jpg|jpeg|png))`?(?=。|，|,|；|;|（|\(|\s|$)', text, re.M | re.I)
+    if has_landscape or require_landscape:
+        require(landscape and (file.parent/landscape[1]).is_file(), '横屏封面文件不存在或引用格式错误')
+        with Image.open(file.parent/landscape[1]) as wide:
+            require(wide.width >= 1920 and wide.width*9 == wide.height*16, '横屏封面须至少 1920×1080 且为 16:9')
+            wide.verify()
     sections = re.split(r'^## +(.+)$', text, flags=re.M)
     fields = dict(zip(sections[1::2], sections[2::2]))
     for key in ('标题', '视频介绍', '置顶评论'):
         require(fields.get(key, fields.get('正文', '') if key == '视频介绍' else '').strip(), '缺少'+key)
     require(re.search(r'(?m)(?:^|\s)#[^#\s]+', text), '缺少话题标签')
     require(not re.search(r'待填写|\{\{|\[.*?Icon\]', text, re.I), '文案含占位符')
+    return dict(cover=match[1], landscape_cover=landscape[1] if landscape else None)
 
 
 def cover(args):
     require(1 <= len(args.lines) <= 2 and all(s.strip() and len(s) <= 12 for s in args.lines), '标题需一至两行，每行最多十二字')
+    ratio = getattr(args, 'ratio', '9:16')
+    require(ratio in ('9:16', '16:9'), '画幅仅支持 9:16 或 16:9')
+    wide = ratio == '16:9'
+    size = (1920, 1080) if wide else (1080, 1920)
+    max_y = 820 if wide else 1660
+    y_arg = getattr(args, 'y', None)
+    y = (200 if wide else 540) if y_arg is None else y_arg
+    require(100 <= y <= max_y, f'--y 须在 100..{max_y} 之间')
     with Image.open(args.image) as source:
-        image = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'), (1080, 1920))
+        prepared = ImageOps.exif_transpose(source).convert('RGB')
+        if wide:
+            require(prepared.width > prepared.height, '横屏封面底图须为横图（宽大于高），请单独生成 16:9 底图')
+        image = ImageOps.fit(prepared, size)
     draw = ImageDraw.Draw(image)
+    max_size, span, limit, step = (130, 1180, 1240, 148) if wide else (135, 925, 970, 153)
     for i, line in enumerate(args.lines):
-        font = ImageFont.truetype(str(args.font), min(135, 925//len(line)))
-        require(draw.textlength(line, font=font) <= 970, '标题过宽')
-        draw.text((540, args.y+i*153), line, font=font, anchor='mm', stroke_width=9,
+        font = ImageFont.truetype(str(args.font), min(max_size, span//len(line)))
+        require(draw.textlength(line, font=font) <= limit, '标题过宽')
+        draw.text((size[0]//2, y+i*step), line, font=font, anchor='mm', stroke_width=9,
                   stroke_fill='#102340', fill='#ffde47' if i else 'white')
-    args.out.mkdir()
-    image.save(args.out/'封面.jpg', quality=96)
-    image.resize((270, 480), Image.Resampling.LANCZOS).save(args.out/'缩略图.jpg', quality=92)
-    for height in (1080, 1440):
-        ImageOps.fit(image, (1080, height)).save(args.out/f'裁切-{height}.jpg', quality=92)
+    args.out.mkdir(parents=True)
+    if wide:
+        image.save(args.out/'封面-横屏.jpg', quality=96)
+        image.resize((480, 270), Image.Resampling.LANCZOS).save(args.out/'缩略图-横屏.jpg', quality=92)
+        ImageOps.fit(image, (1440, 1080)).save(args.out/'裁切-4x3.jpg', quality=92)
+    else:
+        image.save(args.out/'封面.jpg', quality=96)
+        image.resize((270, 480), Image.Resampling.LANCZOS).save(args.out/'缩略图.jpg', quality=92)
+        for height in (1080, 1440):
+            ImageOps.fit(image, (1080, height)).save(args.out/f'裁切-{height}.jpg', quality=92)
 
 
 def verify_render(edit, original, report):
@@ -139,7 +167,7 @@ def audit(args):
     edit = json.loads((args.render/'edit.json').read_text(encoding='utf8'))
     p = edit['project']
     preflight(p, edit)
-    check_copy(args.copy)
+    covers = check_copy(args.copy, require_landscape=getattr(args, 'require_landscape', False))
     root = args.render.resolve().parent
     files = [s['source'] for s in p['shots']] + [p[k] for k in ('voiceover', 'bgm') if k in p]
     for name, record in zip(files, edit['inputs'], strict=True):
@@ -156,6 +184,8 @@ def audit(args):
     project = args.project_root or root.parent
     documents = records(project)
     marks = check_watermarks(args.render, args.config)
+    if any(k.lower() in LANDSCAPE_PLATFORMS for k in marks.get('platforms', {})):
+        require(covers and covers.get('landscape_cover'), '平台配置含横屏封面平台，发布文案缺少横屏封面')
     with tempfile.TemporaryDirectory() as d:
         layout = subtitles(p, Path(d))
         for name in ('film.ass', 'film.srt'):
@@ -183,12 +213,15 @@ def audit(args):
             sheet.paste(Image.frombytes('RGB', (180, 320), data), (180*col, y))
         if i % 6 == 5 or i == len(p['shots'])-1:
             sheet.save(args.out/f'角色审查-{i//6+1}.jpg', quality=94)
-    save(args.out/'交付清单.json', dict(
+    manifest = dict(
         master=str(film.resolve()), sha256=report['sha256'], matched=matched,
         edit=sha256_file(args.render/'edit.json'), copy=sha256_file(args.copy), card=sha256_file(args.card),
         records=documents, watermarks=marks, captions=[dict(layer=layer, start=start, end=end, bounds=box)
                                                     for layer, start, end, _, _, box in layout],
-        manual_review='请核对制作记录中的播放、试听、事实及平台裁切结果'))
+        manual_review='请核对制作记录中的播放、试听、事实及平台裁切结果')
+    if covers and covers.get('landscape_cover'):
+        manifest['landscape_cover'] = sha256_file(args.copy.parent/covers['landscape_cover'])
+    save(args.out/'交付清单.json', manifest)
     if matched:
         print('技术检查通过。角色、动作、事实、音色与裁切仍需人工复核。')
     else:
@@ -200,15 +233,19 @@ if __name__ == '__main__':
     commands = cli.add_subparsers(required=True, dest='action')
     commands.add_parser('records').add_argument('root', type=Path)
     commands.add_parser('preflight').add_argument('project', type=Path)
-    commands.add_parser('copy').add_argument('copy', type=Path)
+    copy_cmd = commands.add_parser('copy')
+    copy_cmd.add_argument('copy', type=Path)
+    copy_cmd.add_argument('--require-landscape', action='store_true')
     art = commands.add_parser('cover')
     for key in ('image', 'font', 'out'):
         art.add_argument(key, type=Path)
     art.add_argument('lines', nargs='+')
-    art.add_argument('--y', type=int, choices=range(100, 1661), metavar='100..1660', default=540)
+    art.add_argument('--ratio', choices=('9:16', '16:9'), default='9:16')
+    art.add_argument('--y', type=int, default=None)
     check = commands.add_parser('audit')
     check.add_argument('--project-root', type=Path)
     check.add_argument('--config', type=Path)
+    check.add_argument('--require-landscape', action='store_true')
     for key in ('render', 'copy', 'card', 'out'):
         check.add_argument(key, type=Path)
     args = cli.parse_args()
@@ -218,7 +255,7 @@ if __name__ == '__main__':
         elif args.action == 'preflight':
             preflight(json.loads(args.project.read_text(encoding='utf8')))
         elif args.action == 'copy':
-            check_copy(args.copy)
+            check_copy(args.copy, require_landscape=args.require_landscape)
         elif args.action == 'cover':
             cover(args)
         else:
