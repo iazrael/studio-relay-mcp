@@ -23,9 +23,46 @@ async function one(p,s,timeout=wait,label=s) {
   if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+label+'。');
   return loc;
 }
-async function click(el,label='控件',timeout=wait) {
-  try { return await el.click({timeout}); }
-  catch (error) { throw new Error(`Flow 点击失败：${label}。`,{cause:error}); }
+async function moveMouseTo(el,timeout=wait) {
+  const page=typeof el?.page==='function'?el.page():null;
+  if(!page || typeof page.mouse?.move!=='function' || typeof el.boundingBox!=='function') return null;
+  if(typeof el.scrollIntoViewIfNeeded==='function') await el.scrollIntoViewIfNeeded({timeout});
+  const box=await el.boundingBox({timeout});
+  if(!box || box.width<=0 || box.height<=0) return null;
+  const x=box.x+box.width*(0.35+Math.random()*0.3);
+  const y=box.y+box.height*(0.35+Math.random()*0.3);
+  const midX=Math.max(20,x-90+Math.random()*50);
+  const midY=Math.max(20,y-60+Math.random()*40);
+  await page.mouse.move(midX,midY,{steps:6});
+  await sleep(40+Math.floor(Math.random()*50));
+  await page.mouse.move(x,y,{steps:12});
+  await sleep(80+Math.floor(Math.random()*80));
+  return {page,x,y};
+}
+async function click(el,label='控件',timeout=wait,opts={}) {
+  try {
+    const hit=await moveMouseTo(el,timeout);
+    if(hit && typeof hit.page.mouse?.down==='function') {
+      const box=await el.boundingBox({timeout});
+      if(box && hit.x>=box.x && hit.x<=box.x+box.width && hit.y>=box.y && hit.y<=box.y+box.height) {
+        await hit.page.mouse.down({button:opts.button??'left'});
+        await sleep(45+Math.floor(Math.random()*40));
+        await hit.page.mouse.up({button:opts.button??'left'});
+        return;
+      }
+    }
+    return await el.click({timeout,...opts});
+  } catch (error) { throw new Error(`Flow 点击失败：${label}。`,{cause:error}); }
+}
+async function dblclick(el,label='素材卡片',timeout=wait) {
+  try {
+    const hit=await moveMouseTo(el,timeout);
+    if(hit && typeof hit.page.mouse?.dblclick==='function') {
+      await hit.page.mouse.dblclick(hit.x,hit.y);
+      return;
+    }
+    return await el.dblclick({timeout});
+  } catch (error) { throw new Error(`Flow 双击失败：${label}。`,{cause:error}); }
 }
 const bodyText=(el)=>el.innerText({timeout:wait});
 async function until(callback,{timeoutMs=wait,signal,error}={}) {
@@ -210,7 +247,7 @@ async function assertReceipt(page,prompt) {
   if(exact.length!==1) throw new Error('Flow 详情中的提示词与本轮请求无法唯一匹配。');
 }
 async function openAsset(page,r,tile) {
-  await tile.dblclick({timeout:wait});
+  await dblclick(tile,'素材卡片');
   await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.startsWith(projectPath(r)+'/edit/'),{timeout:wait});
   const id=nativeRoute(page,r,'edit');
   await one(page,download);
@@ -295,7 +332,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   if(frame) await attachFrame(page,frame,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
   signal?.throwIfAborted();
-  await prompt.click({timeout:wait});
+  await click(prompt,'视频提示词输入框');
   await page.keyboard.insertText(sent);
   await stableGallery(page,r,signal,originalCards);
   const summary=await generationSettings(page,args,false);
@@ -310,7 +347,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   await checkBlocker(page);
   const proof={resolution:summary.resolution,...(tag?{tag,before:[...originalCards].map(fingerprint)}:{})};
   markSubmitted(tag?proof:undefined); protect(); stage('generate');
-  await generate.click({timeout:wait,steps:10});
+  await click(generate,'开始生成视频按钮');
   const result=await until(async()=>{
     await assertProject(page,r);
     const cards=await gallery(page);
@@ -441,7 +478,7 @@ export async function runNativeImage(context) {
     await click(button(previous,'More options'));
     await click(item(page,/Add to prompt/));
   }
-  await prompt.click({timeout:wait});
+  await click(prompt,'生图提示词输入框');
   await page.keyboard.insertText(args.prompt);
   await imageSettings(page,args,plan,false);
   const sources=await chips.evaluateAll(els=>els.map(img=>img.complete && img.naturalWidth && img.getAttribute('src')));
@@ -455,7 +492,7 @@ export async function runNativeImage(context) {
   await assertProject(page,r);
   signal?.throwIfAborted();
   markSubmitted(); protect(); stage('generate');
-  await generate.click({timeout:wait,steps:10});
+  await click(generate,'开始生图按钮');
   const image_id=await until(async()=>{
     await assertProject(page,r);
     const current=await ids();
@@ -573,6 +610,10 @@ async function seek(page,r,frame,total,signal) {
   for(let attempt=0;attempt<8;attempt++){
     signal.throwIfAborted();
     if(x<surface.x || x>=surface.x+surface.width) break;
+    await page.mouse.move(Math.max(20,x-60),Math.max(20,y-40),{steps:6});
+    await sleep(40);
+    await page.mouse.move(x,y,{steps:10});
+    await sleep(60);
     await page.mouse.click(x,y);
     await sleep(180,undefined,{signal});
     const actual=await playhead(page,r.fps,'Current time');
@@ -742,7 +783,7 @@ export async function runNativeTrim(context) {
   const newScene=item(page,/New scene/);
   await newScene.waitFor({timeout:wait});
   markSubmitted();protect();stage('generate');
-  await newScene.click({timeout:wait,steps:10});
+  await click(newScene,'新建场景按钮');
   const title=await until(async()=>{
     await assertProject(page,r);
     const current=await sceneTitles();
@@ -759,7 +800,7 @@ export async function runNativeTrim(context) {
     if(onScene()) return true;
     await checkBlocker(page);
     const tile=await one(page,scenes+'[aria-label='+JSON.stringify(title)+']');
-    await tile.dblclick({timeout:wait});
+    await dblclick(tile,'场景卡片');
     try { await page.waitForURL(url=>url.origin===new URL(r.url).origin&&url.pathname.startsWith(projectPath(r)+'/scene/'),{timeout:2500}); return true; }
     catch { return onScene(); }
   },{timeoutMs:15000,signal,error:'Flow 未能打开新建的裁剪副本。'});
