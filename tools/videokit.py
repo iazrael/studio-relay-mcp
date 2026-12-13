@@ -1,6 +1,7 @@
 """Local video projects. Use a new directory per render to keep earlier edits."""
 import argparse
 import difflib
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -234,7 +235,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     return layout
 
 
-def validate(path, out):
+def review_frames(shots, fps):
+    starts = [round(shot['start']*fps) for shot in shots]
+    lengths = [round(shot['end']*fps)-start for shot, start in zip(shots, starts)]
+    require(lengths and min(lengths) > 0, '审片镜头没有可用帧')
+    counts = [1]*len(shots)
+    for _ in range(min(16, sum(lengths))-len(shots)):
+        index = max(range(len(shots)), key=lambda i: lengths[i]/(counts[i]+1))
+        counts[index] += 1
+    return [dict(id=shot['id'], frame=start+(2*i+1)*length//(2*count))
+            for shot, start, length, count in zip(shots, starts, lengths, counts)
+            for i in range(count)]
+
+
+def validate(path, out, shots=None):
     info = probe(path)
     require(info['video'] and info['audio'] and abs(info['video']-info['audio']) <= .1, '缺少音视频或时长不一致')
     proc = subprocess.run([FF, '-nostats', '-xerror', '-i', path, '-vf', 'blackdetect=d=0.4,freezedetect=d=2',
@@ -244,9 +258,26 @@ def validate(path, out):
     flags = [s.split('] ')[-1] for s in proc.stderr.splitlines() if re.search('black_start|freeze_start|silence_start', s)]
     info.update(review=flags, loudness=re.findall(r'I:\s+(\S+) LUFS', proc.stderr)[-1],
                 peak=re.findall(r'Peak:\s+(\S+) dBFS', proc.stderr)[-1])
-    run(FF, '-v', 'error', '-n', '-i', path, '-vf',
-        f"fps={16/info['video']},scale=200:-2,tile=4x4", '-frames:v', '1', '-update', '1', out/'review.jpg')
-    require((out/'review.jpg').is_file(), '未生成审片图')
+    if shots is None and path.name == 'film.mp4' and (path.parent/'edit.json').is_file():
+        shots = json.loads((path.parent/'edit.json').read_text(encoding='utf8'))['project']['shots']
+    if shots:
+        samples = review_frames(shots, float(Fraction(info['fps'])))
+        info['review_frames'] = samples
+        for offset in range(0, len(samples), 16):
+            group = samples[offset:offset+16]
+            name = f'review-{offset//16+1}.jpg' if offset else 'review.jpg'
+            select = '+'.join(f"eq(n,{sample['frame']})" for sample in group)
+            # tile pads the final sheet even when requested frames are missing.
+            sampled = subprocess.run([FF, '-nostats', '-n', '-i', path, '-vf',
+                                      f"select='{select}',scale=200:-2,showinfo,tile=4x4:nb_frames={len(group)}",
+                                      '-frames:v', '1', '-update', '1', out/name],
+                                     stderr=subprocess.PIPE, text=True, check=True)
+            count = len(re.findall(r'Parsed_showinfo_.*?\] n:\s*\d+', sampled.stderr))
+            require(count == len(group) and (out/name).is_file(), '审片抽帧不完整 '+name)
+    else:
+        run(FF, '-v', 'error', '-n', '-i', path, '-vf',
+            f"fps={16/info['video']},scale=200:-2,tile=4x4", '-frames:v', '1', '-update', '1', out/'review.jpg')
+        require((out/'review.jpg').is_file(), '未生成审片图')
     info['sha256'] = sha256_file(path)
     save(out/'report.json', info)
     return info
@@ -334,7 +365,7 @@ def render(file, out, preset, interpolate):
     run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-t', str(duration),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
-    result = validate(out/'film.mp4', out)
+    result = validate(out/'film.mp4', out, shots)
     require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
     return result
 

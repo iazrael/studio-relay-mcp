@@ -180,6 +180,21 @@ function priorMedia(cards) {
   if(ids.size!==cards.length || ids.has('')) throw new Error('Flow 已有尚未完成的视频或无法区分的结果。');
   return ids;
 }
+async function stableGallery(page,r,signal,original) {
+  let previous;
+  return until(async()=>{
+    await assertProject(page,r);
+    const rows=await gallery(page);
+    const ids=new Set(rows.map(row=>row.image));
+    if(rows.some(pendingCard) || ids.size!==rows.length ||
+      (original && (ids.size!==original.size || [...ids].some(id=>!original.has(id))))) {
+      previous=undefined;
+      return;
+    }
+    if(previous && ids.size===previous.size && [...ids].every(id=>previous.has(id))) return ids;
+    previous=ids;
+  },{signal,timeoutMs:3000,error:original?'Flow 结果列表已变化，未提交。':'Flow 已有尚未完成的视频或无法区分的结果。'});
+}
 async function assertReceipt(page,prompt) {
   const candidates=vis(page,'.prompt-text').filter({hasText:prompt});
   const exact=[];
@@ -267,13 +282,14 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   stage('prepare');
   const prompt=await ordinaryEditor(page,r);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
-  const originalCards=priorMedia(await gallery(page));
+  const originalCards=await stableGallery(page,r,signal);
   await generationSettings(page,args,true);
   if(frame) await attachFrame(page,frame,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
   signal?.throwIfAborted();
   await prompt.click({timeout:wait});
   await page.keyboard.insertText(sent);
+  await stableGallery(page,r,signal,originalCards);
   const summary=await generationSettings(page,args,false);
   await assertProject(page,r);
   const current=priorMedia(await gallery(page));

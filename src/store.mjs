@@ -126,7 +126,12 @@ export class Store {
       .run(id,row.lease,row.target,id).changes;
     if(changed!==1) throw new Error('无法确认当前轮的重试资格，已停止。');
   }
-  tabHold(row) {
+  drawReceipts(row) {
+    return this.db.prepare(`SELECT id,args,result FROM jobs WHERE kind='draw' AND state='complete'
+      AND json_extract(plan,'$.sessionKey')=? AND json_extract(result,'$.browserResult.epoch')=?
+      AND json_extract(result,'$.browserResult.tabId')=? ORDER BY rowid`).all(row.session_key,row.epoch,row.target);
+  }
+  tabHold(row,endDraw=false) {
     if(row.phase!=='bound') return row.reason ?? '等待核实标签页';
     const job=this.get(row.job_id);
     if(job?.state!=='complete') return '原任务未完成，请核对原编号或补下载';
@@ -134,7 +139,7 @@ export class Store {
     if(!proof) return '缺少原网页凭证';
     if(proof.optionSnapshot?.unreadable?.length)
       return '无法只读核对选项 '+proof.optionSnapshot.unreadable.join(', ')+'，请在原窗口保存并手动结束会话';
-    if(!proof.resumable && row.session_key.startsWith(row.kind+':named:')) return '具名会话不能重开，请在原浏览器保存并手动结束';
+    if(!(endDraw && row.kind==='draw') && !proof.resumable && row.session_key.startsWith(row.kind+':named:')) return '具名会话不能重开，请在原浏览器保存并手动结束';
     const queued=this.db.prepare(`SELECT id FROM jobs WHERE kind=? AND json_extract(plan,'$.sessionKey')=?
       AND state IN ('queued','held','preparing','submitted','uncertain','download_queued','download_held') LIMIT 1`)
       .get(row.kind,row.session_key);

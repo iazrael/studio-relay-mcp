@@ -162,7 +162,7 @@ def audit(args):
             require((Path(d)/name).read_bytes() == (args.render/name).read_bytes(),
                     '成片字幕与当前安全排版不一致，请重新渲染 '+name)
     args.out.mkdir()
-    report = validate(film, args.out)
+    report = validate(film, args.out, p['shots'])
     matched = verify_render(edit, original, report)
     require(not report['review'] and abs(report['video']-p['shots'][-1]['end']) <= .1, '请复核技术报告')
     require(abs(float(report['loudness'])-p['target_lufs']) <= 1 and

@@ -412,3 +412,86 @@ test('关页超时后迟到的完成事件不释放新租约',{timeout:9000},asy
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(db.tabs()[0].lease,next.lease);
 });
+
+test('临时会话旧正文卸载后接力十轮，上一张图片变化时禁止提交',{skip:process.env.TEST_BROWSER!=='1',timeout:120000},async t=>{
+  const {launchFixture}=await import('./fixture.mjs');
+  const home=await mkdtemp(join(tmpdir(),'relay-history-'));
+  const ctx=await launchFixture(home);
+  const draw={...config.draw,temporaryChat:true,users:'ms-chat-turn.user-turn .turn-content ms-text-chunk'};
+  const queue=new JobQueue(home,{...config,draw},async()=>ctx);
+  t.after(async()=>{await queue.close();await rm(home,{recursive:true,force:true});});
+  await ctx.addInitScript(()=>document.addEventListener('DOMContentLoaded',()=>{
+    const history=document.querySelector('#history');
+    new MutationObserver(()=>{
+      for(const user of history.querySelectorAll('.user')) {
+        const shell=document.createElement('ms-chat-turn');
+        shell.className='user-turn text-chunk-host';
+        shell.style.cssText='display:block;min-height:20px';
+        shell.innerHTML='<div class="turn-content"><ms-text-chunk></ms-text-chunk></div>';
+        shell.querySelector('ms-text-chunk').textContent=user.textContent;
+        user.replaceWith(shell);
+      }
+    }).observe(history,{childList:true});
+    const attachment=document.createElement('ms-chat-turn');
+    attachment.className='user-turn';
+    attachment.textContent='ref.png';
+    history.append(attachment);
+  }));
+  const send=async i=>{
+    const id='draw'+i;
+    queue.submit('draw',{request_id:id,session:'series',prompt:'shot '+i});
+    await queue.worker;
+    return queue.status(id);
+  };
+  for(let i=1;i<=10;i++){
+    const result=await send(i);
+    assert.equal(result.status,'complete','第 '+i+' 轮 '+result.error);
+    if(i>=4) await ctx.pages().at(-1).evaluate(()=>{
+      document.querySelector('.text-chunk-host ms-text-chunk').remove();
+    });
+  }
+  const page=ctx.pages().at(-1);
+  await page.evaluate(()=>document.querySelectorAll('.result img')[9].src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+  assert.equal((await send(11)).status,'blocked');
+  assert.equal((await readFile(join(home,'clicks.jsonl'),'utf8')).trim().split('\n').length,10);
+});
+
+test('显式释放仅关闭指纹一致、无依赖的非活动旧生图页',async t=>{
+  const {run,queue,browser,db}=await fixture(t);
+  const first=await run('draw','old','old-chat');
+  await run('draw','new','new-chat');
+  assert.equal(browser.pages().length,2);
+  await assert.rejects(queue.releaseDraw('new'),/活动/);
+  const bytes=await readFile(first.result.path);
+  await writeFile(first.result.path,Buffer.alloc(bytes.length));
+  await assert.rejects(queue.releaseDraw('old'),/指纹/);
+  assert.equal(browser.pages().length,2);
+  await writeFile(first.result.path,bytes);
+  const args={request_id:'pending',session:'old-chat',prompt:'next'};
+  db.submit('draw',args,()=>resolveJobPlan(config,'draw',args));
+  db.set('pending','held');
+  await assert.rejects(queue.releaseDraw('old'),/依赖/);
+  db.set('pending','blocked');
+  assert.equal((await queue.releaseDraw('old')).status,'released');
+  assert.deepEqual(db.tabs().map(t=>t.job_id),['new']);
+  assert.equal(queue.status('old').status,'complete');
+  assert.equal(browser.pages().length,1);
+});
+
+test('旧生图页较早的提示词被修改也不能释放',async t=>{
+  const {run,queue,browser}=await fixture(t);
+  await run('draw','first','keep');
+  await run('draw','second','keep');
+  await run('draw','third','other');
+  const page=browser.pages()[0],locate=page.locator.bind(page);
+  page.locator=selector=>{
+    const loc=locate(selector);
+    if(selector==='.user') {
+      const nth=loc.nth.bind(loc);
+      loc.nth=i=>i===0 ? {count:()=>1,innerText:()=>'changed'} : nth(i);
+    }
+    return loc;
+  };
+  await assert.rejects(queue.releaseDraw('second'),/无法安全/);
+  assert.equal(page.isClosed(),false);
+});

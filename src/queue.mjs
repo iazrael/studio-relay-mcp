@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { flowRecipe } from './flow.mjs';
 import { artifactFingerprint } from './artifact.mjs';
@@ -91,6 +92,34 @@ export class JobQueue {
     const inspection=this.studio.inspectFlow(tool,input);
     this.worker=Promise.allSettled([inspection]);
     try { return await inspection; }
+    finally { this.worker=undefined; this.schedule(); }
+  }
+  async releaseDraw(id) {
+    if(this.closing || this.browserClosing || this.worker || this.db.next()) throw new Error('请等队列空闲后再释放。');
+    const row=this.db.tabs(null,'draw').find(t=>t.job_id===id);
+    if(!row || row.active) throw new Error('只能释放非活动的已登记生图页。');
+    const reason=this.db.tabHold(row,true);
+    if(reason) throw new Error(reason);
+    const receipts=this.db.drawReceipts(row);
+    if(receipts.at(-1)?.id!==id) throw new Error('原生图任务与标签页不匹配。');
+    const release=(async()=>{
+      for(const [index,receipt] of receipts.entries()) {
+        const {path,format,bytes,browserResult}=JSON.parse(receipt.result);
+        if(browserResult.resultIndex!==index || !['jpg','png','webp'].includes(format) ||
+          path!==join(this.studio.root,'outputs',receipt.id+'.'+format))
+          throw new Error('原页生图记录不完整，已保留页面。');
+        const file=await artifactFingerprint(path,{image:true});
+        if(!file || file.bytes!==bytes || file.sha256!==browserResult.imageKey)
+          throw new Error('本地图片指纹未通过，已保留页面。');
+      }
+      const context=await this.studio.browserContext();
+      const page=context.epoch===row.epoch && await context.targetPage(row.target);
+      if(!page || !await this.studio.slots.retire(context,row,page,null,receipts))
+        throw new Error('无法安全确认原生图页关闭，请核对 browser_tabs。');
+      return {request_id:id,status:'released'};
+    })();
+    this.worker=Promise.allSettled([release]);
+    try { return await release; }
     finally { this.worker=undefined; this.schedule(); }
   }
   async reconcileStudio(id,fingerprint) {

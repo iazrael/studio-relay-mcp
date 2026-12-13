@@ -1,8 +1,8 @@
 // Run from the repository root. A plan is ordered: each step depends on earlier approvals.
 import { execFileSync } from 'node:child_process';
-import { batch } from './flow-batch.mjs';
+import { batch,batchOptions } from './flow-batch.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -133,7 +133,48 @@ export async function production(input,dir,mode,call,managed=false) {
   return rows;
 }
 
-export async function videoBatch(dir,rows,call) {
+export async function syncVideoIds(input,dir,call) {
+  const steps=compile(input,false).filter(step=>step.video_id);
+  const targets=new Map(steps.map(step=>[step.shot,step.video_id]));
+  const file=join(dir,'project.json');
+  if(!lstatSync(file).isFile()) throw new Error('工程必须是普通文件。');
+  const original=readFileSync(file,'utf8'),project=JSON.parse(original);
+  const changes=[];
+  for(const shot of project.shots) {
+    if(!shot.flow) continue;
+    const next=targets.get(shot.id),old=shot.flow.request_id;
+    targets.delete(shot.id);
+    if(!next || typeof old!=='string' || !/^[a-zA-Z0-9_-]+-a\d{2,3}$/.test(old) ||
+      old.replace(/-a\d+$/,'')!==next.replace(/-a\d+$/,'') ||
+      shot.source!=='assets/'+old+'.mp4') throw new Error('镜头与原视频编号不一致，请核对 '+shot.id);
+    if(old===next) continue;
+    if(Number(old.split('-a').at(-1))>=Number(next.split('-a').at(-1)) ||
+      existsSync(join(dir,'jobs',next+'.json')) || existsSync(join(dir,'assets',next+'.mp4')))
+      throw new Error('请递增 video_attempt 并使用未占用的新编号。');
+    const record=join(dir,'jobs',old+'.json');
+    const prior=existsSync(record)?read(record):null;
+    if(prior && prior.args?.request_id!==old) throw new Error('原视频台账不一致。');
+    const job=await call('job_status',{request_id:old,expected_flow:prior?.args});
+    if(job.job_id!==old || job.kind!=='flow_video' || !['complete','blocked'].includes(job.status))
+      throw new Error(old+' 尚未确认，禁止换号。');
+    changes.push({shot:shot.id,old,next});
+    shot.flow.request_id=next;
+    shot.source='assets/'+next+'.mp4';
+  }
+  if(targets.size) throw new Error('工程缺少制作清单中的镜头。');
+  if(changes.length) {
+    if(readFileSync(file,'utf8')!==original) throw new Error('同步期间工程发生变化。');
+    const backup=file+'.before-sync-'+hash(original).slice(0,16);
+    if(!existsSync(backup)) writeFileSync(backup,original,{flag:'wx'});
+    if(readFileSync(backup,'utf8')!==original) throw new Error('工程备份不一致。');
+    const tmp=file+'.'+process.pid;
+    writeFileSync(tmp,JSON.stringify(project,null,2)+'\n',{flag:'wx'});
+    renameSync(tmp,file);
+  }
+  return changes;
+}
+
+export async function videoBatch(dir,rows,call,batchSize) {
   const project=join(dir,'project.json'),base=realpathSync(dir)+sep;
   if(rows.some(row=>row.review!=='approved')) throw new Error('请先完成配音和首帧审核。');
   const frames=new Map(rows.filter(row=>row.video_id).map(row=>[row.video_id,row]));
@@ -149,11 +190,12 @@ export async function videoBatch(dir,rows,call) {
   if(!shots.length || frames.size) throw new Error('视频镜头清单不完整。');
   const release=fileURLToPath(new URL('./release.py',import.meta.url));
   execFileSync('python3',['-B',release,'preflight',project]);
-  await batch(project,call);
+  return batch(project,call,undefined,batchSize);
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const [mode,path]=process.argv.slice(2);
+  const {positionals:[mode,path],batchSize}=batchOptions(2);
+  if(mode!=='video' && batchSize!==undefined) throw new Error('--batch-size 仅适用于 video。');
   const client=new Client({name:'production',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     const plan=read(path);
@@ -165,10 +207,14 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       if(reply.isError) throw new Error(reply.structuredContent?.error??'请核对原任务。');
       return reply.structuredContent;
     };
-    const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
-    const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed);
-    console.log(JSON.stringify(rows,null,2));
-    if(mode==='video') await videoBatch(dir,rows,call);
-    if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
+    if(mode==='sync') {
+      console.log(await syncVideoIds(plan,dir,call));
+    } else {
+      const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
+      const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed);
+      console.log(JSON.stringify(rows,null,2));
+      if(mode==='video' && (await videoBatch(dir,rows,call,batchSize))?.paused) process.exitCode=3;
+      if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
+    }
   } finally { await client.close(); }
 }

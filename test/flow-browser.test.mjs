@@ -576,3 +576,16 @@ browserTest('image attribution survives interruption before clearing Reuse promp
     assert.equal(trace.filter(x=>x==='marked').length,1);
     assert.equal(trace.filter(x=>x==='download').length,1);
   },imageConfig));
+
+for(const transient of [true,false]) browserTest('Flow 列表暂时缺卡后'+(transient?'恢复原集合只提交一次':'未恢复就停止'),()=>nativeScenario({},'flow_video',nativeArgs,async({page,run,state})=>{
+  await page.evaluate(restore=>{
+    document.querySelector('.ProseMirror').addEventListener('input',()=>{
+      const tile=document.querySelector('#videos flow-grid-tile-container');
+      tile.style.display='none';
+      if(restore) setTimeout(()=>tile.style.removeProperty('display'),900);
+    },{once:true});
+  },transient);
+  if(transient) await run();
+  else await assert.rejects(run(),/结果列表已变化/);
+  assert.equal(state.clicks,transient?1:0);
+}));

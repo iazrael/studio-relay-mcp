@@ -124,6 +124,10 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     description:'只读查看受管 AI Studio 标签页登记、占槽任务与保护原因。不是浏览器实时列表，不打开窗口或恢复任务。',
     inputSchema:z.strictObject({}),annotations:{readOnlyHint:true,openWorldHint:false},
   },()=>safeReply(()=>queue().db.tabDiagnostics()));
+  server.registerTool('browser_release_draw',{
+    description:'显式结束 browser_tabs 中非活动的旧生图会话。仅在已完成、逐轮图片验真、原页核对且无依赖后关闭。临时会话关闭后无法接续。',
+    inputSchema:z.strictObject({request_id:id}),annotations:{destructiveHint:true},
+  },({request_id})=>safeReply(()=>queue().releaseDraw(request_id)));
   server.registerTool('browser_close',{
     description:'无排队、运行、保护或待核实任务时关闭 Chrome。任务状态和登录配置会保留。外部启动的 Chrome 仅在明确传 close_external: true 时关闭整个实例。',
     inputSchema:z.strictObject({close_external:z.boolean().optional()}),

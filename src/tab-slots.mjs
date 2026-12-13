@@ -61,15 +61,16 @@ export class TabSlots {
     if(page===null) this.db.releaseGone(row);
     return page;
   }
-  async retire(context,row,page,candidateUrl=null) {
+  async retire(context,row,page,candidateUrl=null,receipts=null) {
+    const endDraw=Boolean(receipts);
     const candidate=candidateUrl!==null;
     if(!page || row.phase!=='bound' || context.epoch!==row.epoch) return false;
-    if(!candidate && (row.active || this.db.tabHold(row))) return false;
+    if(!candidate && (row.active || this.db.tabHold(row,endDraw))) return false;
     try {
-      if(!candidate) await this.verify(page,this.db.get(row.job_id));
+      if(!candidate) await this.verify(page,this.db.get(row.job_id),receipts);
       if(await context.pageId(page)!==row.target || page.isClosed()) return false;
       if(candidate && page.url()!==candidateUrl) return false;
-      if(!candidate && (this.db.tabHold(row) || page.url()!==JSON.parse(this.db.get(row.job_id).result).browserResult.url))
+      if(!candidate && (this.db.tabHold(row,endDraw) || page.url()!==JSON.parse(this.db.get(row.job_id).result).browserResult.url))
         return false;
       if(!this.db.tabPhase(row,'closing','正在确认原标签页已关闭')) return false;
       const stop=new AbortController();

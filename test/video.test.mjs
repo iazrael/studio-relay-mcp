@@ -236,3 +236,21 @@ test('真实 MP4 补取落盘另存，指纹相同且可完整解码',{skip:!fil
   assert.deepEqual(readFileSync(damaged),partial);
   execFileSync(ff,['-v','error','-xerror','-i',restored.path,'-f','null','-']);
 });
+
+test('视频批次只计算新提交，已完成镜头不占下一批名额',{skip:!filters},async t=>{
+  const path=workspace(t), project=path('project.json'), source=path('clip.mp4');
+  clip(source);
+  const shots=['a','b'].map(id=>({id,source:'assets/'+id+'.mp4',
+    flow:{request_id:id,prompt:id,model:'Lite',duration_seconds:8,aspect_ratio:'9:16'}}));
+  writeFileSync(project,JSON.stringify({shots}));
+  const calls=[];
+  const run=()=>batch(project,async(name,args)=>{
+    calls.push(args.request_id);
+    return {job_id:args.request_id,kind:'flow_video',status:'complete',result:{path:source,clip_id:args.request_id}};
+  },path('inputs'),1);
+  assert.equal((await run()).paused,true);
+  assert.deepEqual(calls,['a']);
+  assert.equal(existsSync(path('jobs/b.json')),false);
+  await run();
+  assert.deepEqual(calls,['a','b']);
+});

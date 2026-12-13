@@ -83,3 +83,25 @@ class DeliveryTest(unittest.TestCase):
         video.write_bytes(film.read_bytes())
         with self.assertRaisesRegex(ValueError, '指纹'):
             release.check_watermarks(self.root, config)
+
+    def test_review_shot_coverage(self):
+        points = [0, 8.68, 17.9, 28.58, 40.28, 48.78, 57.16, 64.72, 68.78, 78.86, 84.9, 88.26]
+        shots = [dict(id=str(i), start=a, end=b) for i, (a, b) in enumerate(zip(points, points[1:]))]
+        frames = videokit.review_frames(shots, 60)
+        self.assertEqual(len(frames), 16)
+        self.assertTrue(any(64.72 <= sample['frame']/60 < 68.78 for sample in frames))
+        self.assertEqual({s['id'] for s in shots}, {sample['id'] for sample in frames})
+        many = [dict(id=str(i), start=i, end=i+1) for i in range(21)]
+        self.assertEqual(len(videokit.review_frames(many, 24)), 21)
+
+    def test_review_rejects_missing_frames_and_paginates(self):
+        film = self.root/'film.mp4'
+        videokit.run(videokit.FF, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=180x320:d=1:r=24',
+                     '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', film)
+        shots = [dict(id=str(i), start=i/24, end=(i+1)/24) for i in range(21)]
+        videokit.validate(film, self.root, shots)
+        self.assertTrue((self.root/'review-2.jpg').is_file())
+        bad = self.root/'bad'
+        bad.mkdir()
+        with self.assertRaisesRegex(ValueError, '抽帧不完整'):
+            videokit.validate(film, bad, [dict(id='long', start=0, end=2)])

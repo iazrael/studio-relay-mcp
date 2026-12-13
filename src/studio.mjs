@@ -16,6 +16,16 @@ import { artifactLimit, publishArtifact } from './artifact.mjs';
 const TIME = 7000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
+// AI Studio can unmount old text chunks while retaining the turn shells.
+// Count the text turns (not standalone attachments), but read only their actual prompt.
+function userTurns(page,r) {
+  if(r.users!=='ms-chat-turn.user-turn .turn-content ms-text-chunk') return visible(page,r.users);
+  const turns=page.locator('ms-chat-turn.user-turn:is(.text-chunk-host,:has(.turn-content ms-text-chunk))');
+  return {
+    count:()=>turns.count(),
+    nth:index=>visible(turns.nth(index),'.turn-content ms-text-chunk'),
+  };
+}
 const one = async (scope, selector) => {
   const el = visible(scope,selector);
   await el.first().waitFor({state:'visible',timeout:TIME});
@@ -375,12 +385,12 @@ export async function preflight(page,r,kind) {
   await setThinking(page,r);
   if (kind==='draw' && r.fileInput && await page.locator(r.fileInput).count()!==1) throw new Error('参考图上传控件不唯一。');
   if (kind==='draw' && r.uploadButton) await one(page,r.uploadButton);
-  if ((!isAudio(kind) && await visible(page,r.users).count()) || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
+  if ((!isAudio(kind) && await userTurns(page,r).count()) || await visible(page,r.results).count()) throw new Error('新建入口已有用户消息或结果。');
 }
 
 export class Studio {
   constructor(root,config,open=launch,db) {
-    this.slots=new TabSlots(db,(page,job)=>this.verifyRetirement(page,job),(page,job,baseline)=>this.pristine(page,job,baseline));
+    this.slots=new TabSlots(db,(page,job,receipts)=>this.verifyRetirement(page,job,receipts),(page,job,baseline)=>this.pristine(page,job,baseline));
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
     this.closed=false;
@@ -446,12 +456,12 @@ export class Studio {
     await verifySavedOptions(page,bindings,{},baseline);
     const prompt=visible(page,r.prompt);
     return !await visible(page,r.results).count()
-      && (isAudio(job.kind) || !await visible(page,r.users).count())
+      && (isAudio(job.kind) || !await userTurns(page,r).count())
       && (!r.busy || !await visible(page,r.busy).count())
       && (!r.attachments || !await visible(page,r.attachments).count())
       && await prompt.count()===1 && !norm(await controlValue(prompt));
   }
-  async verifyRetirement(page,job) {
+  async verifyRetirement(page,job,receipts) {
     const args=JSON.parse(job.args);
     const r=recipe(this.config,job.kind,args,JSON.parse(job.plan));
     const plan=JSON.parse(job.plan);
@@ -459,10 +469,20 @@ export class Studio {
     const changed=()=>{throw new Error('原标签页内容已变化，未关闭。');};
     if(page.url()!==proof.url) changed();
     await checkPage(page,r,true);
+    const users=isAudio(job.kind)?null:userTurns(page,r);
+    const results=visible(page,r.results);
+    if(receipts) {
+      if(receipts.length!==proof.resultIndex+1) changed();
+      for(const [index,receipt] of receipts.slice(0,-1).entries()) {
+        const user=users.nth(index),turn=results.nth(index);
+        const prompts=await user.count(),images=await visible(turn,r.imageViewer?.image ?? 'img').count();
+        if(prompts>1 || images>1 || (prompts && norm(await text(user))!==norm(JSON.parse(receipt.args).prompt)) ||
+          (images && await imageProof(turn,r)!==JSON.parse(receipt.result).browserResult.imageKey)) changed();
+      }
+    }
     await verifyModel(page,r,job.kind);
     await verifySavedOptions(page,optionBindings(r,plan.modelId),plan.options,proof.optionSnapshot);
     if(r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) changed();
-    const results=visible(page,r.results);
     if(await results.count()!==proof.resultIndex+1 || (r.busy && await visible(page,r.busy).count())
       || (r.attachments && await visible(page,r.attachments).count())) changed();
     const result=results.nth(proof.resultIndex);
@@ -471,7 +491,6 @@ export class Studio {
     if(isAudio(job.kind)) {
       if(draft!==norm(args.prompt) || (await audioProof(result))?.key!==proof.audioKey) changed();
     } else {
-      const users=visible(page,r.users);
       if(draft || await users.count()!==proof.resultIndex+1 || norm(await text(users.nth(proof.resultIndex)))!==norm(args.prompt)) changed();
       if(job.kind==='draw' ? await imageProof(result,r)!==proof.imageKey
         : norm(await text(r.output ? await one(result,r.output) : result))!==answer) changed();
@@ -555,7 +574,7 @@ export class Studio {
         throw new Error('原标签页的音频已变化，无法安全补下载。');
       }
     } else {
-      const users=visible(page,r.users);
+      const users=userTurns(page,r);
       if (await users.count()!==browserResult.resultIndex+1 || await results.count()!==browserResult.resultIndex+1
         || norm(await text(users.nth(browserResult.resultIndex)))!==norm(args.prompt)) {
         throw new Error('原对话的图片归属已变化，无法安全补下载。');
@@ -644,9 +663,20 @@ export class Studio {
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
     await openEditor(page,r,job.kind);
-    const users=audio ? null : visible(page,r.users);
+    const users=audio ? null : userTurns(page,r);
     const results=visible(page,r.results);
     const prompt=await one(page,r.prompt);
+    if(prior && job.kind==='draw') {
+      const deadline=Date.now()+TIME,expected=prior.resultIndex+1;
+      for(;;) {
+        const uc=await users.count(),rc=await results.count();
+        if(uc>expected || rc>expected || Date.now()>=deadline)
+          throw new Error('原对话历史与已确认轮次不一致。');
+        if(uc===expected && rc===expected && await users.nth(uc-1).count()===1 &&
+          await visible(results.nth(rc-1),r.imageViewer?.image ?? 'img').count()===1) break;
+        await sleep(120,undefined,{signal:this.stop.signal});
+      }
+    }
     const beforeUser=users ? await users.count() : 0;
     const beforeResult=await results.count();
     const previousPrompt=previous && norm(JSON.parse(previous.args).prompt);
@@ -706,7 +736,6 @@ export class Studio {
           stable=uc===beforeUser && rc===beforeResult && !(r.busy && await visible(page,r.busy).count()) ? stable+1 : 0;
           if (stable<2) await sleep(200,undefined,{signal:this.stop.signal});
         }
-        if (norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('提交前历史变化。');
       }
       await page.bringToFront();
       if(r.submitMethod==='button') await prepareClick(button,this.stop.signal);
@@ -721,6 +750,9 @@ export class Studio {
         const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
         if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('网页附件与请求不一致。');
       }
+      if(prior && users && (norm(await text(users.nth(beforeUser-1)))!==previousPrompt ||
+        (job.kind==='draw' && await imageProof(results.nth(beforeResult-1),r)!==prior.imageKey)))
+        throw new Error('提交前历史变化。');
       if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
       if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
       if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');

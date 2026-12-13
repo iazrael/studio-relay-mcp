@@ -1,3 +1,4 @@
+import { parseArgs } from 'node:util';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createHash } from 'node:crypto';
@@ -28,7 +29,15 @@ function checkVideo(path) {
   execFileSync('ffmpeg',['-v','error','-xerror','-i',path,'-f','null','-']);
 }
 
-export async function batch(project,call,inputs=join(root,'inputs')) {
+export function batchOptions(count) {
+  const {values,positionals}=parseArgs({options:{'batch-size':{type:'string'}},allowPositionals:true});
+  const size=values['batch-size'];
+  if(positionals.length!==count || (size!==undefined && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(Number(size)))))
+    throw new Error('请检查命令参数，--batch-size 需为正整数。');
+  return {positionals,batchSize:size===undefined?undefined:Number(size)};
+}
+
+export async function batch(project,call,inputs=join(root,'inputs'),batchSize=Infinity) {
   const dir=dirname(realpathSync(project)), shots=read(project).shots;
   if(!Array.isArray(shots) || !shots.length) throw new Error('缺少 shots。');
   const jobs=join(dir,'jobs');
@@ -39,7 +48,7 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
     if(realpathSync(path)!==path) throw new Error('工程输出目录不能是软链接。');
   }
   const requests=new Map();
-  let submitted=false;
+  let submitted=0;
   for(const shot of shots) {
     if(!shot.flow) {
       checkVideo(local(dir,shot.source));
@@ -75,10 +84,14 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
   const ordered=[...requests].sort((a,b)=>Number(!!b[1].prev)-Number(!!a[1].prev));
   for(const [request_id,{args,record,output,prev}] of ordered) {
     if(prev?.sha256 && existsSync(output)) continue;
+    if(submitted>=batchSize) {
+      console.log('本批已提交 '+submitted+' 段，已暂停。审核后用相同命令继续，下一单 '+request_id);
+      return {paused:true,next:request_id};
+    }
     const job=await runBatchJob(args,prev,async(name,input)=>{
       if(name==='flow_video') {
         if(submitted) await sleep(5000);
-        submitted=true;
+        submitted++;
         if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
       }
       return call(name,input);
@@ -100,14 +113,16 @@ export async function batch(project,call,inputs=join(root,'inputs')) {
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const {positionals:[project],batchSize}=batchOptions(1);
   const client=new Client({name:'video-director',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],
       env:{STUDIO_HOME:root,STUDIO_CONFIG:resolve(process.env.STUDIO_CONFIG||'studio.json')}}));
-    await batch(process.argv[2],async(name,args)=>{
+    const result=await batch(project,async(name,args)=>{
       const r=await client.callTool({name,arguments:args});
       if(r.isError || !r.structuredContent) throw new Error(r.structuredContent?.error??'MCP 调用失败，请检查原任务。');
       return r.structuredContent;
-    });
+    },undefined,batchSize);
+    if(result?.paused) process.exitCode=3;
   } finally { await client.close(); }
 }

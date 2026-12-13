@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
+import { mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { production,videoBatch } from '../tools/production.mjs';
+import { production,videoBatch,syncVideoIds } from '../tools/production.mjs';
 
 function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'production-'));
@@ -105,4 +105,38 @@ test('两镜互换视频编号和对应的首帧时不提交',async t=>{
   const shots=rows.slice(1).map((row,i)=>({id:rows[2-i].shot,flow:{request_id:row.video_id,start_frame:'card.png'}}));
   writeFileSync(join(dir,'project.json'),JSON.stringify({shots}));
   await assert.rejects(videoBatch(dir,rows,()=>assert.fail()),/首帧/);
+});
+
+test('同步只改编号及来源，拒绝跳过未决请求并保留原工程',async t=>{
+  const {plan,file}=fixture(t);
+  const dir=join(file,'..'),project=join(dir,'project.json'),old='ep03-video-s01-a01';
+  const original=JSON.stringify({shots:[{id:'s01',flow:{request_id:old,prompt:'hello'},source:'assets/'+old+'.mp4'}]});
+  writeFileSync(project,original);
+  mkdirSync(join(dir,'jobs'));
+  writeFileSync(join(dir,'jobs',old+'.json'),JSON.stringify({args:{request_id:old}}));
+  plan.steps[1].video_attempt=2;
+  const sync=status=>syncVideoIds(plan,dir,async(name,input)=>{
+    assert.equal(name,'job_status');
+    assert.equal(input.expected_flow.request_id,old);
+    return {job_id:old,kind:'flow_video',status};
+  });
+  await assert.rejects(sync('uncertain'),/未确认/);
+  assert.equal(readFileSync(project,'utf8'),original);
+  const [{next}]=await sync('blocked');
+  assert.equal(next,'ep03-video-s01-a02');
+  assert.deepEqual(JSON.parse(readFileSync(project)),JSON.parse(original.replaceAll(old,next)));
+  assert.equal(readFileSync(join(dir,readdirSync(dir).find(n=>n.includes('before-sync'))),'utf8'),original);
+  assert.deepEqual(await sync(),[]);
+});
+
+test('本地视频台账丢失时仍查询原号，拒绝跳过未决生成',async t=>{
+  const {plan,file}=fixture(t);
+  const dir=join(file,'..'),old='ep03-video-s01-a01';
+  plan.steps[1].video_attempt=2;
+  writeFileSync(join(dir,'project.json'),JSON.stringify({shots:[{id:'s01',source:'assets/'+old+'.mp4',flow:{request_id:old}}]}));
+  await assert.rejects(syncVideoIds(plan,dir,async(name,input)=>{
+    assert.equal(name,'job_status');
+    assert.equal(input.request_id,old);
+    return {job_id:old,kind:'flow_video',status:'uncertain'};
+  }),/未确认/);
 });
