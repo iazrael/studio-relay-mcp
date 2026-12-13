@@ -8,4 +8,5 @@ node_modules/
 npm-debug.log*
 /projects/*
 !/projects/工程规范.md
+!/projects/反常识科普.md
 !/projects/watermarks.example.json

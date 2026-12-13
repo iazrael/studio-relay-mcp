@@ -19,6 +19,17 @@ function clip(path) {
   execFileSync(ff,['-v','error','-f','lavfi','-i','testsrc2=s=180x320:r=24:d=1','-c:v','libx264',path]);
 }
 
+test('初始化使用通用参数，保留显式预设并拒绝未知预设',t=>{
+  const path=workspace(t);
+  kit('init',path('base'));
+  const base=JSON.parse(readFileSync(path('base/project.json')));
+  assert.deepEqual(base,{shots:[],captions:[],overlays:[],keywords:[],size:86,bgm_db:-18,effects_db:-17});
+  kit('init',path('custom'),'--style','travel');
+  assert.deepEqual(JSON.parse(readFileSync(path('custom/project.json'))),{...base,size:72,bgm_db:-14,effects_db:-9});
+  assert.throws(()=>kit('init',path('invalid'),'--style','unknown'),/invalid choice/);
+  assert.equal(existsSync(path('invalid')),false);
+});
+
 test('首次入库核对 MCP 指纹，拒绝可解码但内容不符的视频',{skip:!filters},async t=>{
   const path=workspace(t), project=path('project.json'), source=path('source.mp4');
   clip(source);

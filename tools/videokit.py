@@ -370,8 +370,9 @@ def render(file, out, preset, interpolate):
     return result
 
 
+DEFAULT_STYLE = dict(size=86, bgm_db=-18, effects_db=-17)
 STYLES = {
-    'science': dict(size=86, bgm_db=-18, effects_db=-17),
+    'science': DEFAULT_STYLE.copy(),
     'travel': dict(size=72, bgm_db=-14, effects_db=-9),
     'tutorial': dict(size=80, bgm_db=-22, effects_db=-24),
 }
@@ -605,7 +606,7 @@ def main():
         if name == 'probe':
             sub.add_argument('--target-seconds', type=float)
         if name == 'init':
-            sub.add_argument('--style', choices=STYLES, default='science')
+            sub.add_argument('--style', choices=STYLES)
         if name == 'render':
             sub.add_argument('--preset', choices=PRESETS, default='standard')
             sub.add_argument('--interpolate', action='store_true')
@@ -628,7 +629,7 @@ def main():
     if args.command == 'init':
         args.path.mkdir(parents=True)
         (args.path/'assets').mkdir()
-        save(args.path/'project.json', dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES[args.style]))
+        save(args.path/'project.json', dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES.get(args.style, DEFAULT_STYLE)))
     elif args.command == 'probe':
         info = probe(args.path)
         if args.target_seconds is not None:
