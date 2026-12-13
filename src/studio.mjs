@@ -14,8 +14,25 @@ import { requireTransparentPng } from './png-alpha.mjs';
 import { artifactLimit, publishArtifact } from './artifact.mjs';
 
 const TIME = 7000;
+const READY_TIME = 25000;
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
+const isSafeError = (error) => error?.constructor === Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message);
+const isTimeoutError = (error) => error?.name === 'TimeoutError' || /timeout/i.test(error?.message ?? '');
+function wrapStepError(error, fallback) {
+  if (isSafeError(error)) return error;
+  return new Error(isTimeoutError(error) ? `${fallback}超时。` : `${fallback}失败。`, {cause: error});
+}
+async function withSafeError(fn, fallback) {
+  try { return await fn(); }
+  catch (error) { throw wrapStepError(error, fallback); }
+}
+async function clickControl(el, label = '页面控件') {
+  return withSafeError(async () => {
+    if (typeof el.hover === 'function') await el.hover({timeout: TIME});
+    await el.click({timeout: TIME});
+  }, `点击${label}`);
+}
 // AI Studio can unmount old text chunks while retaining the turn shells.
 // Count the text turns (not standalone attachments), but read only their actual prompt.
 function userTurns(page,r) {
@@ -26,14 +43,17 @@ function userTurns(page,r) {
     nth:index=>visible(turns.nth(index),'.turn-content ms-text-chunk'),
   };
 }
-const one = async (scope, selector) => {
+const one = async (scope, selector, label = '页面控件') => {
   const el = visible(scope,selector);
-  await el.first().waitFor({state:'visible',timeout:TIME});
-  if (await el.count() !== 1) throw new Error('页面控件不唯一，已停止。');
+  await withSafeError(() => el.first().waitFor({state:'visible',timeout:TIME}), `等待${label}显示`);
+  if (await el.count() !== 1) throw new Error(`${label}不唯一，已停止。`);
   return el;
 };
-const text = (el) => el.innerText({ timeout: TIME });
-const controlValue = (el) => el.evaluate(e => typeof e.value === 'string' ? e.value : e.innerText, undefined, {timeout:TIME});
+const text = (el, label = '页面内容') => withSafeError(() => el.innerText({ timeout: TIME }), `读取${label}`);
+const controlValue = (el, label = '输入框') => withSafeError(
+  () => el.evaluate(e => typeof e.value === 'string' ? e.value : e.innerText, undefined, {timeout:TIME}),
+  `读取${label}`
+);
 // 在最后一次页面身份核验前完成移动和等待，核验后直接提交。
 async function prepareClick(el,signal) {
   await el.hover({timeout:TIME,steps:10});
@@ -112,27 +132,124 @@ export async function launch(root,config={}) {
     ...(useManualProfile ? {ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain']} : {}),
   });
 }
+const SAFE_DIALOGS = [
+  {
+    name: 'Drive 保存弹窗',
+    when: (r, readOnly) => r.temporaryChat || readOnly,
+    dialog: 'mat-dialog-container:has-text("Save your conversations in Google Drive")',
+    buttons: ['button:text-is("Cancel and use Temporary chat")'],
+  },
+  {
+    name: '欢迎弹窗',
+    when: () => true,
+    dialog: 'mat-dialog-container:has-text("Welcome to AI Studio")',
+    buttons: [
+      'button:text-is("Continue")',
+      'button:text-is("Get started")',
+      'button:text-is("Got it")',
+      'button[aria-label="Close"]',
+    ],
+  },
+];
+const BLOCKER_CATEGORIES = [
+  [/captcha|recaptcha|verify.*human|not a robot|human verification/i, 'AI Studio 显示人机验证弹窗，请人工处理后重试。'],
+  [/sign in|log in|session expired|re-authenticate/i, 'AI Studio 要求重新登录，请在独立 Chrome 核对。'],
+  [/terms of service|privacy policy|user agreement|consent/i, 'AI Studio 显示条款或隐私确认弹窗，请人工确认后重试。'],
+  [/quota|rate limit|resource exhausted|exceeded|billing|upgrade|ultra plan/i, 'AI Studio 显示账号或用量限制弹窗，请检查当前页面。'],
+  [/error|failed|unable to|something went wrong|unavailable/i, 'AI Studio 显示错误弹窗，任务已停止（请检查当前页面）。'],
+];
+async function dismissSafeDialogs(page, r, readOnly = false) {
+  for (let round = 0; round < 4; round++) {
+    let handled = false;
+    for (const entry of SAFE_DIALOGS) {
+      if (!entry.when(r, readOnly)) continue;
+      const dialog = visible(page, entry.dialog);
+      if (!await dialog.count()) continue;
+      if (readOnly) throw new Error('原标签页存在弹窗，请人工核对。');
+      let button;
+      for (const selector of entry.buttons) {
+        const candidate = visible(dialog, selector);
+        if (await candidate.count() === 1) {
+          button = candidate;
+          break;
+        }
+      }
+      if (!button) throw new Error(`AI Studio 显示${entry.name}，但未找到可安全点击的关闭按钮。`);
+      await clickControl(button, `${entry.name}关闭按钮`);
+      await withSafeError(() => dialog.waitFor({state: 'hidden', timeout: TIME}), `等待${entry.name}关闭`);
+      handled = true;
+      break;
+    }
+    if (!handled) break;
+  }
+}
+async function hasNonSafeBlocker(page, r) {
+  if (r.accessBlocker && await visible(page, r.accessBlocker).count()) return true;
+  if (await visible(page, 'mat-snack-bar-container:has-text("Failed to access Drive"):has-text("exceeded quota")').count()) return true;
+  if (r.quotaBlocker && await visible(page, r.quotaBlocker).count()) return true;
+  if (!r.blocker) return false;
+  const total = await visible(page, r.blocker).count();
+  if (!total) return false;
+  let safeCount = 0;
+  for (const entry of SAFE_DIALOGS) {
+    if (entry.when(r, false)) safeCount += await visible(page, entry.dialog).count();
+  }
+  return total > safeCount;
+}
+async function classifyBlocker(page, r) {
+  const blocker = visible(page, r.blocker);
+  for (const [pattern, message] of BLOCKER_CATEGORIES) {
+    if (await blocker.filter({hasText: pattern}).count()) return message;
+  }
+  return 'AI Studio 显示未识别弹窗（已拦截，请检查当前页面）。';
+}
 async function checkPage(page,r,readOnly=false) {
   if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请结束当前检查或 MCP，再运行 npm run setup 手动登录。');
   studioUrl(page.url());
-  // 临时会话的 Drive 保存弹窗可能在任意阶段出现，见到即安全取消，避免被通用 blocker 拦截。
-  if (r.temporaryChat || readOnly) {
-    const dialog=visible(page,'mat-dialog-container:has-text("Save your conversations in Google Drive")');
-    if (await dialog.count()) {
-      if(readOnly) throw new Error('原标签页存在弹窗，请人工核对。');
-      const cancel=await one(dialog,'button:text-is("Cancel and use Temporary chat")');
-      await cancel.click({timeout:TIME});
-      await dialog.waitFor({state:'hidden',timeout:TIME});
-    }
-  }
+  // 安全引导/临时会话弹窗可能在加载或提交准备中途出现，见到即用鼠标点掉，避免被通用 blocker 拦截。
+  await dismissSafeDialogs(page, r, readOnly);
   if (r.accessBlocker && await visible(page,r.accessBlocker).count()) throw new Error('当前账号无法使用指定模型，请检查套餐或模型权限。');
   if (await visible(page,'mat-snack-bar-container:has-text("Failed to access Drive"):has-text("exceeded quota")').count()) throw new Error('Google Drive 配额已用尽，参考图或对话无法保存。');
   if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new Error('AI Studio 显示配额或速率限制。');
-  if (r.blocker && await visible(page,r.blocker).count()) throw new Error('AI Studio 显示验证、弹窗或错误，任务已停止。');
+  if (r.blocker && await visible(page,r.blocker).count()) throw new Error(await classifyBlocker(page, r));
+}
+async function waitForReady(page, r, kind, signal, isRetry = false) {
+  const deadline = Date.now() + READY_TIME;
+  for (;;) {
+    signal?.throwIfAborted();
+    await checkPage(page, r);
+    const modelReady = await visible(page, r.model).count() === 1;
+    const promptReady = await visible(page, r.prompt).count() === 1;
+    let controlsReady = false;
+    if (modelReady) {
+      if (isAudio(kind)) {
+        controlsReady = promptReady || await visible(page, r.opener).count() === 1
+          || (isRetry && await visible(page, r.results).count() > 0);
+      } else if (isRetry) {
+        controlsReady = promptReady && await visible(page, r.results).count() > 0;
+      } else {
+        controlsReady = promptReady && await visible(page, r.run).count() === 1;
+      }
+    }
+    if (controlsReady) return;
+    if (Date.now() >= deadline) {
+      if (!await visible(page, r.model).count()) throw new Error('页面加载超时（25s）：模型选择器未就绪。');
+      if (isAudio(kind) && !await visible(page, r.prompt).count() && !await visible(page, r.opener).count()) {
+        throw new Error('页面加载超时（25s）：音频编辑器入口未就绪。');
+      }
+      if (!isAudio(kind) && !await visible(page, r.prompt).count()) throw new Error('页面加载超时（25s）：提示词输入框未就绪。');
+      if (!isRetry && !isAudio(kind) && !await visible(page, r.run).count()) throw new Error('页面加载超时（25s）：生成按钮未就绪。');
+      throw new Error('页面加载超时（25s）：关键网页控件未就绪或不唯一。');
+    }
+    await sleep(150, undefined, {signal});
+  }
 }
 export async function verifyModel(page,r,kind) {
-  const el = await one(page,r.model);
-  const label = norm(r.modelAttribute ? ((await el.getAttribute(r.modelAttribute,{timeout:TIME})) || '') : await text(el));
+  const el = await one(page,r.model,'模型选择器');
+  const raw = r.modelAttribute
+    ? await withSafeError(()=>el.getAttribute(r.modelAttribute,{timeout:TIME}),'读取模型属性')
+    : await text(el,'模型名称');
+  const label = norm(raw ?? '');
   const model=expectedModel(r,kind);
   if (label!==model.label && label!==model.id) {
     throw new Error('网页未显示指定模型，已停止。');
@@ -142,17 +259,17 @@ const thinkingMatches=(label,level)=>thinkingLabels[level].some(name=>name.toLow
 
 async function setThinking(page,r) {
   if (!r.thinkingLevel) return;
-  const control=await one(page,r.thinking);
-  if (!thinkingMatches(await text(control),r.thinkingLevel)) {
-    await control.click({timeout:TIME});
+  const control=await one(page,r.thinking,'思考等级控件');
+  if (!thinkingMatches(await text(control,'思考等级'),r.thinkingLevel)) {
+    await clickControl(control,'思考等级控件');
     const pattern=new RegExp('^(?:'+thinkingLabels[r.thinkingLevel].join('|')+')$','i');
     const options=page.getByRole('option',{name:pattern}).filter({visible:true});
     try { await options.first().waitFor({state:'visible',timeout:TIME}); }
     catch { throw new Error('当前网页模型没有显示指定思考等级：'+r.thinkingLevel+'。'); }
     if (await options.count()!==1) throw new Error('网页思考等级选项不唯一。');
-    await options.click({timeout:TIME});
+    await clickControl(options,'思考等级选项');
   }
-  if (!thinkingMatches(await text(control),r.thinkingLevel)) throw new Error('网页未显示指定思考等级。');
+  if (!thinkingMatches(await text(control,'思考等级'),r.thinkingLevel)) throw new Error('网页未显示指定思考等级。');
 }
 function sessionUrl(value,r) {
   const url=studioUrl(value);
@@ -342,8 +459,8 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
 
 async function openEditor(page,r,kind) {
   if (isAudio(kind) && !await visible(page,r.prompt).count()) {
-    const opener=await one(page,r.opener);
-    await opener.click({timeout:TIME});
+    const opener=await one(page,r.opener,'音频编辑器入口');
+    await clickControl(opener,'音频编辑器入口');
     await checkPage(page,r);
     await verifyModel(page,r,kind);
   }
@@ -365,11 +482,11 @@ export async function waitForRun(page,r) {
   const until=Date.now()+TIME;
   // 参考图上传处理可能明显超过 7 秒（实测约 11 秒+），busy 态单独放宽到 90 秒。
   const busyUntil=Date.now()+90000;
-  const run=await one(page,r.run);
+  const run=await one(page,r.run,'生成按钮');
   for (;;) {
     await checkPage(page,r);
     const busy=r.attachmentsBusy && await visible(page,r.attachmentsBusy).count()>0;
-    if (!busy && await run.isEnabled({timeout:TIME})) return run;
+    if (!busy && await withSafeError(()=>run.isEnabled({timeout:TIME}),'检查生成按钮状态')) return run;
     if (busy && Date.now()>=busyUntil) throw new Error('参考图附件长时间未完成上传，未发送生成。');
     // 附件仍在上传（busy）时不触发 7 秒兜底，让 busyUntil 的 90 秒窗口真正生效。
     if (!busy && Date.now()>=until) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
@@ -390,7 +507,7 @@ export async function preflight(page,r,kind) {
 
 export class Studio {
   constructor(root,config,open=launch,db) {
-    this.slots=new TabSlots(db,(page,job,receipts)=>this.verifyRetirement(page,job,receipts),(page,job,baseline)=>this.pristine(page,job,baseline));
+    this.slots=new TabSlots(db,(page,job,receipts)=>this.verifyRetirement(page,job,receipts),(page,job,baseline,opts)=>this.pristine(page,job,baseline,opts));
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
     this.closed=false;
@@ -447,19 +564,23 @@ export class Studio {
         this.slots.db.releaseInstance(context.epoch);
     }
   }
-  async pristine(page,job,baseline) {
+  async pristine(page,job,baseline,{allowUnrendered=false}={}) {
     const r=recipe(this.config,job.kind,JSON.parse(job.args),JSON.parse(job.plan));
     const plan=JSON.parse(job.plan);
     const bindings=optionBindings(r,plan.modelId);
     // 初始化失败时可能尚未应用请求值。只在确认选项仍为开页初值时回收。
     if(!baseline && Object.keys(bindings).length) return false;
     await verifySavedOptions(page,bindings,{},baseline);
-    const prompt=visible(page,r.prompt);
-    return !await visible(page,r.results).count()
+    if(await hasNonSafeBlocker(page,r)) return false;
+    const idle=!await visible(page,r.results).count()
       && (isAudio(job.kind) || !await userTurns(page,r).count())
       && (!r.busy || !await visible(page,r.busy).count())
-      && (!r.attachments || !await visible(page,r.attachments).count())
-      && await prompt.count()===1 && !norm(await controlValue(prompt));
+      && (!r.attachments || !await visible(page,r.attachments).count());
+    if(!idle) return false;
+    const prompt=visible(page,r.prompt);
+    const count=await prompt.count();
+    if(count===1) return !norm(await controlValue(prompt,'提示词输入框'));
+    return count===0 && allowUnrendered;
   }
   async verifyRetirement(page,job,receipts) {
     const args=JSON.parse(job.args);
@@ -564,11 +685,11 @@ export class Studio {
     const key=plan.sessionKey ?? sessionKey(job.kind,args,plan.modelId);
     stage('browser');
     const {context,page,row}=await this.sessionPage(job,key,browserResult,r,job.id);
-    await checkPage(page,r);
+    await waitForReady(page,r,job.kind,this.stop.signal,true);
     await verifyModel(page,r,job.kind);
     const results=visible(page,r.results);
     const result=results.nth(browserResult.resultIndex);
-    const prompt=await one(page,r.prompt);
+    const prompt=await one(page,r.prompt,'提示词输入框');
     if (isAudio(job.kind)) {
       if (norm(await controlValue(prompt))!==norm(args.prompt) || (await audioProof(result))?.key!==browserResult.audioKey) {
         throw new Error('原标签页的音频已变化，无法安全补下载。');
@@ -658,14 +779,14 @@ export class Studio {
     }
     stage('browser');
     const {context,page,row}=await this.sessionPage(job,key,prior,r,previous?.id);
-    await checkPage(page,r);
+    await waitForReady(page,r,job.kind,this.stop.signal);
     stage('prepare');
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
     await openEditor(page,r,job.kind);
     const users=audio ? null : userTurns(page,r);
     const results=visible(page,r.results);
-    const prompt=await one(page,r.prompt);
+    const prompt=await one(page,r.prompt,'提示词输入框');
     if(prior && job.kind==='draw') {
       const deadline=Date.now()+TIME,expected=prior.resultIndex+1;
       for(;;) {
@@ -707,13 +828,13 @@ export class Studio {
         if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
         uploaded=true;
         if (r.uploadButton) {
-          const button=await one(page,r.uploadButton);
-          const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:TIME}),button.click({timeout:TIME})]);
-          await chooser.setFiles(files,{timeout:TIME});
+          const button=await one(page,r.uploadButton,'参考图上传按钮');
+          const [chooser]=await withSafeError(()=>Promise.all([page.waitForEvent('filechooser',{timeout:TIME}),button.click({timeout:TIME})]),'打开参考图文件选择器');
+          await withSafeError(()=>chooser.setFiles(files,{timeout:TIME}),'选择参考图文件');
         } else {
           const input=page.locator(r.fileInput);
           if (await input.count()!==1) throw new Error('上传控件不唯一。');
-          await input.setInputFiles(files,{timeout:TIME});
+          await withSafeError(()=>input.setInputFiles(files,{timeout:TIME}),'上传参考图文件');
         }
         const until=Date.now()+TIME;
         while (await visible(page,r.attachments).count()<files.length) {
@@ -722,9 +843,9 @@ export class Studio {
           await sleep(100);
         }
       }
-      if (norm(await controlValue(prompt))!==initialDraft) throw new Error('提交准备期间草稿已改变。');
+      if (norm(await controlValue(prompt,'提示词输入框'))!==initialDraft) throw new Error('提交准备期间草稿已改变。');
       filled=true;
-      await prompt.fill(args.prompt,{timeout:TIME});
+      await withSafeError(()=>prompt.fill(args.prompt,{timeout:TIME}),'填写提示词');
       button=await waitForRun(page,r);
       if (prior && users) {
         // 仅允许上一轮已确认的历史重新出现，不接受未知的新轮次。
@@ -738,45 +859,50 @@ export class Studio {
         }
       }
       await page.bringToFront();
-      if(r.submitMethod==='button') await prepareClick(button,this.stop.signal);
+      if(r.submitMethod==='button') await withSafeError(()=>prepareClick(button,this.stop.signal),'移动鼠标到生成按钮');
       await verifyOptions(page,bindings,optionValues);
       optionSnapshot=await snapshotOptions(page,bindings);
       await checkPage(page,r);
       await verifyModel(page,r,job.kind);
       submissionUrl=page.url();
       if (submissionUrl!==(prior?.url ?? r.newUrl)) throw new Error('提交前会话发生跳转。');
-      if (norm(await controlValue(prompt))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
+      if (norm(await controlValue(prompt,'提示词输入框'))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
       if (r.attachments) {
-        const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
+        const labels=(await withSafeError(()=>visible(page,r.attachments).allInnerTexts(),'读取附件列表')).map(norm).sort();
         if (JSON.stringify(labels)!==JSON.stringify(expectedFiles)) throw new Error('网页附件与请求不一致。');
       }
-      if(prior && users && (norm(await text(users.nth(beforeUser-1)))!==previousPrompt ||
+      if(prior && users && (norm(await text(users.nth(beforeUser-1),'历史提示词'))!==previousPrompt ||
         (job.kind==='draw' && await imageProof(results.nth(beforeResult-1),r)!==prior.imageKey)))
         throw new Error('提交前历史变化。');
       if ((users && await users.count()!==beforeUser) || await results.count()!==beforeResult) throw new Error('提交前历史变化。');
-      if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking)),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
-      if (!await button.isEnabled({timeout:TIME})) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
+      if (r.thinkingLevel && !thinkingMatches(await text(await one(page,r.thinking,'思考等级控件'),'思考等级'),r.thinkingLevel)) throw new Error('提交前思考级别发生变化。');
+      if (!await withSafeError(()=>button.isEnabled({timeout:TIME}),'检查生成按钮状态')) throw new Error('生成按钮不可用，未发送提交快捷键或点击。');
       tabId=await context.pageId(page);
       if(tabId!==row.target || page.url()!==submissionUrl) throw new Error('原标签页身份已变化。');
     } catch (error) {
+      const primary=wrapStepError(error,'生成前准备');
       if ((uploaded || filled) && !page.isClosed() && page.url()===initialUrl
         && (!users || await users.count()===beforeUser) && await results.count()===beforeResult) {
         try {
-          if (filled && norm(await controlValue(prompt))===norm(args.prompt)) await prompt.fill(initialDraft,{timeout:TIME});
+          await dismissSafeDialogs(page,r);
+          if (filled && norm(await controlValue(prompt,'提示词输入框'))===norm(args.prompt)) {
+            await withSafeError(()=>prompt.fill(initialDraft,{timeout:TIME}),'清空本轮草稿');
+          }
           if (uploaded && r.attachmentRemove) {
-            const labels=(await visible(page,r.attachments).allInnerTexts()).map(norm).sort();
+            const labels=(await withSafeError(()=>visible(page,r.attachments).allInnerTexts(),'读取待清理附件列表')).map(norm).sort();
             if (labels.length && new Set(labels).size===labels.length && labels.every(name=>expectedFiles.includes(name))) {
               const controls=visible(page,r.attachmentRemove);
               for (let count=labels.length; count>0 && await controls.count()===count; count--) {
-                await controls.first().click({timeout:TIME});
+                await clickControl(controls.first(),'移除附件按钮');
               }
             }
           }
         } catch (cleanupError) {
-          throw new Error('生成前准备失败，且本轮草稿或附件清理失败。',{cause:new AggregateError([error,cleanupError])});
+          const reason=wrapStepError(cleanupError,'清理草稿或附件').message;
+          throw new Error(`${primary.message}（且本轮草稿或附件清理失败：${reason}）`,{cause:new AggregateError([error,cleanupError])});
         }
       }
-      throw error;
+      throw primary;
     }
     const pending=isDiscuss ? undefined : {url:submissionUrl,epoch:row.epoch,tabId,lease:row.lease,
       beforeResult,oldAudioKey:oldAudio?.key,optionSnapshot};
@@ -796,8 +922,8 @@ export class Studio {
     };
     page.on?.('response',onResponse);
     try {
-      if (r.submitMethod==='button') await button.click({timeout:TIME,steps:10});
-      else await prompt.press('ControlOrMeta+Enter',{timeout:TIME});
+      if (r.submitMethod==='button') await withSafeError(()=>button.click({timeout:TIME,steps:10}),'点击生成按钮');
+      else await withSafeError(()=>prompt.press('ControlOrMeta+Enter',{timeout:TIME}),'发送提交快捷键');
       const deadline=Date.now()+plan.timeoutMs;
       const startDeadline=Math.min(deadline,Date.now()+15000);
       let started=false,lastAnswer,stableSince;

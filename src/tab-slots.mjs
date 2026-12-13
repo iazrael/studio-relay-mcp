@@ -123,10 +123,17 @@ export class TabSlots {
       row=this.db.bindTab(row,await context.pageId(page));
     } catch(error) {
       this.db.tabPhase(row,'unknown','未确认新页身份；请核对原窗口，必要时保存后结束专用实例');
-      throw error;
+      if(error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)) throw error;
+      throw new Error('创建新标签页或读取页面身份失败。',{cause:error});
     }
     this.candidate={context,row,page,url,recovery:job.state==='download_queued'};
-    await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});
+    try {
+      await page.goto(url,{waitUntil:'domcontentloaded',timeout:20000});
+    } catch(error) {
+      if(error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)) throw error;
+      const timedOut=error?.name==='TimeoutError' || /timeout/i.test(error?.message ?? '');
+      throw new Error(timedOut ? '打开目标网页超时（20s），请检查网络或代理连接。' : '打开目标网页失败，页面导航未完成。',{cause:error});
+    }
     this.candidate.navigated=true;
     return {page,row};
   }
@@ -142,7 +149,7 @@ export class TabSlots {
       const expected=page.url();
       let clean=!candidate.navigated && expected==='about:blank';
       if(expected===url) {
-        try { clean=await this.pristine(page,job,candidate.baseline); }
+        try { clean=await this.pristine(page,job,candidate.baseline,{allowUnrendered:!retryInit}); }
         catch(error) { console.warn('候选页内容无法核实，保留页面',row.kind,row.slot,error.name); }
       }
       if(clean && await this.retire(candidate.context,row,page,expected)) return;
