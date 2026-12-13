@@ -125,7 +125,22 @@ export class JobQueue {
   async reconcileStudio(id,fingerprint) {
     if(this.closing || this.browserClosing || this.worker || this.db.next()) throw new Error('请等队列空闲后核对原页。');
     const job=this.db.get(id);
-    const pending=JSON.parse(job?.result??'{}').pending;
+    const stored=JSON.parse(job?.result??'{}');
+    let pending=stored.pending;
+    if(!pending && stored.browserResult && job?.state==='uncertain' && ['draw','tts','lyria'].includes(job.kind)) {
+      const br=stored.browserResult;
+      const plan=JSON.parse(job.plan), args=JSON.parse(job.args);
+      const row=this.db.tabs(br.epoch,job.kind).find(t=>t.job_id===job.id);
+      if(row && row.phase==='bound' && row.target===br.tabId && row.session_key===plan.sessionKey && br.url && br.optionSnapshot) {
+        const previous=this.db.latestSessionJob(job.kind,plan.sessionKey,args.session,job.id);
+        const prior=previous?.state==='complete' ? JSON.parse(previous.result??'{}').browserResult : null;
+        const beforeResult=prior?.resultIndex!==undefined ? prior.resultIndex+1 : 0;
+        if(br.resultIndex===beforeResult || (['tts','lyria'].includes(job.kind) && br.resultIndex===Math.max(0,beforeResult-1))) {
+          pending={url:br.url,epoch:br.epoch,tabId:br.tabId,lease:row.lease,beforeResult,
+            ...(prior?.audioKey?{oldAudioKey:prior.audioKey}:{}),optionSnapshot:br.optionSnapshot};
+        }
+      }
+    }
     if(!pending || job.state!=='uncertain' || !['draw','tts','lyria'].includes(job.kind))
       throw new Error('仅支持保留提交现场的未确认图像或音频任务。');
     const inspection=this.studio.inspectStudio(job,pending);
@@ -137,7 +152,7 @@ export class JobQueue {
       const current=this.db.get(id);
       if(this.closing || current.state!==job.state || current.result!==job.result || digest!==fingerprint)
         throw new Error('任务或网页产物已变化，请重新核对。');
-      this.db.set(id,'download_queued',{browserResult});
+      this.db.set(id,'download_queued',{browserResult,pending});
       return view(this.db.get(id));
     } finally { this.worker=undefined; this.schedule(); }
   }
@@ -206,9 +221,9 @@ export class JobQueue {
         this.db.set(job.id,'blocked',null,this.paused.get(provider));
         continue;
       }
-      const {browserResult:previousProof,recoveryFile}=retry ? JSON.parse(job.result) : {};
-      let browserResult=previousProof,pending;
-      const privateResult=()=>({browserResult,recoveryFile});
+      const {browserResult:previousProof,recoveryFile,pending:savedPending}=retry ? JSON.parse(job.result) : {};
+      let browserResult=previousProof,pending=savedPending;
+      const privateResult=()=>({browserResult,recoveryFile,...(pending?{pending}:{})});
       if (retry) { submitted=true; this.db.set(job.id,'submitted',privateResult()); }
       else this.db.set(job.id,'preparing');
       try {

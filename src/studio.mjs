@@ -203,6 +203,12 @@ async function classifyBlocker(page, r) {
   }
   return 'AI Studio 显示未识别弹窗（已拦截，请检查当前页面）。';
 }
+async function readErrorToast(page) {
+  const toasts=visible(page,'mat-snack-bar-container, .mat-mdc-snack-bar-container, [role="alert"]');
+  if (!await toasts.count()) return '';
+  try { return (await toasts.allInnerTexts()).map(norm).filter(Boolean).join('\n'); }
+  catch { return ''; }
+}
 async function checkPage(page,r,readOnly=false) {
   if (new URL(page.url()).hostname==='accounts.google.com') throw new Error('独立 Chrome 尚未登录 Google，请结束当前检查或 MCP，再运行 npm run setup 手动登录。');
   studioUrl(page.url());
@@ -673,8 +679,12 @@ export class Studio {
     const proof={url:pending.url,epoch:pending.epoch,tabId:row.target,optionSnapshot:pending.optionSnapshot,
       resultIndex:count-1,resumable:false,output};
     if(audio) {
-      proof.audioKey=(await audioProof(result))?.key;
-      if(!proof.audioKey || proof.audioKey===pending.oldAudioKey) throw new Error('没有可确认的新音频。');
+      const first=await audioProof(result);
+      if(!first?.key || first.key===pending.oldAudioKey) throw new Error('没有可确认的新音频。');
+      await sleep(400);
+      const second=await audioProof(result);
+      if(!second?.key || second.key!==first.key) throw new Error('音频仍在更新，请稍后再核对。');
+      proof.audioKey=second.key;
     } else proof.imageKey=await imageProof(result,r);
     // 复用关闭前的只读核验，禁止处理弹窗、修改草稿或切换页面。
     await this.verifyRetirement(page,{...job,result:JSON.stringify({browserResult:proof})});
@@ -913,7 +923,7 @@ export class Studio {
     const onResponse=response=>{
       if (![401,403,429].includes(response.status())) return;
       const url=new URL(response.url());
-      if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !url.pathname.endsWith('.MakerSuiteService/GenerateContent')) return;
+      if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !/\.MakerSuiteService\/(?:Stream)?Generate(?:Content|Speech|Music)$/i.test(url.pathname)) return;
       if (response.status()===429) generationError='AI Studio 显示配额或速率限制。';
       else {
         generationError ??= denied;
@@ -936,6 +946,17 @@ export class Studio {
           generationError=null;
         }
         await checkPage(page,r);
+        if (!generationError) {
+          const toast=await readErrorToast(page);
+          if (toast) {
+            if (/quota|rate limit|resource exhausted/i.test(toast)) generationError='AI Studio 显示配额或速率限制。';
+            else if (/unusual activity/i.test(toast)) generationError='AI Studio 检测到异常活动，已暂停生成。';
+            else if (/permission denied|not authorized|access denied/i.test(toast)) {
+              generationError=denied;
+              deniedAt ??= Date.now();
+            }
+          }
+        }
         if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
         const uc=users ? await users.count() : 0;
         const rc=await results.count();
