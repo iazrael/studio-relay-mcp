@@ -844,6 +844,7 @@ export class Studio {
       // Never evict a different session merely to open the configured Flow project.
       page=await context.newPage(); this.pages.set(key,page);
     }
+    await context.focusWindow?.();
     await page.bringToFront();
     if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
     const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,

@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const wait=7000;
+const readyWait=30000;
+const panelWait=15000;
 const agent='button[aria-label="Flow Agent"]';
 const editor='.ProseMirror[aria-label="What do you want to create?"]';
 const header='button[aria-label="Settings trigger"]';
@@ -14,13 +16,17 @@ const blocker='[role="dialog"], mat-dialog-container, mat-snack-bar-container';
 const text=s=>String(s??'').trim().replace(/\r\n/g,'\n');
 const compact=s=>text(s).replace(/\s+/g,' ');
 const vis=(p,s)=>p.locator(s).filter({visible:true});
-async function one(p,s) {
+async function one(p,s,timeout=wait,label=s) {
   const loc=vis(p,s);
-  await loc.first().waitFor({timeout:wait});
-  if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+s+'。');
+  try { await loc.first().waitFor({timeout}); }
+  catch (error) { throw new Error(`Flow 等待控件超时：${label}。`,{cause:error}); }
+  if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+label+'。');
   return loc;
 }
-const click=el=>el.click({timeout:wait});
+async function click(el,label='控件',timeout=wait) {
+  try { return await el.click({timeout}); }
+  catch (error) { throw new Error(`Flow 点击失败：${label}。`,{cause:error}); }
+}
 const bodyText=(el)=>el.innerText({timeout:wait});
 async function until(callback,{timeoutMs=wait,signal,error}={}) {
   const deadline=Date.now()+timeoutMs;
@@ -65,9 +71,9 @@ async function checkBlocker(page) {
 }
 async function ordinaryEditor(page,r) {
   await assertProject(page,r);
-  const toggle=await one(page,agent);
-  if (await toggle.getAttribute('aria-pressed')==='true') await click(toggle);
-  const prompt=await one(page,editor);
+  const toggle=await one(page,agent,readyWait,'Flow Agent 按钮');
+  if (await toggle.getAttribute('aria-pressed')==='true') await click(toggle,'Flow Agent 开关');
+  const prompt=await one(page,editor,readyWait,'提示词输入框');
   if (await toggle.getAttribute('aria-pressed')!=='false') throw new Error('Flow Agent 未关闭。');
   return prompt;
 }
@@ -142,23 +148,25 @@ async function generationSettings(page,args,apply) {
 async function attachFrame(page,file,signal) {
   const chip='button[aria-label="Image ingredient"] img';
   if(await vis(page,chip).count()) throw new Error('Flow 编辑器已有首帧。');
-  await click(button(page,'Start'));
+  await click(button(page,'Start'),'Start 首帧按钮',panelWait);
   const picker=page.locator('.cdk-overlay-pane').filter({hasText:'Select a frame image'});
-  await picker.waitFor({timeout:wait});
+  try { await picker.waitFor({timeout:panelWait}); }
+  catch (error) { throw new Error('Flow 等待首帧选择弹窗超时。',{cause:error}); }
   const option=picker.getByRole('option',{name:file.name,exact:true});
   if(await option.count()) throw new Error('Flow 项目已有同名首帧，请使用唯一的文件名。');
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:wait}),click(button(picker,'Upload media'))]);
-  await chooser.setFiles(file,{timeout:wait});
+  const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),'上传首帧按钮',panelWait)]);
+  await chooser.setFiles(file,{timeout:panelWait});
   await until(async()=>{
     await checkBlocker(page);
     const count=await option.count();
     if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
     return count===1;
   },{timeoutMs:60000,signal,error:'Flow 未显示本轮上传的首帧。'});
-  if(await option.getAttribute('aria-selected')!=='true') await click(option);
+  if(await option.getAttribute('aria-selected')!=='true') await click(option,'上传的首帧选项',panelWait);
   await until(async()=>await option.getAttribute('aria-selected')==='true',{error:'Flow 未选中上传的首帧。'});
-  await click(button(picker,'Add to prompt'));
-  await picker.waitFor({state:'hidden',timeout:wait});
+  await click(button(picker,'Add to prompt'),'添加到提示词按钮',panelWait);
+  try { await picker.waitFor({state:'hidden',timeout:panelWait}); }
+  catch (error) { throw new Error('Flow 首帧选择弹窗未关闭。',{cause:error}); }
   await until(async()=>{
     await checkBlocker(page);
     const images=vis(page,chip);
