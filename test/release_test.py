@@ -88,10 +88,10 @@ class WatermarkTest(unittest.TestCase):
             args = SimpleNamespace(path=root/'film.mp4', config=config, all=True,
                                    platform=None, seed=42, output=root/'out', preview=False)
             probe = dict(video=2, width=1080, height=1920)
-            with patch.object(videokit, 'probe', return_value=probe), patch.object(videokit, 'run') as run, \
+            with patch.object(videokit, 'probe', return_value=probe), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                videokit.watermark(args)
-            return [call.args[-1] for call in run.call_args_list]
+                _, _, _, plans, _ = videokit.watermark_plan(args)
+            return [key+'.mp4' for key in plans]
 
     def test_same_id_does_not_merge_different_text_or_opacity(self):
         base = dict(id='same', name='Brand', moving_opacity=.2)

@@ -26,13 +26,13 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 ## 审片
 
-先渲染 preview。打开 review.jpg，逐镜核对主体、动作、字幕、关键信息避让与连贯性，漏掉的短镜头单独抽帧。检查 report.json 的黑帧、停帧、静音、响度与峰值。复核原稿、字幕和画面中的事实。可能的画面问题回看相应片段，不能用通过解码代替主观检查。
+先预检字幕，再渲染 preview。逐条查看长句、关键词与跨镜处，检查分行语义及遮挡。打开 review.jpg，逐镜核对主体、动作、字幕、关键信息避让与连贯性，漏掉的短镜头单独抽帧。检查 report.json 的黑帧、停帧、静音、响度与峰值。复核原稿、字幕和画面中的事实。可能的画面问题回看相应片段，不能用通过解码代替主观检查。
 
 按指定预设输出到新目录。交付 film.mp4、可复剪工程路径与验证结果，区分原生规格、缩放和插帧。说明未核实的内容，不声称已试听未听过的音频。
 
 ## 系列制作与发布
 
-完整制作先读[系列制作规范](references/series.md)，收尾按[发布与验收](references/release.md)交付封面、视频介绍、审查图和制作记录。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。
+完整制作先读[系列制作规范](references/series.md)，建项目时运行 `python3 -B tools/release.py records "$project"`。执行中实时追加制作记录，保留异常原号、证据和恢复验证。收尾按[发布与验收](references/release.md)交付封面、视频介绍、审查图、制作记录.md、复盘分析.md 和交付清单.json。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。
 
 所有生成工具（含 discuss、draw、tts、lyria 和 Flow）共用以下恢复规则。下单前记录额度预算、会话、原号、输入和预期产物，逐单核对完成后再继续。超预算或需补拍时先核对授权。每期统计各工具提交数、成功数、复用数、补拍原因和实际计费证据，未知费用单列。
 
@@ -44,7 +44,7 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 ## 平台水印交付
 
-保留无水印母版。已配置发布平台时，从母版另导出对应版本。使用带 libass 的 FFmpeg，优先选旁边有同名 VideoKit ASS 字幕的 9:16 母版。移动层按最靠上的字幕位置留出空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
+保留无水印母版。已配置发布平台时，必须从母版导出全部平台的预览和正式 MP4，按实际水印去重。预览通过后复用原种子，缺正式文件或验收未通过时停止交付。使用带 libass 的 FFmpeg，优先选旁边有同名 VideoKit ASS 字幕的 9:16 母版。移动层按最靠上的字幕位置留出空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
 
 本机共用 projects/watermarks.json（不入 Git），也可用 --config 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 logo_position 选择 top-right（默认）、top-left、bottom-right 或 bottom-left。未设 logo 时使用 name 作为固定文字。id 单独填写平台 ID，保留 @ 等需要展示的前缀，单层不透明度设为 0 可关闭该层。示例仅展示格式。
 
@@ -56,11 +56,11 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 ```
 
 ```sh
-python3 tools/videokit.py watermark film/final-1/film.mp4 --platform wechat --preview
-python3 tools/videokit.py watermark film/final-1/film.mp4 --platform wechat
-python3 tools/videokit.py watermark film/final-1/film.mp4 --all
+python3 -B tools/videokit.py watermark "$render/film.mp4" "$render/watermark-preview" --all --preview
+# 目视核对全部预览后再导出
+python3 -B tools/videokit.py watermark "$render/film.mp4" "$render/watermarks" --all --seed "$(cat "$render/watermark-preview/seed.txt")"
 ```
 
---all 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。默认每次在母版旁新建目录，也可在母版路径后指定新目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
+--all 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。临时试验可省略输出目录，正式验收使用上面的固定目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
 
 每次预览和导出默认随机生成轨迹，种子保存在输出目录的 seed.txt。确认预览后，正式导出时追加 --seed "$(cat 预览目录/seed.txt)" 可复现相同轨迹。保持母版、字幕和配置一致。移动水印每 3–9 秒转向，沿曲线变速移动，透明度随轨迹缓慢变化。moving_opacity 为 0.18 时，不透明度在 14%–22% 之间。

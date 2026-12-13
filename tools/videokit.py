@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unicodedata
 
+WATERMARK_CONFIG = Path(__file__).resolve().parents[1]/'projects/watermarks.json'
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
@@ -100,6 +101,82 @@ def stamp(t, srt=False):
     return f'{hours:02}:{minutes:02}:{secs:02},{frac:03}' if srt else f'{hours}:{minutes:02}:{secs:02}.{frac:02}'
 
 
+def caption_bounds(header, events):
+    # Render each event in isolation. Alpha includes the stroke, shadow and keyword size.
+    if not events:
+        return []
+    with tempfile.TemporaryDirectory() as folder:
+        script = [header]
+        for i, (y, text) in enumerate(events):
+            script.append(f'Dialogue: 0,{stamp(i)},{stamp(i+1)},Main,,0,0,0,,'
+                          + rf'{{\pos(540,{y})}}' + text)
+        (Path(folder)/'measure.ass').write_text('\n'.join(script)+'\n', encoding='utf8')
+        proc = subprocess.run([FF, '-nostats', '-f', 'lavfi', '-i',
+                               f'color=black@0:s=1080x1920:r=1:d={len(events)},format=rgba',
+                               '-vf', 'ass=measure.ass:alpha=1,alphaextract,bbox=min_val=1',
+                               '-f', 'null', '-'], cwd=folder, stderr=subprocess.PIPE, text=True, check=True)
+    boxes = [tuple(map(int, b)) for b in re.findall(r'x1:(\d+) x2:(\d+) y1:(\d+) y2:(\d+)', proc.stderr)]
+    require(len(boxes) == len(events), '未能逐条测量字幕，请核对字体和文字')
+    return boxes
+
+
+def layout_captions(header, entries, keys, size):
+    def style(text):
+        if not keys:
+            return text
+        return re.sub('|'.join(map(re.escape, keys)), lambda m: r'{\c&H36E7FF&\fs'+str(round(size*1.2))+'}'+m[0]+r'{\r}', text)
+
+    def safe(box):
+        left, right, top, bottom = box
+        return left >= 80 and right < 1000 and top > 0 and bottom < 1919
+
+    pending = entries
+    result = []
+    while pending:
+        events = [(y or 1615, style(text)) for layer, t, end, y, text in pending]
+        overflow = []
+        for entry, (_, styled), box in zip(pending, events, caption_bounds(header, events)):
+            if safe(box):
+                result.append((*entry[:-1], styled, box))
+            else:
+                overflow.append(entry)
+        pending = []
+        options = []
+        for layer, t, end, y, text in overflow:
+            cuts = []
+            for i in range(1, len(text)):
+                left, right = text[:i], text[i:]
+                if not left.strip() or not right.strip() or right[0] in '，、。！？：；）】”.,!?;:%' or left[-1] in '（【“':
+                    continue
+                if re.search('[A-Za-z0-9]$', left) and re.match('[A-Za-z0-9]', right):
+                    continue
+                if any(m.start() < i < m.end() for key in keys for m in re.finditer(re.escape(key), text)):
+                    continue
+                pause = left[-1] in '，、。！？：；,!?; ' or right.startswith(('"', '“')) and left.count('"') % 2 == 0
+                score = abs(len(text)-2*i) - (9 if pause else 0)
+                if left.endswith('的'):
+                    score -= 5
+                if left.endswith(('和', '在', '把', '让', '了')) or right.startswith(('的', '了', '是')):
+                    score += 4
+                cuts.append((score, i))
+            cuts.sort()
+            options.append([(i, style(text[:i].rstrip())+r'\N'+style(text[i:].lstrip())) for _, i in cuts])
+        candidates = [(entry[3] or 1615, styled) for entry, choices in zip(overflow, options) for _, styled in choices]
+        bounds = iter(caption_bounds(header, candidates))
+        for entry, choices in zip(overflow, options):
+            layer, t, end, y, text = entry
+            valid = [(styled, box) for (_, styled), box in zip(choices, bounds) if safe(box)]
+            if valid:
+                result.append((*entry[:-1], *valid[0]))
+                continue
+            # Preserve original SRT timing. Split only the on-screen caption, never a static overlay.
+            split = next((i for i, _ in choices if min(i, len(text)-i)*(end-t)/len(text) >= 1), None)
+            require(not layer and split, f'{t:.2f}s 字幕超过两行或超出安全区，请手动拆分')
+            middle = t+(end-t)*split/len(text)
+            pending.extend([(layer, t, middle, y, text[:split]), (layer, middle, end, y, text[split:])])
+    return sorted(result, key=lambda event: event[:2])
+
+
 def subtitles(p, out):
     font = p.get('font', 'PingFang SC' if sys.platform == 'darwin' else 'Noto Sans CJK SC')
     require(re.fullmatch(r'[\w .-]{1,80}', font), '字体名称无效')
@@ -110,13 +187,14 @@ def subtitles(p, out):
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
+WrapStyle: 2
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H0017100D,&H70000000,-1,0,0,0,100,100,1,0,1,6,3,2,45,45,305,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
-    srt, last = [], 0
+    entries, srt, last = [], [], 0
     for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
         for i, item in enumerate(items):
             t = number(item['start'], 0, p['shots'][-1]['end'])
@@ -127,17 +205,33 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                 require(t >= last, '字幕重叠或倒序')
                 last = end
                 srt.append(f'{i+1}\n{stamp(t,True)} --> {stamp(end,True)}\n{text}\n')
-            if keys:
-                text = re.sub('|'.join(map(re.escape, keys)), lambda m: r'{\c&H36E7FF&\fs'+str(round(size*1.2))+'}'+m[0]+r'{\r}', text)
-            for shot in p['shots']:
-                start, stop = max(t, shot['start']), min(end, shot['end'])
-                if start >= stop or stamp(start) == stamp(stop):
-                    continue
-                y = number(item.get('y', 300 if layer else shot.get('subtitle_y', 1615)), 220, 1850)
-                ass.append(f'Dialogue: {layer},{stamp(start)},{stamp(stop)},Main,,0,0,0,,'
-                           +r'{\pos(540,'+str(y)+')}' + text)
+            y = item.get('y', 300 if layer else None)
+            entries.append((layer, t, end, number(y, 220, 1850) if y is not None else None, text))
+    # Split the caption once, then follow the shot-specific baseline without replaying its text.
+    positioned = []
+    for layer, t, end, fixed, text, _ in layout_captions(ass[0], entries, keys, size):
+        for shot in p['shots']:
+            start, stop = max(t, shot['start']), min(end, shot['end'])
+            if start >= stop or stamp(start) == stamp(stop):
+                continue
+            y = fixed or number(shot.get('subtitle_y', 1615), 220, 1850)
+            positioned.append((layer, start, stop, y, text))
+    boxes = caption_bounds(ass[0], [(e[3], e[4]) for e in positioned])
+    layout = []
+    for event, box in zip(positioned, boxes):
+        layer, start, stop, y, text = event
+        x1, x2, y1, y2 = box
+        require(x1 >= 80 and x2 < 1000 and y1 > 0 and y2 < 1919, f'{start:.2f}s 字幕超出安全区')
+        if layer:
+            for _, a, b, _, _, (l, r, top, bottom) in layout:
+                if a < stop and start < b and l <= x2 and x1 <= r and top <= y2 and y1 <= bottom:
+                    raise ValueError(f'{start:.2f}s 字幕与叠字重叠，请调整位置')
+        layout.append((*event, box))
+        ass.append(f'Dialogue: {layer},{stamp(start)},{stamp(stop)},Main,,0,0,0,,'
+                   +r'{\pos(540,'+str(y)+')}' + text)
     (out/'film.ass').write_text('\n'.join(ass)+'\n', encoding='utf8')
     (out/'film.srt').write_text('\n'.join(srt), encoding='utf8')
+    return layout
 
 
 def validate(path, out):
@@ -283,7 +377,7 @@ def moving_watermark(label, opacity, bottom, duration, seed):
         start, control = end, target
 
 
-def watermark(args):
+def watermark_plan(args):
     source = args.path.resolve()
     info = probe(source)
     require(info['video'] and info['width']*16 == info['height']*9, '需要 9:16 竖屏母版')
@@ -296,11 +390,16 @@ def watermark(args):
     ass = source.with_suffix('.ass')
     bottom = 1360
     if ass.exists():
-        positions = re.findall(r'Dialogue: 0,.*?\\pos\(540,([\d.]+)\)', ass.read_text(encoding='utf8'))
+        content = ass.read_text(encoding='utf8')
+        positions = re.findall(r'Dialogue: 0,.*?\\pos\(540,([\d.]+)\)', content)
         if positions:
-            bottom = min(bottom, int(min(map(float, positions)))-220)
+            margin = 220
+            if r'\N' in content:
+                style = re.search(r'Style: Main,[^,]+,([\d.]+),', content)
+                margin = max(margin, int(float(style[1])*2.4)+64 if style else 300)
+            bottom = min(bottom, int(min(map(float, positions)))-margin)
     plans = {}
-    owners = {}
+    owners, aliases = {}, {}
     for platform in (profiles if args.all else [args.platform]):
         p = profiles[platform]
         require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', platform) and isinstance(p, dict), '平台名或配置无效')
@@ -346,10 +445,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
             key = (logo, position if logo else None, brand if logo else None, script)
             owner = owners.setdefault(key, platform)
             if owner != platform:
+                aliases[platform] = owner
                 print(f'{platform} 与 {owner} 的水印完全一致，共用 {owner} 输出', file=sys.stderr)
                 continue
         plans[platform] = logo, position, brand, script
 
+    return source, info, seed, plans, aliases
+
+
+def watermark_identity(source, config, seed, plans, aliases):
+    return dict(master=sha256_file(source), config=sha256_file(config), seed=seed, aliases=aliases,
+                logos={key: sha256_file(logo) for key, (logo, *_) in plans.items() if logo})
+
+
+def watermark(args):
+    source, info, seed, plans, aliases = watermark_plan(args)
+    duration = info['video']
+    receipt = watermark_identity(source, args.config, seed, plans, aliases)
+    receipt['files'] = {}
     if args.output:
         out = args.output
         out.mkdir(parents=True)
@@ -377,7 +490,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                     '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
                     f'{platform}.mp4']
         run(*cmd, cwd=out)
+        receipt['files'][cmd[-1]] = sha256_file(out/cmd[-1])
         print(out/cmd[-1])
+    save(out/'watermarks.json', receipt)
 
 
 def main():
@@ -401,7 +516,7 @@ def main():
     sub = commands.add_parser('watermark')
     sub.add_argument('path', type=Path)
     sub.add_argument('output', type=Path, nargs='?')
-    sub.add_argument('--config', type=Path, default=Path('projects/watermarks.json'))
+    sub.add_argument('--config', type=Path, default=WATERMARK_CONFIG)
     sub.add_argument('--seed', type=int, help='复用输出目录 seed.txt 中的随机种子')
     sub.add_argument('--preview', action='store_true')
     platforms = sub.add_mutually_exclusive_group(required=True)

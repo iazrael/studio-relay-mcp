@@ -5,15 +5,20 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from videokit import FF, PRESETS, number, require, sha256_file, shot_timing, validate
+from videokit import (FF, PRESETS, WATERMARK_CONFIG, number, probe, require, save, sha256_file, shot_timing, subtitles,
+                      validate, watermark_identity, watermark_plan)
 
 
 def preflight(p, edit=None):
     require('target_lufs' in p, '发布工程缺少 target_lufs')
     number(p['target_lufs'], -35, -10)
     require(p['shots'], '缺少镜头')
+    if edit is None and (p.get('captions') or p.get('overlays')):
+        with tempfile.TemporaryDirectory() as d:
+            subtitles(p, Path(d))
     for index, shot in enumerate(p['shots']):
         flow = shot.get('flow', {})
         if edit:
@@ -68,6 +73,68 @@ def verify_render(edit, original, report):
     return expected_hash is not None
 
 
+RECORDS = {
+    '制作记录.md': ['制作时间线', '任务编号与产物', '异常与恢复验证', '生产与排障耗时', '额度与资源消耗',
+                '技术与逐镜验收', '播放与试听', '事实核查', '平台裁切与水印', '待办与风险'],
+    '复盘分析.md': ['已核实根因', '重复问题', '改进措施', '遗留问题', '下期验证项'],
+}
+
+
+def records(root, create=False):
+    result = {}
+    for name, headings in RECORDS.items():
+        file = root/name
+        if create:
+            if not file.exists():
+                with file.open('x', encoding='utf8') as stream:
+                    stream.write('# '+file.stem+'\n'+''.join(f'\n## {title}\n\n待填写\n' for title in headings))
+            continue
+        require(file.is_file(), '缺少 '+name)
+        parts = re.split(r'^## +(.+)$', file.read_text(encoding='utf8'), flags=re.M)
+        sections = dict(zip(parts[1::2], parts[2::2]))
+        for title in headings:
+            body = sections.get(title, '').strip()
+            require(body and not re.search(r'待填写|\{\{|^[-—.\s]*$', body), f'{name} 缺少内容「{title}」')
+        result[name] = sha256_file(file)
+    return result
+
+
+def check_watermarks(render, config):
+    if config is None:
+        config = WATERMARK_CONFIG
+        if not config.exists() and not any((render/name).exists() for name in ('watermark-preview', 'watermarks')):
+            return {}
+    preview, final = render/'watermark-preview', render/'watermarks'
+    require(config.is_file(), '缺少平台配置')
+    require((preview/'seed.txt').is_file() and (final/'seed.txt').is_file(), '缺少水印预览或正式导出种子')
+    seed = int((preview/'seed.txt').read_text())
+    require(int((final/'seed.txt').read_text()) == seed, '水印预览和正式导出种子不一致')
+    source, info, _, plans, aliases = watermark_plan(argparse.Namespace(
+        path=render/'film.mp4', config=config, all=True, seed=seed))
+    identity = watermark_identity(source, config, seed, plans, aliases)
+    files = {}
+    for folder, ext in [(preview, 'jpg'), (final, 'mp4')]:
+        receipt = json.loads((folder/'watermarks.json').read_text(encoding='utf8'))
+        require(all(receipt.get(k) == v for k, v in identity.items()), '水印母版、配置、种子或品牌图变化')
+        for platform, (_, _, _, script) in plans.items():
+            require((folder/f'{platform}.ass').read_text(encoding='utf8') == script, '水印轨迹有变化')
+            file = folder/f'{platform}.{ext}'
+            require(file.is_file() and file.stat().st_size, '缺少水印产物 '+file.name)
+            digest = sha256_file(file)
+            require(receipt['files'].get(file.name) == digest, '水印产物指纹不符 '+file.name)
+            if ext == 'jpg':
+                with Image.open(file) as image:
+                    image.verify()
+            else:
+                actual = probe(file)
+                require(digest != identity['master'] and all(actual[k] == info[k] for k in ('width', 'height', 'fps'))
+                        and all(actual[k] and abs(actual[k]-info[k]) <= .1 for k in ('video', 'audio')),
+                        '平台文件与母版规格不符 '+file.name)
+            files[str(file.relative_to(render))] = digest
+    return dict(seed=seed, platforms={key: f'watermarks/{aliases.get(key, key)}.mp4' for key in [*plans, *aliases]},
+                files=files)
+
+
 def audit(args):
     edit = json.loads((args.render/'edit.json').read_text(encoding='utf8'))
     p = edit['project']
@@ -86,6 +153,14 @@ def audit(args):
     if 'sha256' in original:
         require(isinstance(original['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', original['sha256']),
                 'report.json 成片指纹格式无效')
+    project = args.project_root or root.parent
+    documents = records(project)
+    marks = check_watermarks(args.render, args.config)
+    with tempfile.TemporaryDirectory() as d:
+        layout = subtitles(p, Path(d))
+        for name in ('film.ass', 'film.srt'):
+            require((Path(d)/name).read_bytes() == (args.render/name).read_bytes(),
+                    '成片字幕与当前安全排版不一致，请重新渲染 '+name)
     args.out.mkdir()
     report = validate(film, args.out)
     matched = verify_render(edit, original, report)
@@ -108,6 +183,12 @@ def audit(args):
             sheet.paste(Image.frombytes('RGB', (180, 320), data), (180*col, y))
         if i % 6 == 5 or i == len(p['shots'])-1:
             sheet.save(args.out/f'角色审查-{i//6+1}.jpg', quality=94)
+    save(args.out/'交付清单.json', dict(
+        master=str(film.resolve()), sha256=report['sha256'], matched=matched,
+        edit=sha256_file(args.render/'edit.json'), copy=sha256_file(args.copy), card=sha256_file(args.card),
+        records=documents, watermarks=marks, captions=[dict(layer=layer, start=start, end=end, bounds=box)
+                                                    for layer, start, end, _, _, box in layout],
+        manual_review='请核对制作记录中的播放、试听、事实及平台裁切结果'))
     if matched:
         print('技术检查通过。角色、动作、事实、音色与裁切仍需人工复核。')
     else:
@@ -117,6 +198,7 @@ def audit(args):
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(required=True, dest='action')
+    commands.add_parser('records').add_argument('root', type=Path)
     commands.add_parser('preflight').add_argument('project', type=Path)
     commands.add_parser('copy').add_argument('copy', type=Path)
     art = commands.add_parser('cover')
@@ -125,11 +207,15 @@ if __name__ == '__main__':
     art.add_argument('lines', nargs='+')
     art.add_argument('--y', type=int, choices=range(100, 1661), metavar='100..1660', default=540)
     check = commands.add_parser('audit')
+    check.add_argument('--project-root', type=Path)
+    check.add_argument('--config', type=Path)
     for key in ('render', 'copy', 'card', 'out'):
         check.add_argument(key, type=Path)
     args = cli.parse_args()
     try:
-        if args.action == 'preflight':
+        if args.action == 'records':
+            records(args.root, create=True)
+        elif args.action == 'preflight':
             preflight(json.loads(args.project.read_text(encoding='utf8')))
         elif args.action == 'copy':
             check_copy(args.copy)
