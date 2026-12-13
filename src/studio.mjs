@@ -1,4 +1,5 @@
 import { TabSlots, tabIdentity } from './tab-slots.mjs';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { mkdir, realpath, stat, lstat, readFile, writeFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
 import { openSync, readSync, closeSync, existsSync } from 'node:fs';
@@ -56,9 +57,48 @@ const controlValue = (el, label = '输入框') => withSafeError(
   `读取${label}`
 );
 // 在最后一次页面身份核验前完成移动和等待，核验后直接提交。
-async function prepareClick(el,signal) {
+async function prepareClick(page,el,signal) {
+  if (typeof page?.mouse?.move === 'function' && typeof el.boundingBox === 'function') {
+    if (typeof el.scrollIntoViewIfNeeded === 'function') await el.scrollIntoViewIfNeeded({timeout:TIME});
+    const box = await el.boundingBox({timeout:TIME});
+    if (box && box.width > 0 && box.height > 0) {
+      const startX = Math.max(40, box.x - 160 + Math.random() * 60);
+      const startY = Math.max(40, box.y - 120 + Math.random() * 50);
+      const targetX = box.x + box.width * (0.35 + Math.random() * 0.3);
+      const targetY = box.y + box.height * (0.35 + Math.random() * 0.3);
+      await page.mouse.move(startX, startY, {steps: 8});
+      await sleep(100 + Math.floor(Math.random() * 120), undefined, {signal});
+      await page.mouse.move(targetX, targetY, {steps: 16});
+      await sleep(180 + Math.floor(Math.random() * 180), undefined, {signal});
+      return {x: targetX, y: targetY};
+    }
+  }
   await el.hover({timeout:TIME,steps:10});
   await sleep(150+Math.floor(Math.random()*331),undefined,{signal});
+  return null;
+}
+async function humanSubmitClick(page,el,point,signal) {
+  if (point && typeof page?.mouse?.down === 'function' && typeof el.boundingBox === 'function') {
+    const box = await el.boundingBox({timeout:TIME});
+    if (box && point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height) {
+      await page.mouse.down();
+      await sleep(55 + Math.floor(Math.random() * 45), undefined, {signal});
+      await page.mouse.up();
+      return;
+    }
+  }
+  await el.click({timeout:TIME,steps:10});
+}
+function focusLocalChrome(endpoint) {
+  if (process.platform !== 'darwin' || !endpoint) return;
+  try {
+    const port = new URL(endpoint).port;
+    if (!port) return;
+    const pid = execFileSync('lsof', [`-tiTCP:${port}`, '-sTCP:LISTEN'], {encoding:'utf8',timeout:1500}).trim().split(/\s+/)[0];
+    if (/^\d+$/.test(pid)) {
+      execFileSync('osascript', ['-e', `tell application "System Events" to set frontmost of first process whose unix id is ${pid} to true`], {timeout:2000});
+    }
+  } catch {}
 }
 
 export async function launch(root,config={}) {
@@ -93,6 +133,7 @@ export async function launch(root,config={}) {
         return page;
       },
       ...tabIdentity(context,socket.pathname),
+      async focusWindow() { focusLocalChrome(endpoint); await sleep(200); },
       withDownload:(...args)=>withCdpDownload(browser,...args),
       reclaimPage(page) { if (!page.isClosed()) pages.add(page); },
       isConnected:()=>browser.isConnected(),
@@ -892,7 +933,7 @@ export class Studio {
     await applyOptions(page,bindings,optionValues);
     const expectedFiles=files.map(f=>f.name).sort();
     const initialUrl=page.url();
-    let uploaded=false,filled=false,button,submissionUrl,tabId,optionSnapshot;
+    let uploaded=false,filled=false,button,clickPoint=null,submissionUrl,tabId,optionSnapshot;
     try {
       if (files.length) {
         if ((!r.fileInput && !r.uploadButton) || !r.attachments) throw new Error('页面还没有校准参考图上传。');
@@ -928,8 +969,9 @@ export class Studio {
           if (stable<2) await sleep(200,undefined,{signal:this.stop.signal});
         }
       }
+      await context.focusWindow?.();
       await page.bringToFront();
-      if(r.submitMethod==='button') await withSafeError(()=>prepareClick(button,this.stop.signal),'移动鼠标到生成按钮');
+      if(r.submitMethod==='button') clickPoint=await withSafeError(()=>prepareClick(page,button,this.stop.signal),'移动鼠标到生成按钮');
       await verifyOptions(page,bindings,optionValues);
       optionSnapshot=await snapshotOptions(page,bindings);
       await checkPage(page,r);
@@ -992,7 +1034,7 @@ export class Studio {
     };
     page.on?.('response',onResponse);
     try {
-      if (r.submitMethod==='button') await withSafeError(()=>button.click({timeout:TIME,steps:10}),'点击生成按钮');
+      if (r.submitMethod==='button') await withSafeError(()=>humanSubmitClick(page,button,clickPoint,this.stop.signal),'点击生成按钮');
       else await withSafeError(()=>prompt.press('ControlOrMeta+Enter',{timeout:TIME}),'发送提交快捷键');
       const deadline=Date.now()+plan.timeoutMs;
       const startDeadline=Math.min(deadline,Date.now()+15000);

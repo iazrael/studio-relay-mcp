@@ -407,3 +407,39 @@ test('waitForReady 等待文档 complete、模型文本水合、音频生成按�
   assert.equal(second.status, 'complete', second.error);
   assert.deepEqual(events, [], '复用已打开标签页不应重复等新页 networkidle');
 });
+
+test('提交前先激活浏览器窗口焦点并用拟人化鼠标移动轨迹完成点击', async t => {
+  const { browser, runDraw } = await setupHarness(t);
+  const create = browser.newPage;
+  const trace = [];
+  browser.focusWindow = async () => { trace.push('focusWindow'); };
+  browser.newPage = () => {
+    const page = create();
+    const origBring = page.bringToFront.bind(page);
+    page.bringToFront = async () => { trace.push('bringToFront'); return origBring(); };
+    page.mouse = {
+      async move(x, y, opts) { trace.push(`move:${opts?.steps ?? 1}`); },
+      async down() { trace.push('down'); },
+      async up() {
+        trace.push('up');
+        await page.locator('#run').click();
+      },
+    };
+    const origLocator = page.locator.bind(page);
+    page.locator = selector => {
+      if (selector.startsWith('mat-dialog-container')) return dialogLocator(() => [], selector);
+      const base = origLocator(selector);
+      if (selector === '#run') {
+        return patchLocator(base, {
+          async scrollIntoViewIfNeeded() { trace.push('scroll'); },
+          async boundingBox() { return { x: 800, y: 780, width: 90, height: 32 }; },
+        });
+      }
+      return base;
+    };
+    return page;
+  };
+  const res = await runDraw('human-focus-click');
+  assert.equal(res.status, 'complete', res.error);
+  assert.deepEqual(trace.slice(-7), ['focusWindow', 'bringToFront', 'scroll', 'move:8', 'move:16', 'down', 'up']);
+});
