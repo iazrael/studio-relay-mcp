@@ -327,9 +327,9 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   stage('prepare');
   const prompt=await ordinaryEditor(page,r);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
-  const originalCards=await stableGallery(page,r,signal);
   await generationSettings(page,args,true);
   if(frame) await attachFrame(page,frame,signal);
+  const originalCards=await stableGallery(page,r,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
   signal?.throwIfAborted();
   await click(prompt,'视频提示词输入框');
