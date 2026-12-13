@@ -123,7 +123,7 @@ test('页面慢渲染超过 7s 仍等待就绪；超时则透出具体未就绪�
   now = 0;
   const timeout = await runDraw('slow-timeout');
   assert.equal(timeout.status, 'blocked');
-  assert.match(timeout.error, /打开网页：页面加载超时（25s）：模型选择器未就绪/);
+  assert.match(timeout.error, /打开网页：页面加载超时（45s）：模型选择器未就绪/);
   assert.deepEqual(db.tabs().map(t => t.job_id), ['slow-ok']);
   assert.equal(browser.pages().length, 1);
 });
@@ -349,4 +349,61 @@ test('多次未渲染或仅含白名单弹窗的失败页自动释放槽位，�
   browser.newPage = create;
   const success = await runDraw('cover-ok');
   assert.equal(success.status, 'complete', success.error);
+});
+
+test('waitForReady 等待文档 complete、模型文本水合、音频生成按钮、瞬态上下文重置与新页 networkidle 沉淀', async t => {
+  const { browser, queue } = await setupHarness(t);
+  const create = browser.newPage;
+  const events = [];
+
+  browser.newPage = () => {
+    const page = create();
+    let evalCount = 0;
+    let transientThrown = false;
+    let runReadyCalls = 0;
+    page.evaluate = async (fn, sel) => {
+      evalCount++;
+      // 前 1 次文档仍在 interactive，第 2 次模型文本仍为空占位，第 3 次起完全就绪
+      const readyState = evalCount < 2 ? 'interactive' : 'complete';
+      const modelText = evalCount < 3 ? '   ' : 'Gemini 3.8 Flash TTS';
+      return { readyState, modelText };
+    };
+    page.waitForLoadState = async (state, opts) => {
+      events.push(`loadState:${state}:${opts?.timeout > 0}`);
+    };
+    const origLocator = page.locator.bind(page);
+    page.locator = selector => {
+      if (selector.startsWith('mat-dialog-container')) return dialogLocator(() => [], selector);
+      const base = origLocator(selector);
+      if (selector === config.tts.run) {
+        return patchLocator(base, {
+          count() {
+            if (!transientThrown && evalCount >= 3) {
+              transientThrown = true;
+              throw new Error('Execution context was destroyed, most likely because of a navigation');
+            }
+            runReadyCalls++;
+            // 前 1 次音频编辑器已出现但 Run 按钮尚未挂载
+            return runReadyCalls < 2 ? 0 : base.read().length;
+          },
+        });
+      }
+      return base;
+    };
+    return page;
+  };
+
+  queue.submit('tts', { request_id: 'ready-tts-1', session: 'ep-ready', prompt: 'hello' });
+  await queue.worker;
+  const first = queue.status('ready-tts-1');
+  assert.equal(first.status, 'complete', first.error);
+  assert.ok(events.includes('loadState:networkidle:true'), '新开标签页应等待 networkidle 沉淀');
+
+  // 复用同一已预热标签页跑第 2 轮时，不再重复等待新页 networkidle
+  events.length = 0;
+  queue.submit('tts', { request_id: 'ready-tts-2', session: 'ep-ready', prompt: 'hello again' });
+  await queue.worker;
+  const second = queue.status('ready-tts-2');
+  assert.equal(second.status, 'complete', second.error);
+  assert.deepEqual(events, [], '复用已打开标签页不应重复等新页 networkidle');
 });

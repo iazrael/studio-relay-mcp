@@ -14,7 +14,8 @@ import { requireTransparentPng } from './png-alpha.mjs';
 import { artifactLimit, publishArtifact } from './artifact.mjs';
 
 const TIME = 7000;
-const READY_TIME = 25000;
+const READY_TIME = 45000;
+const isTransientNavError = (error) => /Execution context was destroyed|Cannot find context|frame was detached/i.test(error?.message ?? '');
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
 const isSafeError = (error) => error?.constructor === Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message);
@@ -219,35 +220,77 @@ async function checkPage(page,r,readOnly=false) {
   if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new Error('AI Studio 显示配额或速率限制。');
   if (r.blocker && await visible(page,r.blocker).count()) throw new Error(await classifyBlocker(page, r));
 }
-async function waitForReady(page, r, kind, signal, isRetry = false) {
-  const deadline = Date.now() + READY_TIME;
+async function waitForReady(page, r, kind, signal, isRetry = false, isFresh = false) {
+  const readyMs = Number.isInteger(r.readyTimeoutMs) && r.readyTimeoutMs > 0 ? r.readyTimeoutMs : READY_TIME;
+  const seconds = Math.round(readyMs / 1000);
+  const deadline = Date.now() + readyMs;
+  let stable = 0, settled = !isFresh || isRetry;
   for (;;) {
     signal?.throwIfAborted();
-    await checkPage(page, r);
-    const modelReady = await visible(page, r.model).count() === 1;
-    const promptReady = await visible(page, r.prompt).count() === 1;
-    let controlsReady = false;
-    if (modelReady) {
-      if (isAudio(kind)) {
-        controlsReady = promptReady || await visible(page, r.opener).count() === 1
-          || (isRetry && await visible(page, r.results).count() > 0);
-      } else if (isRetry) {
-        controlsReady = promptReady && await visible(page, r.results).count() > 0;
-      } else {
-        controlsReady = promptReady && await visible(page, r.run).count() === 1;
+    let controlsReady = false, docReady = true, modelHydrated = true;
+    try {
+      await checkPage(page, r);
+      if (typeof page.evaluate === 'function') {
+        const probe = await page.evaluate(({ selector, attr }) => {
+          const el = document.querySelector(selector);
+          const raw = el ? (attr ? el.getAttribute(attr) : el.textContent) : '';
+          return { readyState: document.readyState, modelText: raw ?? '' };
+        }, { selector: r.model, attr: r.modelAttribute ?? null });
+        docReady = probe?.readyState === 'complete';
+        modelHydrated = Boolean(norm(probe?.modelText ?? ''));
       }
+      const modelReady = docReady && modelHydrated && await visible(page, r.model).count() === 1;
+      const promptReady = await visible(page, r.prompt).count() === 1;
+      const runReady = await visible(page, r.run).count() === 1;
+      if (modelReady) {
+        if (isAudio(kind)) {
+          controlsReady = (isRetry && (promptReady || await visible(page, r.results).count() > 0))
+            || (promptReady && runReady)
+            || (!isRetry && !promptReady && await visible(page, r.opener).count() === 1);
+        } else if (isRetry) {
+          controlsReady = promptReady && await visible(page, r.results).count() > 0;
+        } else {
+          controlsReady = promptReady && runReady;
+        }
+      }
+    } catch (error) {
+      if (!page.isClosed?.() && isTransientNavError(error) && Date.now() < deadline) {
+        stable = 0;
+        await sleep(200, undefined, { signal });
+        continue;
+      }
+      throw error;
     }
-    if (controlsReady) return;
+    if (controlsReady) {
+      if (!settled) {
+        settled = true;
+        if (typeof page.waitForLoadState === 'function') {
+          const settleMs = Math.min(5000, Math.max(500, deadline - Date.now()));
+          await page.waitForLoadState('networkidle', { timeout: settleMs }).catch(() => {});
+        }
+        stable = 0;
+        await sleep(250, undefined, { signal });
+        continue;
+      }
+      stable++;
+      if (stable >= 2) return;
+      await sleep(200, undefined, { signal });
+      continue;
+    }
+    stable = 0;
     if (Date.now() >= deadline) {
-      if (!await visible(page, r.model).count()) throw new Error('页面加载超时（25s）：模型选择器未就绪。');
+      if (!docReady) throw new Error(`页面加载超时（${seconds}s）：文档未完成加载。`);
+      if (!await visible(page, r.model).count() || !modelHydrated) throw new Error(`页面加载超时（${seconds}s）：模型选择器未就绪。`);
       if (isAudio(kind) && !await visible(page, r.prompt).count() && !await visible(page, r.opener).count()) {
-        throw new Error('页面加载超时（25s）：音频编辑器入口未就绪。');
+        throw new Error(`页面加载超时（${seconds}s）：音频编辑器入口未就绪。`);
       }
-      if (!isAudio(kind) && !await visible(page, r.prompt).count()) throw new Error('页面加载超时（25s）：提示词输入框未就绪。');
-      if (!isRetry && !isAudio(kind) && !await visible(page, r.run).count()) throw new Error('页面加载超时（25s）：生成按钮未就绪。');
-      throw new Error('页面加载超时（25s）：关键网页控件未就绪或不唯一。');
+      if (!isAudio(kind) && !await visible(page, r.prompt).count()) throw new Error(`页面加载超时（${seconds}s）：提示词输入框未就绪。`);
+      if (!isRetry && !await visible(page, r.run).count() && (!isAudio(kind) || await visible(page, r.prompt).count())) {
+        throw new Error(`页面加载超时（${seconds}s）：生成按钮未就绪。`);
+      }
+      throw new Error(`页面加载超时（${seconds}s）：关键网页控件未就绪或不唯一。`);
     }
-    await sleep(150, undefined, {signal});
+    await sleep(200, undefined, { signal });
   }
 }
 export async function verifyModel(page,r,kind) {
@@ -463,11 +506,28 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
   } finally { await cleanup(); }
 }
 
-async function openEditor(page,r,kind) {
+async function openEditor(page,r,kind,signal) {
   if (isAudio(kind) && !await visible(page,r.prompt).count()) {
     const opener=await one(page,r.opener,'音频编辑器入口');
     await clickControl(opener,'音频编辑器入口');
-    await checkPage(page,r);
+    const readyMs = Number.isInteger(r.readyTimeoutMs) && r.readyTimeoutMs > 0 ? r.readyTimeoutMs : READY_TIME;
+    const deadline = Date.now() + readyMs;
+    let stable = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      try {
+        await checkPage(page,r);
+        if (await visible(page,r.prompt).count()===1 && await visible(page,r.run).count()===1) {
+          stable++;
+          if (stable>=2) break;
+        } else stable=0;
+      } catch (error) {
+        if (!page.isClosed?.() && isTransientNavError(error) && Date.now()<deadline) { stable=0; }
+        else throw error;
+      }
+      if (Date.now()>=deadline) throw new Error(`页面加载超时（${Math.round(readyMs/1000)}s）：音频编辑器控件未就绪。`);
+      await sleep(200,undefined,{signal});
+    }
     await verifyModel(page,r,kind);
   }
 }
@@ -789,11 +849,11 @@ export class Studio {
     }
     stage('browser');
     const {context,page,row}=await this.sessionPage(job,key,prior,r,previous?.id);
-    await waitForReady(page,r,job.kind,this.stop.signal);
+    await waitForReady(page,r,job.kind,this.stop.signal,false,!prior);
     stage('prepare');
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
-    await openEditor(page,r,job.kind);
+    await openEditor(page,r,job.kind,this.stop.signal);
     const users=audio ? null : userTurns(page,r);
     const results=visible(page,r.results);
     const prompt=await one(page,r.prompt,'提示词输入框');
