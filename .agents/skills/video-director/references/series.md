@@ -2,7 +2,7 @@
 
 ## 定稿和声音
 
-先读当期策划。系列续作查阅上期制作记录和对应的角色说明。需要固定角色时使用已批准的参考或先定角色卡。写清受众、平台、时长、信息来源和估算条件。口播先试读，目标时长默认允许偏差 5%，超出时先调整文案或确认新时长。项目目录按 `projects/第N期-标题` 命名（N 为系列期数，标题不含前导空格），并在 `projects/README.md` 索引登记。
+先读当期策划。系列续作查阅上期 `制作/制作记录.md`、`复盘分析.md` 和对应的角色说明。需要固定角色时使用已批准的参考或先定角色卡。写清受众、平台、时长、信息来源和估算条件。口播先试读，目标时长默认允许偏差 5%，超出时先调整文案或确认新时长。项目目录一律采用两位补零 `projects/第NN期-标题`（标题不含前导空格），目录结构与约束遵循[项目目录与工程规范](../../../../projects/工程规范.md)，并在 `projects/README.md` 索引登记。期目录内禁止放置可执行脚本（`.mjs`/`.js`/`.py`/`.sh`）与临时 `plan-*.json`。
 
 正式配音前读取音色实际选项。按当期要求或系列已确认的音色选用，记录本次选择。试听开头、中段、结尾，核对数字、专名、断句和音色，记录生成号和文件 SHA-256。无法试听标未验，向操作者说明。定稿后用实测时长对齐，换配音须重对齐并复核全部镜头。工程显式写入 target_lufs 和 peak_db，系列起点为 -14 LUFS、-1 dBTP，按平台和用户要求调整。
 
@@ -14,11 +14,11 @@
 
 每镜写明编号、起止秒、旁白、叙事目的、角色卡（如有）、场景光色、景别、主动作、运镜、前后视线与运动方向、生图提示、视频提示、后期叠字、音效和通过标准。视频以首帧锁定身份和材质，避免中途变脸、增肢或凭空增减道具。提示只描述视觉动作，数字、单位、中文、图标与图表在本地叠加。逐条检查画幅冲突、模板变量和错误文字。
 
-提交 Flow 前运行 python3 -B tools/release.py preflight 工程/project.json。发布工具额外依赖 Pillow。检查失败先处理提示，已提交的参数保持原样。每镜复核首中尾帧，转身、快速动作和遮挡处加抽帧，发现问题只返工相关镜头。
+提交 Flow 前运行 `python3 -B tools/release.py preflight "$ep/制作/project.json"`。发布工具额外依赖 Pillow。检查失败先处理提示，已提交的参数保持原样。每镜复核首中尾帧，转身、快速动作和遮挡处加抽帧，发现问题只返工相关镜头。
 
 ## 制作清单
 
-在工程目录创建 production.json。先只写配音，实测时长在目标 ±5% 内且试听通过后，对齐字幕再补齐其余步骤。下例展示定镜后的结构。每个 shot 在同类工具内唯一，用字母、数字或下划线，最长 28 字符。配音必填 target_seconds。配乐使用 lyria 和 args.prompt。
+在 `$ep/制作/` 目录创建 `production.json`。`episode` 必须与期目录两位编号对齐（`epNN`，整期重做用 `epNNrK`）。先只写配音，实测时长在目标 ±5% 内且试听通过后，对齐字幕再补齐其余步骤。下例展示定镜后的结构。每个 shot 在同类工具内唯一，用字母、数字或下划线，最长 28 字符。配音必填 target_seconds。配乐使用 lyria 和 args.prompt。
 
 ```json
 {
@@ -35,13 +35,13 @@
 从仓库根目录运行。驱动使用独立 stdio 服务，同一 STUDIO_HOME 同时只能有一个服务。审核间隔内需保留临时会话时使用外接常驻 Chrome，角色卡和人物图在 args 中写相同的具名 session。托管浏览器随驱动退出而关闭。省略 session 时驱动用每步的请求号作独立会话名，也可显式指定各不相同的会话。跨会话人物镜头自动附上角色卡 reference_jobs。比较两种方式时用同一张卡、相同提示词，记录脸、服装、道具一致性、耗时和重做次数，另行核对试验额度。
 
 ```sh
-node tools/production.mjs status "$project/production.json"
-node tools/production.mjs run "$project/production.json"
-node tools/production.mjs resume "$project/production.json"
-node tools/production.mjs video "$project/production.json"
+node tools/production.mjs status "$ep/制作/production.json"
+node tools/production.mjs run "$ep/制作/production.json"
+node tools/production.mjs resume "$ep/制作/production.json"
+node tools/production.mjs video "$ep/制作/production.json"
 ```
 
 - status 查询已登记的原号并核对文件，显示 video_id 和本地视频台账校验结果。未登记的步骤不会提交。台账在 jobs/studio/。
 - run 按序执行，任一未完成或待审核即停，退出码 3。核对 job.result.path 的内容，审核通过后将该行 sha256 写到对应步骤的 approved_sha256。不得预填或自动批准。配音超时长时调整口播或确认新目标，单独检查可用 `python3 -B tools/videokit.py probe 音频文件 --target-seconds 60`。
 - resume 先核实原参数，仅按暂停指令同号恢复一次，或补取已确认的产物。驱动超时保留最后一次任务状态。操作结果未知时核实原号。授权重做才增加该步骤 attempt 并清除审核值，角色卡换版需同步递增已执行的依赖镜头 attempt 并重审。
-- video 单独授权后执行。将已审核首帧原文件复制到工程内，在同目录 project.json 中把镜头 id 设为制作清单中的 shot，flow.start_frame 指向副本，flow.request_id 使用对应 video_id，source 写为 assets/视频编号.mp4。视频编号由 video_attempt 控制，默认 1。补拍只递增 video_attempt，原任务确认 complete 或 blocked 后运行 `node tools/production.mjs sync "$project/production.json"`，检查列出的编号变更。video 可追加 `--batch-size 5`，退出码 3 表示已分批暂停，复核后原命令续跑。驱动核对全部首帧指纹，按 24、30、60fps 预检后调用 flow-batch，续跑仍用 video。成片审查按实际渲染预设执行。
+- video 单独授权后执行。将已审核首帧原文件复制到 `$ep/制作/assets/`，在 `$ep/制作/project.json` 中把镜头 id 设为制作清单中的 shot，flow.start_frame 指向副本，flow.request_id 使用对应 video_id，source 写为 assets/视频编号.mp4。视频编号由 video_attempt 控制，默认 1。补拍只递增 video_attempt，原任务确认 complete 或 blocked 后运行 `node tools/production.mjs sync "$ep/制作/production.json"`，检查列出的编号变更。video 可追加 `--batch-size 5`，退出码 3 表示已分批暂停，复核后原命令续跑。驱动核对全部首帧指纹，按 24、30、60fps 预检后调用 flow-batch，续跑仍用 video。成片渲染统一输出到 `$ep/制作/renders/<preview|final>-N/`。

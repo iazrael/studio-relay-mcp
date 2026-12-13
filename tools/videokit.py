@@ -431,7 +431,8 @@ def watermark_plan(args):
             bottom = min(bottom, int(min(map(float, positions)))-margin)
     plans = {}
     owners, aliases = {}, {}
-    for platform in (profiles if args.all else [args.platform]):
+    selected = getattr(args, 'platforms', None)
+    for platform in (selected if selected is not None else (profiles if args.all else [args.platform])):
         p = profiles[platform]
         require(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', platform) and isinstance(p, dict), '平台名或配置无效')
         require(set(p) <= {'name', 'id', 'logo', 'logo_position', 'brand_opacity', 'moving_opacity'}, '未知水印字段')
@@ -490,15 +491,82 @@ def watermark_identity(source, config, seed, plans, aliases):
 
 
 def watermark(args):
+    merge = getattr(args, 'merge', False)
+    require(not merge or (args.output is not None and not args.all), '--merge 须配合指定输出目录与单平台 --platform 使用')
     source, info, seed, plans, aliases = watermark_plan(args)
     duration = info['video']
     receipt = watermark_identity(source, args.config, seed, plans, aliases)
     receipt['files'] = {}
-    if args.output:
+    ext = 'jpg' if args.preview else 'mp4'
+    prior = None
+    if merge:
+        out = args.output
+        prior_file = out/'watermarks.json'
+        require(out.is_dir() and prior_file.is_file(), '--merge 目标目录须已存在且包含 watermarks.json')
+        prior = json.loads(prior_file.read_text(encoding='utf8'))
+        require(prior.get('master') == receipt['master'], '合并水印失败：母版指纹与已有水印不一致')
+        existing_exts = {Path(name).suffix.lstrip('.') for name in prior.get('files', {})}
+        require(not existing_exts or existing_exts == {ext}, '合并水印失败：预览与正式目录不能混用')
+        for platform in (*plans, *aliases):
+            require(f'{platform}.{ext}' not in prior.get('files', {}) and platform not in prior.get('aliases', {}),
+                    f'平台 {platform} 已存在，不能静默覆盖')
+    elif args.output:
         out = args.output
         out.mkdir(parents=True)
     else:
         out = Path(tempfile.mkdtemp(prefix='watermarked-', dir=source.parent))
+    if merge:
+        created = []
+        try:
+            for platform in plans:
+                sf = out/f'seed-{platform}.txt'
+                sf.write_text(f'{seed}\n', encoding='utf8')
+                created.append(sf)
+            for platform, (logo, position, brand, script) in plans.items():
+                ass_file = out/f'{platform}.ass'
+                out_file = out/f'{platform}.{ext}'
+                require(not out_file.exists(), f'输出文件已存在，不能静默覆盖：{out_file.name}')
+                ass_file.write_text(script, encoding='utf8')
+                created.append(ass_file)
+                created.append(out_file)
+                cmd = [FF, '-v', 'error', '-n', '-i', source]
+                graph = f'[0:V:0]ass={platform}.ass'
+                if logo:
+                    cmd += ['-i', logo]
+                    width = round(info['width']*.30)
+                    x = 'W*0.04' if position.endswith('left') else 'W-w-W*0.04'
+                    y = 'H*0.012' if position.startswith('top') else 'H-h-H*0.012'
+                    graph = (f'[1:v]scale={width}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={brand}[logo];'
+                             + graph + f'[video];[video][logo]overlay={x}:{y}')
+                if args.preview:
+                    graph += f',fps={4/duration},scale=540:-2,tile=2x2'
+                cmd += ['-filter_complex', graph+'[out]', '-map', '[out]']
+                if args.preview:
+                    cmd += ['-frames:v', '1', '-update', '1', f'{platform}.jpg']
+                else:
+                    cmd += ['-map', '0:a?', '-c:a', 'copy', '-c:v', 'libx264',
+                            '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+                            f'{platform}.mp4']
+                run(*cmd, cwd=out)
+                receipt['files'][cmd[-1]] = sha256_file(out_file)
+                print(out_file)
+        except Exception:
+            for path in reversed(created):
+                path.unlink(missing_ok=True)
+            raise
+        merged = dict(prior)
+        merged['config'] = receipt['config']
+        merged['logos'] = {**prior.get('logos', {}), **receipt['logos']}
+        merged['aliases'] = {**prior.get('aliases', {}), **receipt['aliases']}
+        merged['files'] = {**prior.get('files', {}), **receipt['files']}
+        platform_seeds = dict(prior.get('platform_seeds', {}))
+        for platform in plans:
+            platform_seeds[platform] = seed
+        merged['platform_seeds'] = platform_seeds
+        tmp = out/f'watermarks.json.{os.getpid()}'
+        save(tmp, merged)
+        tmp.replace(out/'watermarks.json')
+        return
     (out/'seed.txt').write_text(f'{seed}\n', encoding='utf8')
     for platform, (logo, position, brand, script) in plans.items():
         (out/f'{platform}.ass').write_text(script, encoding='utf8')
@@ -548,8 +616,9 @@ def main():
     sub.add_argument('path', type=Path)
     sub.add_argument('output', type=Path, nargs='?')
     sub.add_argument('--config', type=Path, default=WATERMARK_CONFIG)
-    sub.add_argument('--seed', type=int, help='复用输出目录 seed.txt 中的随机种子')
+    sub.add_argument('--seed', type=int, help='复用输出目录 seed.txt 或 seed-<platform>.txt 中的随机种子')
     sub.add_argument('--preview', action='store_true')
+    sub.add_argument('--merge', action='store_true', help='向已有平台版目录增量追加单个新平台')
     platforms = sub.add_mutually_exclusive_group(required=True)
     platforms.add_argument('--platform')
     platforms.add_argument('--all', action='store_true')

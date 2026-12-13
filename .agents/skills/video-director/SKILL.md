@@ -5,7 +5,7 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 # 竖屏视频导演
 
-策划、写稿和内容审阅可独立进行。执行 StudioRelay 命令时，在仓库根目录运行，先读 [制作手册](../../../docs/需求/视频制作.md) 获取工程字段、参数和恢复入口。工具在 tools/。缺少工具时说明哪些制作或验收步骤未运行。默认在原工程旁创建新版本，保留用户原件。
+策划、写稿和内容审阅可独立进行。执行 StudioRelay 命令时，在仓库根目录运行，先读 [制作手册](../../../docs/需求/视频制作.md) 获取工程字段、参数和恢复入口。工具在 tools/。缺少工具时说明哪些制作或验收步骤未运行。整期重做时先将旧工程移入 `归档/`，保留用户原件。
 
 ## 判断入口
 
@@ -13,7 +13,7 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 - 从零开始时，先明确受众、目标、平台和旁白。涉及事实的内容先核实。按用户选择使用 discuss、tts、draw 和 lyria。未指定新生成且已有素材时，优先复用。
 - 从脚本开始时，拆出纯口播、分镜、风格与交付规格。口播一行一句，空行换镜。用实际配音的词时间和原稿生成草案，检查 review 提示、数字和专名。长镜头先拆成动作段。
-- 续剪时先读 project.json、jobs 和已有输出，核对素材身份和时长。局部修改时只改相应字段，另存同目录的工程版本。只调字幕或音量时直接渲染。
+- 续剪时先读 `制作/project.json`、`制作/jobs` 和已有输出，核对素材身份和时长。局部修改时只改相应字段并渲染到新的 `制作/renders/` 子目录，不并排复制整个工程目录；只调字幕或音量时直接新渲目录。
 - 只有本地素材时可以离线完成。用户要求用指定服务时尊重选择，不用其他生成服务替代。
 
 ## 生成与恢复
@@ -34,7 +34,7 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 ## 系列制作与发布
 
-完整制作先读[系列制作规范](references/series.md)，建项目时运行 `python3 -B tools/release.py records "$project"`。执行中实时追加制作记录，保留异常原号、证据和恢复验证。收尾按[发布与验收](references/release.md)交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、制作记录.md、复盘分析.md 和交付清单.json。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。
+完整制作先读[系列制作规范](references/series.md)与[项目目录与工程规范](../../../projects/工程规范.md)，建项目时运行 `python3 -B tools/release.py init "$ep"`。执行中实时追加 `制作/制作记录.md`，保留异常原号、证据和恢复验证。收尾按[发布与验收](references/release.md)通过 `stage` 同步无水印母版，交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、`制作/制作记录.md`、`复盘分析.md` 和 `发布/验收/交付清单.json`，并通过 `release.py doctor "$ep" --stage ready`。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。
 
 所有生成工具（含 discuss、draw、tts、lyria 和 Flow）共用以下恢复规则。下单前记录额度预算、会话、原号、输入和预期产物，逐单核对完成后再继续。超预算或需补拍时先核对授权。每期统计各工具提交数、成功数、复用数、补拍原因和实际计费证据，未知费用单列。
 
@@ -47,23 +47,16 @@ description: 策划、制作和审阅竖屏短片。支持 StudioRelay 的 Googl
 
 ## 平台水印交付
 
-保留无水印母版。已配置发布平台时，必须从母版导出全部平台的预览和正式 MP4，按实际水印去重。预览通过后复用原种子，缺正式文件或验收未通过时停止交付。使用带 libass 的 FFmpeg，优先选旁边有同名 VideoKit ASS 字幕的 9:16 母版。移动层按最靠上的字幕位置留出空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
+保留无水印母版。已配置发布平台时，先用 `release.py stage "$ep" "$ep/制作/renders/final-N"` 把定稿 `film.mp4/.ass/.srt` 同步到 `$ep/发布/母版/`，再从 `$ep/发布/母版/film.mp4` 导出全部平台的预览和正式 MP4，按实际水印去重。预览通过后复用原种子，缺正式文件或验收未通过时停止交付。使用带 libass 的 FFmpeg，同级 `film.ass` 用于按最靠上的字幕位置留出移动空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
 
-本机共用 projects/watermarks.json（不入 Git），也可用 --config 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 logo_position 选择 top-right（默认）、top-left、bottom-right 或 bottom-left。未设 logo 时使用 name 作为固定文字。id 单独填写平台 ID，保留 @ 等需要展示的前缀，单层不透明度设为 0 可关闭该层。示例仅展示格式。
-
-```json
-{
-  "wechat": {"logo":"品牌/logo.png","logo_position":"top-right","name":"视频号名称","id":"@视频号ID","brand_opacity":0.94,"moving_opacity":0.18},
-  "douyin": {"name":"抖音名称","id":"@抖音号"}
-}
-```
+本机共用 `projects/watermarks.json`（不入 Git，示例模板见 [projects/watermarks.example.json](../../../projects/watermarks.example.json)），也可用 `--config` 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 `logo_position` 选择 `top-right`（默认）、`top-left`、`bottom-right` 或 `bottom-left`。未设 logo 时使用 `name` 作为固定文字。`id` 单独填写平台 ID，保留 `@` 等需要展示的前缀，单层不透明度设为 0 可关闭该层。
 
 ```sh
-python3 -B tools/videokit.py watermark "$render/film.mp4" "$render/watermark-preview" --all --preview
+python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --all --preview
 # 目视核对全部预览后再导出
-python3 -B tools/videokit.py watermark "$render/film.mp4" "$render/watermarks" --all --seed "$(cat "$render/watermark-preview/seed.txt")"
+python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/videos" --all --seed "$(cat "$ep/发布/平台版/preview/seed.txt")"
 ```
 
---all 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。要单独使用另一种样式可指定 --platform。临时试验可省略输出目录，正式验收使用上面的固定目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
+`--all` 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。后续新增单个平台时，对已有目录追加 `--platform <p> --merge` 增量补导，不覆写旧平台。正式验收使用上面的固定目录，禁止在期根另建散装水印目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。
 
-每次预览和导出默认随机生成轨迹，种子保存在输出目录的 seed.txt。确认预览后，正式导出时追加 --seed "$(cat 预览目录/seed.txt)" 可复现相同轨迹。保持母版、字幕和配置一致。移动水印每 3–9 秒转向，沿曲线变速移动，透明度随轨迹缓慢变化。moving_opacity 为 0.18 时，不透明度在 14%–22% 之间。
+每次预览和导出默认随机生成轨迹，全量批次种子保存在输出目录的 `seed.txt`（增量单平台保存在 `seed-<platform>.txt`）。确认预览后，正式导出时传入对应 `--seed` 可复现相同轨迹。保持母版、字幕和配置一致。移动水印每 3–9 秒转向，沿曲线变速移动，透明度随轨迹缓慢变化。`moving_opacity` 为 0.18 时，不透明度在 14%–22% 之间。

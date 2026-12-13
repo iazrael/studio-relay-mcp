@@ -66,23 +66,62 @@ class DeliveryTest(unittest.TestCase):
         config = self.root/'profiles.json'
         config.write_text(json.dumps(dict(wechat=dict(name='Brand', id='ID'))))
         with self.assertRaisesRegex(ValueError, '缺少水印'):
-            release.check_watermarks(self.root, config)
+            release.check_watermarks(self.root/'film.mp4', self.root/'preview', self.root/'videos', config)
 
-    def test_platform_delivery(self):
+    def test_platform_delivery_and_incremental_merge(self):
         config = self.root/'profiles.json'
-        config.write_text(json.dumps({key: dict(name='Brand', id='ID') for key in ('one', 'two')}))
+        profiles = {key: dict(name='Brand', id='ID') for key in ('one', 'two')}
+        config.write_text(json.dumps(profiles))
         film = self.root/'film.mp4'
         videokit.run(videokit.FF, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=180x320:d=1',
                      '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', film)
-        for preview, name in [(True, 'watermark-preview'), (False, 'watermarks')]:
+        preview_dir, videos_dir = self.root/'preview', self.root/'videos'
+        for preview, out in [(True, preview_dir), (False, videos_dir)]:
             videokit.watermark(Namespace(path=film, config=config, all=True,
-                                                        seed=5, output=self.root/name, preview=preview))
-        result = release.check_watermarks(self.root, config)
+                                         seed=5, output=out, preview=preview))
+        result = release.check_watermarks(film, preview_dir, videos_dir, config, base=self.root)
         self.assertEqual(result['platforms']['one'], result['platforms']['two'])
-        video = self.root/result['platforms']['one']
+        # Add a third platform via real preview -> seed-three.txt -> videos flow
+        profiles['three'] = dict(name='Other', id='@other')
+        config.write_text(json.dumps(profiles))
+        videokit.watermark(Namespace(path=film, config=config, all=False, platform='three',
+                                     seed=None, output=preview_dir, preview=True, merge=True))
+        merged_seed = int((preview_dir/'seed-three.txt').read_text())
+        videokit.watermark(Namespace(path=film, config=config, all=False, platform='three',
+                                     seed=merged_seed, output=videos_dir, preview=False, merge=True))
+        merged = release.check_watermarks(film, preview_dir, videos_dir, config, base=self.root)
+        self.assertEqual(merged['platforms']['three'], 'videos/three.mp4')
+        self.assertEqual(merged['platform_seeds'], {'three': merged_seed})
+        # Merge guardrails: --all conflict, preview/videos mixup, duplicate platform, duplicate alias
+        with self.assertRaisesRegex(ValueError, '--merge'):
+            videokit.watermark(Namespace(path=film, config=config, all=True, platform=None,
+                                         seed=10, output=videos_dir, preview=False, merge=True))
+        with self.assertRaisesRegex(ValueError, '混用'):
+            videokit.watermark(Namespace(path=film, config=config, all=False, platform='three',
+                                         seed=10, output=preview_dir, preview=False, merge=True))
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            videokit.watermark(Namespace(path=film, config=config, all=False, platform='three',
+                                         seed=10, output=videos_dir, preview=False, merge=True))
+        with self.assertRaisesRegex(ValueError, '已存在'):
+            videokit.watermark(Namespace(path=film, config=config, all=False, platform='two',
+                                         seed=10, output=videos_dir, preview=False, merge=True))
+        # Tampered incremental seed file must fail check_watermarks
+        (preview_dir/'seed-three.txt').write_text('999999\n', encoding='utf8')
+        with self.assertRaisesRegex(ValueError, '种子文件'):
+            release.check_watermarks(film, preview_dir, videos_dir, config, base=self.root)
+        (preview_dir/'seed-three.txt').write_text(f'{merged_seed}\n', encoding='utf8')
+        # Orphan file left in watermarks.json not matching current config must fail
+        wm_copy = json.loads((videos_dir/'watermarks.json').read_text(encoding='utf8'))
+        wm_copy['files']['ghost.mp4'] = '0'*64
+        (videos_dir/'watermarks.json').write_text(json.dumps(wm_copy), encoding='utf8')
+        with self.assertRaisesRegex(ValueError, '产物列表'):
+            release.check_watermarks(film, preview_dir, videos_dir, config, base=self.root)
+        del wm_copy['files']['ghost.mp4']
+        (videos_dir/'watermarks.json').write_text(json.dumps(wm_copy), encoding='utf8')
+        video = self.root/merged['platforms']['one']
         video.write_bytes(film.read_bytes())
         with self.assertRaisesRegex(ValueError, '指纹'):
-            release.check_watermarks(self.root, config)
+            release.check_watermarks(film, preview_dir, videos_dir, config, base=self.root)
 
     def test_review_shot_coverage(self):
         points = [0, 8.68, 17.9, 28.58, 40.28, 48.78, 57.16, 64.72, 68.78, 78.86, 84.9, 88.26]

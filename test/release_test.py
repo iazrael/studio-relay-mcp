@@ -79,50 +79,145 @@ class ReleaseTest(unittest.TestCase):
                 with release.Image.open(vout/'封面.jpg') as img:
                     self.assertEqual(img.size, (1080, 1920))
 
+    def _make_staged_episode(self, root):
+        ep = root/'第04期-测试选题'
+        release.init_episode(ep)
+        (ep/'策划稿.md').write_text('# 策划稿\n', encoding='utf8')
+        work = ep/'制作'
+        (work/'assets'/'s1.mp4').write_bytes(b'x')
+        render = work/'renders'/'final-1'
+        render.mkdir(parents=True)
+        (render/'edit.json').write_text(json.dumps(dict(
+            preset='standard',
+            project=dict(target_lufs=-14, shots=[dict(id='s1', start=0, end=1, source='assets/s1.mp4')]),
+            inputs=[dict(sha256=release.sha256_file(work/'assets'/'s1.mp4'))])))
+        (render/'film.mp4').write_bytes(b'm')
+        (render/'film.ass').write_bytes(b'a')
+        (render/'film.srt').write_bytes(b's')
+        release.stage_master(ep, render)
+        return ep, render
+
+    def test_init_stage_and_doctor(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with self.assertRaisesRegex(ValueError, '两位补零'):
+                release.init_episode(root/'第4期-缺补零')
+            ep, render = self._make_staged_episode(root)
+            self.assertTrue((ep/'制作'/'制作记录.md').is_file())
+            self.assertTrue((ep/'复盘分析.md').is_file())
+            self.assertTrue((ep/'发布'/'发布记录.md').is_file())
+            self.assertTrue((ep/'发布'/'母版'/'source.json').is_file())
+            # Refuses to silently overwrite staged master
+            with self.assertRaisesRegex(ValueError, '已存在'):
+                release.stage_master(ep, render)
+            # Rejects render outside 制作/renders/
+            bad_render = ep/'制作'/'final-9'
+            bad_render.mkdir()
+            with self.assertRaisesRegex(ValueError, '制作/renders'):
+                release.stage_master(ep, bad_render)
+            # doctor catches loose render, forbidden script, plan-*.json, external symlink, and stray root entry
+            (ep/'制作'/'project.json').write_text('{}', encoding='utf8')
+            (ep/'制作'/'production.json').write_text(json.dumps(dict(episode='ep99')), encoding='utf8')
+            (ep/'制作'/'probe.mjs').write_text('console.log(1)', encoding='utf8')
+            (ep/'制作'/'plan-test.json').write_text('{}', encoding='utf8')
+            ext_file = root/'outside.py'
+            ext_file.write_text('print(1)', encoding='utf8')
+            (ep/'制作'/'ext_link.py').symlink_to(ext_file)
+            (ep/'双平台-1').mkdir()
+            report = release.doctor(ep, stage='auto')
+            self.assertEqual(report['stage'], 'producing')
+            self.assertFalse(report['ok'])
+            joined = '\n'.join(report['errors'])
+            self.assertIn('双平台-1', joined)
+            self.assertIn('probe.mjs', joined)
+            self.assertIn('plan-test.json', joined)
+            self.assertIn('软链接', joined)
+            self.assertIn('final-9', joined)
+            self.assertTrue(any('ep99' in w for w in report['warnings']))
+            # Clean up violations and check doctor passes producing stage
+            (ep/'制作'/'probe.mjs').unlink()
+            (ep/'制作'/'plan-test.json').unlink()
+            (ep/'制作'/'ext_link.py').unlink()
+            (ep/'双平台-1').rmdir()
+            bad_render.rmdir()
+            # Forbidden scripts inside 归档/ are ignored
+            (ep/'归档').mkdir()
+            (ep/'归档'/'old.mjs').write_text('// archived', encoding='utf8')
+            report_ok = release.doctor(ep, stage='producing')
+            self.assertTrue(report_ok['ok'], report_ok['errors'])
+
     def test_audit_landscape_rules(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            render = root/'render'
-            render.mkdir()
-            (render/'edit.json').write_text(json.dumps(dict(
-                preset='standard', project=dict(target_lufs=-14, shots=[dict(id='s1', start=0, end=1, source='s1.mp4')]),
-                inputs=[dict(sha256='deadbeef')])))
-            args = SimpleNamespace(render=render, out=root/'out', copy=root/'发布文案.md',
-                                   project_root=root, config=None, card=root/'card.png', require_landscape=False)
+            ep, render = self._make_staged_episode(root)
+            pub = ep/'发布'
+            args = SimpleNamespace(episode=ep, render=None, config=None, card=root/'card.png', require_landscape=False)
             with patch.object(release, 'preflight'), \
                  patch.object(release, 'check_copy', return_value=dict(cover='封面.jpg', landscape_cover=None)), \
-                 patch.object(release, 'sha256_file', return_value='deadbeef'), \
-                 patch.object(release, 'records', return_value={}), \
-                 patch.object(release, 'check_watermarks', return_value=dict(platforms=dict(bilibili='watermarks/bilibili.mp4'))):
-                (root/'s1.mp4').write_bytes(b'x')
+                 patch.object(release, 'records', return_value={'制作/制作记录.md': 'h1', '复盘分析.md': 'h2'}), \
+                 patch.object(release, 'check_watermarks', return_value=dict(platforms=dict(bilibili='发布/平台版/videos/bilibili.mp4'))):
                 with self.assertRaisesRegex(ValueError, '横屏封面'):
                     release.audit(args)
-                self.assertFalse(args.out.exists())
-            # Passing case: bilibili + landscape cover records landscape_cover sha256 in 交付清单.json
-            release.Image.new('RGB', (1920, 1080)).save(root/'封面-横屏.jpg')
+                self.assertFalse((pub/'验收').exists())
+            # Passing case: bilibili + landscape cover records relative paths and sha256 in 交付清单.json
+            release.Image.new('RGB', (1080, 1920)).save(pub/'封面.jpg')
+            release.Image.new('RGB', (1920, 1080)).save(pub/'封面-横屏.jpg')
             release.Image.new('RGB', (180, 320)).save(root/'card.png')
-            (root/'发布文案.md').write_text('x')
-            (render/'film.mp4').write_bytes(b'm')
-            (render/'film.ass').write_bytes(b'a')
-            (render/'film.srt').write_bytes(b's')
+            (pub/'发布文案.md').write_text('x', encoding='utf8')
             def fake_subtitles(_, tmp):
                 (tmp/'film.ass').write_bytes(b'a')
                 (tmp/'film.srt').write_bytes(b's')
                 return []
-            report = dict(width=1080, height=1920, fps='30/1', sha256='0'*64, review=[], video=1.0, loudness='-14.0', peak='-2.0')
+            master_sha = release.sha256_file(pub/'母版'/'film.mp4')
+            report = dict(width=1080, height=1920, fps='30/1', sha256=master_sha, review=[], video=1.0, loudness='-14.0', peak='-2.0')
             with patch.object(release, 'preflight'), \
                  patch.object(release, 'check_copy', return_value=dict(cover='封面.jpg', landscape_cover='封面-横屏.jpg')), \
-                 patch.object(release, 'records', return_value={}), \
-                 patch.object(release, 'check_watermarks', return_value=dict(platforms=dict(bilibili='watermarks/bilibili.mp4'))), \
+                 patch.object(release, 'records', return_value={'制作/制作记录.md': release.sha256_file(ep/'制作'/'制作记录.md'),
+                                                                '复盘分析.md': release.sha256_file(ep/'复盘分析.md')}), \
+                 patch.object(release, 'check_watermarks', return_value=dict(platforms=dict(bilibili='发布/平台版/videos/bilibili.mp4'), files={})), \
                  patch.object(release, 'subtitles', side_effect=fake_subtitles), \
                  patch.object(release, 'validate', return_value=report), \
                  patch.object(release.subprocess, 'check_output', return_value=b'\x00'*(180*320*3)):
-                (render/'edit.json').write_text(json.dumps(dict(
-                    preset='standard', project=dict(target_lufs=-14, shots=[dict(id='s1', start=0, end=1, source='s1.mp4')]),
-                    inputs=[dict(sha256=release.sha256_file(root/'s1.mp4'))])))
                 release.audit(args)
-                manifest = json.loads((args.out/'交付清单.json').read_text(encoding='utf8'))
-                self.assertEqual(manifest['landscape_cover'], release.sha256_file(root/'封面-横屏.jpg'))
+                # Duplicate audit without archiving old 验收/ must fail
+                with self.assertRaisesRegex(ValueError, '发布/验收 已存在'):
+                    release.audit(args)
+                manifest = json.loads((pub/'验收'/'交付清单.json').read_text(encoding='utf8'))
+                self.assertEqual(manifest['master'], '发布/母版/film.mp4')
+                self.assertEqual(manifest['source_render'], '制作/renders/final-1')
+                self.assertEqual(manifest['copy_path'], '发布/发布文案.md')
+                self.assertEqual(manifest['cover_path'], '发布/封面.jpg')
+                self.assertEqual(manifest['cover'], release.sha256_file(pub/'封面.jpg'))
+                self.assertEqual(manifest['landscape_cover_path'], '发布/封面-横屏.jpg')
+                self.assertEqual(manifest['landscape_cover'], release.sha256_file(pub/'封面-横屏.jpg'))
+                (ep/'制作'/'project.json').write_text('{}', encoding='utf8')
+                self.assertTrue(release.doctor(ep, stage='auto')['ok'])
+                # Appending post-publish notes to 复盘分析.md warns without blocking ready stage
+                (ep/'复盘分析.md').write_text('# 复盘\n新增发布复盘\n', encoding='utf8')
+                after_retro = release.doctor(ep, stage='ready')
+                self.assertTrue(after_retro['ok'], after_retro['errors'])
+                self.assertTrue(any('复盘分析.md' in w for w in after_retro['warnings']))
+                # Empty sha256 or path traversal in manifest/source.json must be rejected
+                bad_manifest = dict(manifest, sha256='')
+                (pub/'验收'/'交付清单.json').write_text(json.dumps(bad_manifest), encoding='utf8')
+                self.assertFalse(release.doctor(ep, stage='ready')['ok'])
+                (pub/'验收'/'交付清单.json').write_text(json.dumps(manifest), encoding='utf8')
+                orig_source = (pub/'母版'/'source.json').read_text(encoding='utf8')
+                for bad_src in (dict(source_render='', files=json.loads(orig_source)['files']),
+                                dict(source_render='../../..', files=json.loads(orig_source)['files']),
+                                dict(source_render='制作/renders/final-1', files={'../../策划稿.md': release.sha256_file(ep/'策划稿.md')}),
+                                []):
+                    (pub/'母版'/'source.json').write_text(json.dumps(bad_src), encoding='utf8')
+                    res = release.doctor(ep, stage='ready')
+                    self.assertFalse(res['ok'], f'should reject {bad_src!r}')
+                (pub/'母版'/'source.json').write_text(orig_source, encoding='utf8')
+                # Removing source.json must fail ready stage
+                (pub/'母版'/'source.json').unlink()
+                self.assertFalse(release.doctor(ep, stage='ready')['ok'])
+                (pub/'母版'/'source.json').write_text(orig_source, encoding='utf8')
+                # Tampering with staged master triggers doctor error
+                (pub/'母版'/'film.mp4').write_bytes(b'tampered')
+                self.assertFalse(release.doctor(ep, stage='ready')['ok'])
 
     def test_quantized_rate(self):
         shot = dict(id='last', start=84.9, end=88.26, source_in=.5, source_out=7.2, flow=dict(duration_seconds=8))
@@ -153,15 +248,15 @@ class ReleaseTest(unittest.TestCase):
     def test_bad_receipt_creates_no_output(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            args = SimpleNamespace(render=root, out=root/'out', copy=None)
-            (root/'edit.json').write_text(json.dumps(dict(preset='standard', project=dict(shots=[]), inputs=[])))
+            ep, render = self._make_staged_episode(root)
+            args = SimpleNamespace(episode=ep, render=None, config=None, card=root/'card.png', require_landscape=False)
             with patch.object(release, 'preflight'), patch.object(release, 'check_copy'), patch.object(release, 'validate') as validate:
                 validate.return_value = dict(width=1080, height=1920, fps='30')
                 for receipt in ([], dict(sha256=None), dict(sha256='bad'), dict(sha256=42)):
-                    (root/'report.json').write_text(json.dumps(receipt))
+                    (render/'report.json').write_text(json.dumps(receipt))
                     with self.assertRaisesRegex(ValueError, 'report.json'):
                         release.audit(args)
-                    self.assertFalse(args.out.exists())
+                    self.assertFalse((ep/'发布'/'验收').exists())
                 validate.assert_not_called()
 
     def test_render_shape_and_identity(self):

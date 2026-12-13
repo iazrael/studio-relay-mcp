@@ -1,15 +1,46 @@
-"""Offline checks and publication artwork for vertical VideoKit projects."""
+"""Offline checks, directory layout enforcement, and publication artwork for vertical VideoKit projects."""
 import argparse
 from fractions import Fraction
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from videokit import (FF, PRESETS, WATERMARK_CONFIG, number, probe, require, save, sha256_file, shot_timing, subtitles,
-                      validate, watermark_identity, watermark_plan)
+                      validate, watermark_plan)
+
+EPISODE_DIR_RE = re.compile(r'^第(\d{2,})期-\S')
+ALLOWED_ROOT_ENTRIES = {'策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
+FORBIDDEN_SCRIPT_EXTS = {'.mjs', '.js', '.py', '.sh'}
+LOOSE_RENDER_RE = re.compile(r'^(?:preview|final|check)-\d+$')
+MASTER_FILES = ('film.mp4', 'film.ass', 'film.srt')
+LANDSCAPE_PLATFORMS = {'bilibili', 'wechat_mp', 'wechat-mp', 'mp'}
+
+RECORDS = {
+    '制作/制作记录.md': ['制作时间线', '任务编号与产物', '异常与恢复验证', '生产与排障耗时', '额度与资源消耗',
+                   '技术与逐镜验收', '播放与试听', '事实核查', '平台裁切与水印', '待办与风险'],
+    '复盘分析.md': ['已核实根因', '重复问题', '改进措施', '遗留问题', '下期验证项'],
+}
+
+PUBLISH_RECORD_PATH = '发布/发布记录.md'
+PUBLISH_RECORD_TEMPLATE = """# 发布记录
+
+按 video-publisher 技能规范维护。发布前写计划行，发布后当场补结果行；指纹为成片 `shasum -a 256` 前 8 位。
+
+| 时间 | 平台 | 账号 | 成片 | 指纹前8位 | 标题 | 声明 | 封面 | 结果 | 遗留人工项 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+"""
+
+
+SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+
+
+def _rel(path, base):
+    return path.resolve().relative_to(base.resolve()).as_posix()
 
 
 def preflight(p, edit=None):
@@ -29,9 +60,6 @@ def preflight(p, edit=None):
         prompt = flow.get('prompt', '')
         require(not re.search(r'[\U0001F000-\U0001FAFF\u2600-\u27bf]|\{\{|\$\{|\[[^]]*icon\]', prompt, re.I),
                 f"{shot['id']} 含图标或占位符，请改为动作描述或后期叠加")
-
-
-LANDSCAPE_PLATFORMS = {'bilibili', 'wechat_mp', 'wechat-mp', 'mp'}
 
 
 def check_copy(file, require_landscape=False):
@@ -101,50 +129,128 @@ def verify_render(edit, original, report):
     return expected_hash is not None
 
 
-RECORDS = {
-    '制作记录.md': ['制作时间线', '任务编号与产物', '异常与恢复验证', '生产与排障耗时', '额度与资源消耗',
-                '技术与逐镜验收', '播放与试听', '事实核查', '平台裁切与水印', '待办与风险'],
-    '复盘分析.md': ['已核实根因', '重复问题', '改进措施', '遗留问题', '下期验证项'],
-}
-
-
 def records(root, create=False):
     result = {}
-    for name, headings in RECORDS.items():
-        file = root/name
+    for rel_path, headings in RECORDS.items():
+        file = root/rel_path
         if create:
+            file.parent.mkdir(parents=True, exist_ok=True)
             if not file.exists():
                 with file.open('x', encoding='utf8') as stream:
                     stream.write('# '+file.stem+'\n'+''.join(f'\n## {title}\n\n待填写\n' for title in headings))
             continue
-        require(file.is_file(), '缺少 '+name)
+        require(file.is_file(), '缺少 '+rel_path)
         parts = re.split(r'^## +(.+)$', file.read_text(encoding='utf8'), flags=re.M)
         sections = dict(zip(parts[1::2], parts[2::2]))
         for title in headings:
             body = sections.get(title, '').strip()
-            require(body and not re.search(r'待填写|\{\{|^[-—.\s]*$', body), f'{name} 缺少内容「{title}」')
-        result[name] = sha256_file(file)
+            require(body and not re.search(r'待填写|\{\{|^[-—.\s]*$', body), f'{rel_path} 缺少内容「{title}」')
+        result[rel_path] = sha256_file(file)
     return result
 
 
-def check_watermarks(render, config):
+def init_episode(episode):
+    episode = episode.resolve()
+    require(bool(EPISODE_DIR_RE.match(episode.name)), '期目录名须符合「第NN期-标题」（两位补零且无前导空格）')
+    for sub in ('制作/assets', '制作/renders', '发布/封面素材'):
+        (episode/sub).mkdir(parents=True, exist_ok=True)
+    records(episode, create=True)
+    pub_log = episode/PUBLISH_RECORD_PATH
+    if not pub_log.exists():
+        pub_log.write_text(PUBLISH_RECORD_TEMPLATE, encoding='utf8')
+    return episode
+
+
+def stage_master(episode, render):
+    episode = episode.resolve()
+    render = render.resolve()
+    renders_root = (episode/'制作'/'renders').resolve()
+    require(render.is_dir() and render.is_relative_to(renders_root) and render != renders_root,
+            'render 必须位于 期目录/制作/renders/ 子目录下')
+    require((render/'edit.json').is_file(), '渲染目录缺少 edit.json')
+    for name in MASTER_FILES:
+        require((render/name).is_file(), '渲染目录缺少 '+name)
+    pub_dir = episode/'发布'
+    master_dir = pub_dir/'母版'
+    existing = [p for p in master_dir.iterdir() if p.name != '.DS_Store'] if master_dir.is_dir() else []
+    require(not master_dir.exists() or (master_dir.is_dir() and not existing),
+            '发布/母版 已存在内容，更新母版前请先将旧母版移入 归档/')
+    pub_dir.mkdir(parents=True, exist_ok=True)
+    staging = pub_dir/f'.母版.staging.{os.getpid()}'
+    require(not staging.exists(), '存在未清理的母版暂存目录，请手动检查后重试')
+    try:
+        staging.mkdir()
+        digests = {}
+        for name in MASTER_FILES:
+            dst = staging/name
+            shutil.copy2(render/name, dst)
+            digests[name] = sha256_file(dst)
+        meta = dict(source_render=_rel(render, episode), files=digests)
+        save(staging/'source.json', meta)
+        if master_dir.exists():
+            shutil.rmtree(master_dir)
+        staging.rename(master_dir)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return meta
+
+
+def check_watermarks(master, preview_dir, videos_dir, config, base=None):
     if config is None:
         config = WATERMARK_CONFIG
-        if not config.exists() and not any((render/name).exists() for name in ('watermark-preview', 'watermarks')):
+        if not config.exists() and not any(d.exists() for d in (preview_dir, videos_dir)):
             return {}
-    preview, final = render/'watermark-preview', render/'watermarks'
     require(config.is_file(), '缺少平台配置')
-    require((preview/'seed.txt').is_file() and (final/'seed.txt').is_file(), '缺少水印预览或正式导出种子')
-    seed = int((preview/'seed.txt').read_text())
-    require(int((final/'seed.txt').read_text()) == seed, '水印预览和正式导出种子不一致')
-    source, info, _, plans, aliases = watermark_plan(argparse.Namespace(
-        path=render/'film.mp4', config=config, all=True, seed=seed))
-    identity = watermark_identity(source, config, seed, plans, aliases)
+    require((preview_dir/'seed.txt').is_file() and (videos_dir/'seed.txt').is_file(), '缺少水印预览或正式导出种子')
+    seed = int((preview_dir/'seed.txt').read_text())
+    require(int((videos_dir/'seed.txt').read_text()) == seed, '水印预览和正式导出种子不一致')
+    source = master.resolve()
+    info = probe(source)
+    master_hash = sha256_file(source)
+    config_hash = sha256_file(config)
+    profiles = json.loads(config.read_text(encoding='utf8'))
+    require(isinstance(profiles, dict) and profiles, '水印配置需要平台对象')
+    preview_receipt = json.loads((preview_dir/'watermarks.json').read_text(encoding='utf8'))
+    videos_receipt = json.loads((videos_dir/'watermarks.json').read_text(encoding='utf8'))
+    require(isinstance(preview_receipt, dict) and isinstance(videos_receipt, dict), 'watermarks.json 必须是对象')
+    preview_seeds = preview_receipt.get('platform_seeds', {})
+    videos_seeds = videos_receipt.get('platform_seeds', {})
+    require(isinstance(preview_seeds, dict) and isinstance(videos_seeds, dict), 'platform_seeds 必须是对象')
+    require(preview_seeds == videos_seeds, '预览与正式导出的增量平台种子不一致')
+    for folder, receipt in ((preview_dir, preview_receipt), (videos_dir, videos_receipt)):
+        require(receipt.get('master') == master_hash and receipt.get('config') == config_hash
+                and receipt.get('seed') == seed, '水印母版、配置、种子或品牌图变化')
+        for platform, p_seed in preview_seeds.items():
+            seed_file = folder/f'seed-{platform}.txt'
+            require(seed_file.is_file(), f'缺少增量平台种子文件 {seed_file.name}')
+            require(int(seed_file.read_text()) == p_seed, f'平台 {platform} 种子文件与回执不一致')
+
+    # Verify all configured platforms using either top-level seed (--all batch) or per-platform merged seed.
+    batch_platforms = [p for p in profiles if p not in preview_seeds]
+    expected_plans = {}
+    expected_aliases = {}
+    if batch_platforms:
+        _, _, _, all_plans, all_aliases = watermark_plan(argparse.Namespace(
+            path=source, config=config, all=True, platforms=batch_platforms, seed=seed))
+        expected_plans.update(all_plans)
+        expected_aliases.update(all_aliases)
+    for p, p_seed in preview_seeds.items():
+        require(p in profiles, f'增量平台 {p} 不在当前水印配置中')
+        _, _, _, single_plans, _ = watermark_plan(argparse.Namespace(
+            path=source, config=config, all=False, platform=p, seed=p_seed))
+        expected_plans[p] = single_plans[p]
+
+    expected_logos = {key: sha256_file(logo) for key, (logo, *_) in expected_plans.items() if logo}
+    base_dir = base.resolve() if base is not None else videos_dir.resolve().parent
     files = {}
-    for folder, ext in [(preview, 'jpg'), (final, 'mp4')]:
-        receipt = json.loads((folder/'watermarks.json').read_text(encoding='utf8'))
-        require(all(receipt.get(k) == v for k, v in identity.items()), '水印母版、配置、种子或品牌图变化')
-        for platform, (_, _, _, script) in plans.items():
+    for folder, receipt, ext in ((preview_dir, preview_receipt, 'jpg'), (videos_dir, videos_receipt, 'mp4')):
+        require(receipt.get('aliases', {}) == expected_aliases and receipt.get('logos', {}) == expected_logos,
+                '水印母版、配置、种子或品牌图变化')
+        receipt_files = receipt.get('files', {})
+        require(isinstance(receipt_files, dict) and set(receipt_files) == {f'{p}.{ext}' for p in expected_plans},
+                '水印产物列表与当前平台配置不一致')
+        for platform, (_, _, _, script) in expected_plans.items():
             require((folder/f'{platform}.ass').read_text(encoding='utf8') == script, '水印轨迹有变化')
             file = folder/f'{platform}.{ext}'
             require(file.is_file() and file.stat().st_size, '缺少水印产物 '+file.name)
@@ -155,44 +261,71 @@ def check_watermarks(render, config):
                     image.verify()
             else:
                 actual = probe(file)
-                require(digest != identity['master'] and all(actual[k] == info[k] for k in ('width', 'height', 'fps'))
+                require(digest != master_hash and all(actual[k] == info[k] for k in ('width', 'height', 'fps'))
                         and all(actual[k] and abs(actual[k]-info[k]) <= .1 for k in ('video', 'audio')),
                         '平台文件与母版规格不符 '+file.name)
-            files[str(file.relative_to(render))] = digest
-    return dict(seed=seed, platforms={key: f'watermarks/{aliases.get(key, key)}.mp4' for key in [*plans, *aliases]},
-                files=files)
+            files[_rel(file, base_dir)] = digest
+    platforms = {key: _rel(videos_dir/f'{expected_aliases.get(key, key)}.mp4', base_dir)
+                 for key in [*expected_plans, *expected_aliases]}
+    result = dict(seed=seed, platforms=platforms, files=files)
+    if preview_seeds:
+        result['platform_seeds'] = preview_seeds
+    return result
 
 
 def audit(args):
-    edit = json.loads((args.render/'edit.json').read_text(encoding='utf8'))
+    episode = args.episode.resolve()
+    work = (episode/'制作').resolve()
+    pub = episode/'发布'
+    master_dir = pub/'母版'
+    out = pub/'验收'
+    require(not out.exists(), '发布/验收 已存在，重新验收前请先移入 归档/')
+    source_meta_path = master_dir/'source.json'
+    require(source_meta_path.is_file(), '缺少 发布/母版/source.json，请先运行 release.py stage')
+    source_meta = json.loads(source_meta_path.read_text(encoding='utf8'))
+    render = args.render.resolve() if getattr(args, 'render', None) else (episode/source_meta['source_render']).resolve()
+    renders_root = (work/'renders').resolve()
+    require(render.is_dir() and render.is_relative_to(renders_root) and render != renders_root,
+            'render 必须位于 制作/renders/ 子目录下')
+    require(_rel(render, episode) == source_meta.get('source_render'), '指定的 render 与 发布/母版/source.json 不一致')
+    for name in MASTER_FILES:
+        src, dst = render/name, master_dir/name
+        require(src.is_file() and dst.is_file(), '缺少母版或渲染文件 '+name)
+        digest = sha256_file(dst)
+        require(digest == sha256_file(src) and digest == source_meta.get('files', {}).get(name),
+                f'发布/母版/{name} 与源渲染或 source.json 指纹不一致')
+
+    edit = json.loads((render/'edit.json').read_text(encoding='utf8'))
     p = edit['project']
     preflight(p, edit)
-    covers = check_copy(args.copy, require_landscape=getattr(args, 'require_landscape', False))
-    root = args.render.resolve().parent
+    copy_path = pub/'发布文案.md'
+    covers = check_copy(copy_path, require_landscape=getattr(args, 'require_landscape', False))
     files = [s['source'] for s in p['shots']] + [p[k] for k in ('voiceover', 'bgm') if k in p]
     for name, record in zip(files, edit['inputs'], strict=True):
-        path = (root/name).resolve()
-        require(path.is_relative_to(root) and path.is_file(), '素材路径无效 '+name)
+        path = (work/name).resolve()
+        require(path.is_relative_to(work) and path.is_file(), '素材路径无效 '+name)
         require(sha256_file(path) == record['sha256'], '素材变化 '+name)
-    film = args.render/'film.mp4'
-    receipt = args.render/'report.json'
+
+    film = master_dir/'film.mp4'
+    receipt = render/'report.json'
     original = json.loads(receipt.read_text(encoding='utf8')) if receipt.is_file() else {}
     require(isinstance(original, dict), 'report.json 必须是对象')
     if 'sha256' in original:
         require(isinstance(original['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', original['sha256']),
                 'report.json 成片指纹格式无效')
-    project = args.project_root or root.parent
-    documents = records(project)
-    marks = check_watermarks(args.render, args.config)
+    documents = records(episode)
+    marks = check_watermarks(film, pub/'平台版'/'preview', pub/'平台版'/'videos',
+                             getattr(args, 'config', None), base=episode)
     if any(k.lower() in LANDSCAPE_PLATFORMS for k in marks.get('platforms', {})):
         require(covers and covers.get('landscape_cover'), '平台配置含横屏封面平台，发布文案缺少横屏封面')
     with tempfile.TemporaryDirectory() as d:
         layout = subtitles(p, Path(d))
         for name in ('film.ass', 'film.srt'):
-            require((Path(d)/name).read_bytes() == (args.render/name).read_bytes(),
+            require((Path(d)/name).read_bytes() == (master_dir/name).read_bytes(),
                     '成片字幕与当前安全排版不一致，请重新渲染 '+name)
-    args.out.mkdir()
-    report = validate(film, args.out, p['shots'])
+
+    out.mkdir(parents=True)
+    report = validate(film, out, p['shots'])
     matched = verify_render(edit, original, report)
     require(not report['review'] and abs(report['video']-p['shots'][-1]['end']) <= .1, '请复核技术报告')
     require(abs(float(report['loudness'])-p['target_lufs']) <= 1 and
@@ -212,27 +345,208 @@ def audit(args):
                                             '-f', 'rawvideo', '-'])
             sheet.paste(Image.frombytes('RGB', (180, 320), data), (180*col, y))
         if i % 6 == 5 or i == len(p['shots'])-1:
-            sheet.save(args.out/f'角色审查-{i//6+1}.jpg', quality=94)
+            sheet.save(out/f'角色审查-{i//6+1}.jpg', quality=94)
+
+    cover_path = copy_path.parent/covers['cover']
     manifest = dict(
-        master=str(film.resolve()), sha256=report['sha256'], matched=matched,
-        edit=sha256_file(args.render/'edit.json'), copy=sha256_file(args.copy), card=sha256_file(args.card),
-        records=documents, watermarks=marks, captions=[dict(layer=layer, start=start, end=end, bounds=box)
-                                                    for layer, start, end, _, _, box in layout],
-        manual_review='请核对制作记录中的播放、试听、事实及平台裁切结果')
+        episode=episode.name,
+        master=_rel(film, episode),
+        source_render=_rel(render, episode),
+        sha256=report['sha256'],
+        matched=matched,
+        edit=sha256_file(render/'edit.json'),
+        copy=sha256_file(copy_path),
+        copy_path=_rel(copy_path, episode),
+        cover=sha256_file(cover_path),
+        cover_path=_rel(cover_path, episode),
+        card=sha256_file(args.card),
+        records=documents,
+        watermarks=marks,
+        captions=[dict(layer=layer, start=start, end=end, bounds=box)
+                  for layer, start, end, _, _, box in layout],
+        manual_review='请核对 制作/制作记录.md 中的播放、试听、事实及平台裁切结果')
     if covers and covers.get('landscape_cover'):
-        manifest['landscape_cover'] = sha256_file(args.copy.parent/covers['landscape_cover'])
-    save(args.out/'交付清单.json', manifest)
+        wide_path = copy_path.parent/covers['landscape_cover']
+        manifest['landscape_cover'] = sha256_file(wide_path)
+        manifest['landscape_cover_path'] = _rel(wide_path, episode)
+    save(out/'交付清单.json', manifest)
     if matched:
         print('技术检查通过。角色、动作、事实、音色与裁切仍需人工复核。')
     else:
         print('基础技术检查通过；旧渲染缺少成片指纹，未验证文件身份。仍需人工复核。')
 
 
+def _check_rel_file(episode, rel_path, expected_sha, label, errors, drift_bucket=None):
+    if not isinstance(rel_path, str) or not rel_path.strip() or Path(rel_path).is_absolute():
+        errors.append(f'{label} 须为非空相对路径：{rel_path!r}')
+        return
+    target = (episode/rel_path).resolve()
+    if not target.is_relative_to(episode) or not target.is_file():
+        errors.append(f'{label} 缺失或越界：{rel_path}')
+        return
+    if not isinstance(expected_sha, str) or not SHA256_RE.fullmatch(expected_sha):
+        errors.append(f'{label} 缺少有效 SHA-256 指纹：{rel_path}')
+        return
+    if sha256_file(target) != expected_sha:
+        bucket = errors if drift_bucket is None else drift_bucket
+        bucket.append(f'{label} 指纹不匹配：{rel_path}')
+
+
+def doctor(episode, stage='auto'):
+    episode = episode.resolve()
+    errors, warnings = [], []
+    if not episode.is_dir():
+        return dict(episode=episode.name, stage=stage, ok=False, errors=['期目录不存在'], warnings=[])
+    match = EPISODE_DIR_RE.match(episode.name)
+    ep_num = match[1] if match else None
+    if not match:
+        errors.append(f'期目录名不符合「第NN期-标题」（两位补零）：{episode.name}')
+
+    entries = sorted(p.name for p in episode.iterdir() if p.name != '.DS_Store')
+    extra = [name for name in entries if name not in ALLOWED_ROOT_ENTRIES]
+    if extra:
+        errors.append('期根存在规范外条目：' + '、'.join(extra))
+    if not (episode/'策划稿.md').is_file():
+        errors.append('缺少 策划稿.md')
+
+    if stage == 'auto':
+        if (episode/'发布'/'验收'/'交付清单.json').is_file():
+            stage = 'ready'
+        elif (episode/'制作').exists() or (episode/'发布').exists():
+            stage = 'producing'
+        else:
+            stage = 'draft'
+
+    archive_dir = episode/'归档'
+    for path in sorted(episode.rglob('*')):
+        if path.name == '.DS_Store':
+            continue
+        rel_str = path.relative_to(episode).as_posix()
+        if archive_dir.exists() and (path == archive_dir or archive_dir in path.parents):
+            continue
+        if path.is_symlink() and not path.resolve().is_relative_to(episode):
+            errors.append('禁止指向期目录外的软链接：' + rel_str)
+            continue
+        if path.is_file():
+            if path.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+                errors.append('禁止在期目录放置可执行脚本：' + rel_str)
+            elif re.fullmatch(r'plan-.*\.json', path.name):
+                errors.append('禁止在期目录放置临时计划文件：' + rel_str)
+
+    work = (episode/'制作').resolve()
+    pub = (episode/'发布').resolve()
+    prod_file = work/'production.json'
+    if prod_file.is_file() and ep_num:
+        try:
+            prod = json.loads(prod_file.read_text(encoding='utf8'))
+            if not isinstance(prod, dict):
+                errors.append('制作/production.json 必须是 JSON 对象')
+            else:
+                ep_id = prod.get('episode', '')
+                if not isinstance(ep_id, str) or not re.fullmatch(rf'ep{re.escape(ep_num)}(?:r\d+)?', ep_id):
+                    warnings.append(f'制作/production.json 的 episode={ep_id!r} 与期号 ep{ep_num} 不一致')
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append(f'无法解析 制作/production.json：{exc}')
+
+    if stage in ('producing', 'ready'):
+        if not work.is_dir():
+            errors.append('缺少 制作/ 目录')
+        else:
+            for item in ('project.json', 'assets', 'renders'):
+                if not (work/item).exists():
+                    errors.append('缺少 制作/' + item)
+            if not (work/'制作记录.md').is_file():
+                warnings.append('缺少 制作/制作记录.md')
+            for child in sorted(work.iterdir()):
+                if child.is_dir() and LOOSE_RENDER_RE.match(child.name):
+                    errors.append(f'渲染目录应移入 制作/renders/：制作/{child.name}')
+        if not pub.is_dir():
+            warnings.append('缺少 发布/ 目录')
+
+    if stage == 'ready':
+        required_ready = ('复盘分析.md', '制作/制作记录.md', '发布/发布文案.md',
+                          '发布/母版/film.mp4', '发布/母版/film.ass', '发布/母版/film.srt',
+                          '发布/母版/source.json', '发布/验收/交付清单.json')
+        for rel in required_ready:
+            if not (episode/rel).is_file():
+                errors.append('缺少必需交付文件：' + rel)
+
+        manifest = None
+        manifest_path = pub/'验收'/'交付清单.json'
+        if manifest_path.is_file():
+            try:
+                parsed = json.loads(manifest_path.read_text(encoding='utf8'))
+                if not isinstance(parsed, dict):
+                    errors.append('发布/验收/交付清单.json 必须是 JSON 对象')
+                else:
+                    manifest = parsed
+                    _check_rel_file(episode, manifest.get('master'), manifest.get('sha256'), '母版', errors)
+                    _check_rel_file(episode, manifest.get('copy_path'), manifest.get('copy'), '发布文案', errors)
+                    _check_rel_file(episode, manifest.get('cover_path'), manifest.get('cover'), '竖屏封面', errors)
+                    if 'landscape_cover_path' in manifest or 'landscape_cover' in manifest:
+                        _check_rel_file(episode, manifest.get('landscape_cover_path'),
+                                        manifest.get('landscape_cover'), '横屏封面', errors)
+                    rec_map = manifest.get('records')
+                    if not isinstance(rec_map, dict) or not rec_map:
+                        errors.append('交付清单.json 缺少有效的 records 映射')
+                    else:
+                        # Records may be appended with post-publish retrospectives; drift is warned, missing is an error.
+                        for rel, digest in rec_map.items():
+                            _check_rel_file(episode, rel, digest, f'过程记录({rel})', errors, drift_bucket=warnings)
+                    wm = manifest.get('watermarks', {})
+                    if not isinstance(wm, dict):
+                        errors.append('交付清单.json 的 watermarks 字段格式无效')
+                    else:
+                        wm_files = wm.get('files', {})
+                        if not isinstance(wm_files, dict):
+                            errors.append('交付清单.json 的 watermarks.files 字段格式无效')
+                        else:
+                            for rel, digest in wm_files.items():
+                                _check_rel_file(episode, rel, digest, f'平台版({rel})', errors)
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                errors.append(f'无法解析 发布/验收/交付清单.json：{exc}')
+
+        source_meta = pub/'母版'/'source.json'
+        if source_meta.is_file():
+            try:
+                meta = json.loads(source_meta.read_text(encoding='utf8'))
+                if not isinstance(meta, dict):
+                    errors.append('发布/母版/source.json 必须是 JSON 对象')
+                else:
+                    src_rel = meta.get('source_render')
+                    renders_root = (work/'renders').resolve()
+                    if not isinstance(src_rel, str) or not src_rel.strip() or Path(src_rel).is_absolute():
+                        errors.append(f'source.json 的 source_render 须为非空相对路径：{src_rel!r}')
+                    else:
+                        src_dir = (episode/src_rel).resolve()
+                        if not src_dir.is_dir() or not src_dir.is_relative_to(renders_root) or src_dir == renders_root:
+                            errors.append(f'母版来源渲染目录无效或越界：{src_rel}')
+                    meta_files = meta.get('files')
+                    if not isinstance(meta_files, dict) or set(meta_files) != set(MASTER_FILES):
+                        errors.append('source.json 的 files 必须精确包含 film.mp4、film.ass、film.srt')
+                    else:
+                        for name in MASTER_FILES:
+                            _check_rel_file(episode, f'发布/母版/{name}', meta_files[name], f'母版({name})', errors)
+                        if manifest is not None:
+                            if manifest.get('source_render') != src_rel:
+                                errors.append('交付清单.json 与 source.json 的 source_render 不一致')
+                            if manifest.get('sha256') != meta_files.get('film.mp4'):
+                                errors.append('交付清单.json 与 source.json 的母版指纹不一致')
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                errors.append(f'无法解析 发布/母版/source.json：{exc}')
+
+    return dict(episode=episode.name, stage=stage, ok=not errors, errors=errors, warnings=warnings)
+
+
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(required=True, dest='action')
+    commands.add_parser('init').add_argument('episode', type=Path)
     commands.add_parser('records').add_argument('root', type=Path)
     commands.add_parser('preflight').add_argument('project', type=Path)
+    stage_cmd = commands.add_parser('stage')
+    stage_cmd.add_argument('episode', type=Path)
+    stage_cmd.add_argument('render', type=Path)
     copy_cmd = commands.add_parser('copy')
     copy_cmd.add_argument('copy', type=Path)
     copy_cmd.add_argument('--require-landscape', action='store_true')
@@ -243,21 +557,33 @@ if __name__ == '__main__':
     art.add_argument('--ratio', choices=('9:16', '16:9'), default='9:16')
     art.add_argument('--y', type=int, default=None)
     check = commands.add_parser('audit')
-    check.add_argument('--project-root', type=Path)
+    check.add_argument('episode', type=Path)
+    check.add_argument('--card', type=Path, required=True)
+    check.add_argument('--render', type=Path)
     check.add_argument('--config', type=Path)
     check.add_argument('--require-landscape', action='store_true')
-    for key in ('render', 'copy', 'card', 'out'):
-        check.add_argument(key, type=Path)
+    doc = commands.add_parser('doctor')
+    doc.add_argument('episode', type=Path)
+    doc.add_argument('--stage', choices=('auto', 'draft', 'producing', 'ready'), default='auto')
     args = cli.parse_args()
     try:
-        if args.action == 'records':
+        if args.action == 'init':
+            init_episode(args.episode)
+        elif args.action == 'records':
             records(args.root, create=True)
         elif args.action == 'preflight':
             preflight(json.loads(args.project.read_text(encoding='utf8')))
+        elif args.action == 'stage':
+            print(json.dumps(stage_master(args.episode, args.render), ensure_ascii=False, indent=2))
         elif args.action == 'copy':
             check_copy(args.copy, require_landscape=args.require_landscape)
         elif args.action == 'cover':
             cover(args)
+        elif args.action == 'doctor':
+            result = doctor(args.episode, stage=args.stage)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            if not result['ok']:
+                raise SystemExit(1)
         else:
             audit(args)
     except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
