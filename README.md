@@ -32,6 +32,7 @@
 | `studio_reconcile` | 不调用模型 | 核对未确认的原页，按指纹认领图像或音频并补下载 |
 | `browser_tabs` | 不调用模型 | 查看槽位、占用任务及保护原因 |
 | `list_options` | 不调用模型 | 查看本机为该网页校准的可选参数 |
+| `browser_release_draw` | 不调用模型 | 用末次 request_id 核验并关闭非活动的已完成生图页，临时会话关闭后无法恢复 |
 | `browser_close` | 不调用模型 | 全部任务结束后关闭独立 Chrome |
 
 ## 快速开始：先生成一句语音
