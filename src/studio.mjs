@@ -1,5 +1,6 @@
 import { ProviderError, isSafeError } from './errors.mjs';
-import { TabSlots, tabIdentity } from './tab-slots.mjs';
+import { TabCapacity, TabSlots, tabIdentity } from './tab-slots.mjs';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { mkdir, realpath, stat, lstat, readFile, writeFile, link, rm, rmdir, mkdtemp } from 'node:fs/promises';
@@ -17,6 +18,11 @@ import { artifactLimit, publishArtifact } from './artifact.mjs';
 
 const TIME = 7000;
 const READY_TIME = 45000;
+const SHA256_FRAME = /^([a-f0-9]{64})\.(?:jpe?g|png|webp)$/;
+function matchesSha256Filename(file) {
+  const m = SHA256_FRAME.exec(file?.name ?? '');
+  return Boolean(m && Buffer.isBuffer(file?.buffer) && createHash('sha256').update(file.buffer).digest('hex') === m[1]);
+}
 const isTransientNavError = (error) => /Execution context was destroyed|Cannot find context|frame was detached/i.test(error?.message ?? '');
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
@@ -24,6 +30,26 @@ const isTimeoutError = (error) => error?.name === 'TimeoutError' || /timeout/i.t
 function wrapStepError(error, fallback) {
   if (error instanceof ProviderError || isSafeError(error)) return error;
   return new Error(isTimeoutError(error) ? `${fallback}超时。` : `${fallback}失败。`, {cause: error});
+}
+async function captureDebugScreenshot(root, page, jobId, stageName) {
+  if (!root || !page || page.isClosed?.() || typeof page.screenshot !== 'function') return null;
+  try {
+    const dir = join(root, 'debug');
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const safe = (s) => String(s ?? 'unknown').replace(/[^\w-]+/g, '_').slice(0, 64) || 'unknown';
+    const file = join(dir, `${safe(jobId)}-${safe(stageName)}-${Date.now()}.png`);
+    await page.screenshot({ path: file, timeout: 4000 });
+    return file;
+  } catch {
+    return null;
+  }
+}
+function attachDebugShot(error, shotPath) {
+  if (!shotPath || !error || error instanceof TabCapacity || typeof error.message !== 'string' || error.message.includes('现场截图：')) return error;
+  const opts = error.cause !== undefined ? { cause: error.cause } : undefined;
+  if (error instanceof ProviderError) return new ProviderError(error.code, `${error.message.replace(/\r?\n/g, ' ')}（现场截图：${shotPath}）`, opts);
+  if (isSafeError(error)) return new Error(`${error.message.replace(/\r?\n/g, ' ')}（现场截图：${shotPath}）`, opts);
+  return new Error(`网页控件或浏览器操作未完成，请检查当前页面。（现场截图：${shotPath}）`, { cause: error });
 }
 async function withSafeError(fn, fallback) {
   try { return await fn(); }
@@ -851,9 +877,11 @@ export class Studio {
     const r=flowRecipe(this.config,job.kind,args,plan);
     if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
     const [input]=await uploadFiles(this.root,!recovery && args.start_frame?[args.start_frame]:[]);
-    const frame=input && {...input,name:job.id+extname(input.name)};
+    const frame=input && {...input,name:matchesSha256Filename(input)?input.name:job.id+extname(input.name)};
     const key='flow:'+r.url;
-    stage('browser');
+    let lastStage='browser';
+    const trackStage=name=>{ lastStage=name; stage(name); };
+    trackStage('browser');
     const context=await this.browserContext();
     let page=this.pages.get(key);
     if (!page || page.isClosed()) {
@@ -861,20 +889,28 @@ export class Studio {
       // Never evict a different session merely to open the configured Flow project.
       page=await context.newPage(); this.pages.set(key,page);
     }
-    await context.focusWindow?.();
-    await page.bringToFront();
-    if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
-    const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
-      afterSubmit:()=>this.recordSubmit('Flow'),
-      protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
-      frame,
-      saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,false,{recoveryFile}),
-      saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true,{recoveryFile}),
-    });
-    if (this.context===context && context.reclaimPage) {
-      context.reclaimPage(page);this.pages.set(key,page);
+    try {
+      await context.focusWindow?.();
+      await page.bringToFront();
+      if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+      const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage:trackStage,signal:this.stop.signal,
+        afterSubmit:()=>this.recordSubmit('Flow'),
+        protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
+        frame,
+        saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,false,{recoveryFile}),
+        saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true,{recoveryFile}),
+      });
+      if (this.context===context && context.reclaimPage) {
+        context.reclaimPage(page);this.pages.set(key,page);
+      }
+      return result;
+    } catch (error) {
+      if (!this.stop.signal.aborted) {
+        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage);
+        throw attachDebugShot(error,shot);
+      }
+      throw error;
     }
-    return result;
   }
   async run(job,args,plan,db,markSubmitted,stage,confirmResult) {
     if (flowKinds.includes(job.kind)) return this.runFlowJob(job,args,plan,markSubmitted,stage,confirmResult);
@@ -907,10 +943,13 @@ export class Studio {
       }
       if (new Set(files.map(file=>file.name)).size!==files.length) throw new Error('参考图文件名重复。');
     }
-    stage('browser');
+    let lastStage='browser';
+    const trackStage=name=>{ lastStage=name; stage(name); };
+    trackStage('browser');
     const {context,page,row}=await this.sessionPage(job,key,prior,r,previous?.id);
-    await waitForReady(page,r,job.kind,this.stop.signal,false,!prior);
-    stage('prepare');
+    try {
+      await waitForReady(page,r,job.kind,this.stop.signal,false,!prior);
+      trackStage('prepare');
     await verifyModel(page,r,job.kind);
     await setThinking(page,r);
     await openEditor(page,r,job.kind,this.stop.signal);
@@ -1041,7 +1080,7 @@ export class Studio {
     const pending=isDiscuss ? undefined : {url:submissionUrl,epoch:row.epoch,tabId,lease:row.lease,
       beforeResult,oldAudioKey:oldAudio?.key,optionSnapshot};
     markSubmitted(undefined,row,pending);
-    stage('generate');
+    trackStage('generate');
     let generationError,deniedAt,rerunAt;
     const denied=new ProviderError('MODEL_ACCESS_DENIED','模型请求被拒绝，请检查当前账号和项目权限。');
     const onResponse=response=>{
@@ -1202,7 +1241,7 @@ export class Studio {
                 return {...output,text:value,...thinking,browserResult};
               }
               confirmResult(browserResult);
-              stage('download');
+              trackStage('download');
               return {...output,...await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey),browserResult};
             }
           }
@@ -1214,6 +1253,13 @@ export class Studio {
       throw new Error('提交后等候超时；请在网页核对，勿重复提交。');
     } finally {
       page.off?.('response',onResponse);
+    }
+    } catch (error) {
+      if (!this.stop.signal.aborted) {
+        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage);
+        throw attachDebugShot(error,shot);
+      }
+      throw error;
     }
   }
 }

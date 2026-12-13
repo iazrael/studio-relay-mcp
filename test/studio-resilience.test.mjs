@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JobQueue } from '../src/queue.mjs';
+import { acquire } from '../src/store.mjs';
 import { config, png } from './fixture.mjs';
 import { launchDouble } from './double.mjs';
 
@@ -442,4 +443,95 @@ test('提交前先激活浏览器窗口焦点并用拟人化鼠标移动轨迹�
   const res = await runDraw('human-focus-click');
   assert.equal(res.status, 'complete', res.error);
   assert.deepEqual(trace.slice(-7), ['focusWindow', 'bringToFront', 'scroll', 'move:8', 'move:16', 'down', 'up']);
+});
+
+test('failure on open page captures debug screenshot and appends path without masking error', async t => {
+  const { home, browser, runDraw } = await setupHarness(t);
+  let shotTarget = null;
+  const create = browser.newPage;
+  browser.newPage = () => {
+    const page = create();
+    page.screenshot = async ({ path: out }) => {
+      shotTarget = out;
+      await writeFile(out, Buffer.from(png, 'base64'));
+    };
+    const origLocator = page.locator.bind(page);
+    page.locator = selector => {
+      if (selector.startsWith('mat-dialog-container')) return dialogLocator(() => [{ text: 'Something went wrong', buttons: [] }], selector);
+      return origLocator(selector);
+    };
+    return page;
+  };
+  const res = await runDraw('debug-shot-on-fail');
+  assert.equal(res.status, 'blocked');
+  assert.match(res.error, /现场截图：/);
+  assert.ok(shotTarget, 'should invoke page.screenshot');
+  const files = await readdir(join(home, 'debug'));
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^debug-shot-on-fail-browser-\d+\.png$/);
+});
+
+test('failure screenshot downgrades non-safe errors and never masks original error when screenshot fails', async t => {
+  const { home, browser, runDraw } = await setupHarness(t);
+  const create = browser.newPage;
+  let mode = 'raw-error';
+  browser.newPage = () => {
+    const page = create();
+    page.screenshot = async ({ path: out }) => {
+      if (mode === 'shot-crash') throw new Error('Target crashed during screenshot');
+      await writeFile(out, Buffer.from(png, 'base64'));
+    };
+    if (mode === 'raw-error') {
+      page.evaluate = async () => { throw new Error('page.evaluate: Target closed\nCall log: secret-internal-detail'); };
+    }
+    const origLocator = page.locator.bind(page);
+    if (mode === 'shot-crash') {
+      page.locator = selector => selector.startsWith('mat-dialog-container')
+        ? dialogLocator(() => [{ text: 'Something went wrong', buttons: [] }], selector)
+        : origLocator(selector);
+    } else {
+      page.locator = selector => selector.startsWith('mat-dialog-container')
+        ? dialogLocator(() => [], selector)
+        : origLocator(selector);
+    }
+    return page;
+  };
+  const rawRes = await runDraw('raw-err-downgrade');
+  assert.equal(rawRes.status, 'blocked');
+  assert.match(rawRes.error, /网页控件或浏览器操作未完成/);
+  assert.match(rawRes.error, /现场截图：/);
+  assert.doesNotMatch(rawRes.error, /Target closed|Call log|secret-internal-detail/);
+  const files = await readdir(join(home, 'debug'));
+  assert.ok(files.some(f => f.startsWith('raw-err-downgrade-')));
+
+  mode = 'shot-crash';
+  const crashRes = await runDraw('shot-crash-keep-cause');
+  assert.equal(crashRes.status, 'blocked');
+  assert.doesNotMatch(crashRes.error, /Target crashed during screenshot/);
+  assert.doesNotMatch(crashRes.error, /现场截图：/);
+});
+
+test('store acquire reports holder PID status on server.lock conflict and ignores invalid PIDs', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-lock-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const release = acquire(root);
+  try {
+    assert.throws(() => acquire(root), err => {
+      assert.match(err.message, /server\.lock/);
+      assert.match(err.message, new RegExp(`持锁 PID ${process.pid} 运行中`));
+      return true;
+    });
+  } finally {
+    release();
+  }
+  await writeFile(join(root, 'server.lock'), '999999');
+  assert.throws(() => acquire(root), /PID 999999 已不存在/);
+  for (const invalid of ['0', 'abc', '999999999999', '-5']) {
+    await writeFile(join(root, 'server.lock'), invalid);
+    assert.throws(() => acquire(root), err => {
+      assert.match(err.message, /server\.lock/);
+      assert.doesNotMatch(err.message, /运行中|已不存在/);
+      return true;
+    });
+  }
 });

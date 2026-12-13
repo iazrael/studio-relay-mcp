@@ -302,5 +302,32 @@ class WatermarkTest(unittest.TestCase):
                          ['a.mp4', 'b.mp4', 'c.mp4', 'd.mp4'])
 
 
+class CoverHelperTest(unittest.TestCase):
+    def test_cover_force_and_auto_font(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            img = root/'base.jpg'
+            release.Image.new('RGB', (1080, 1920), '#204060').save(img)
+            out = root/'preview'
+            explicit = root/'custom.ttf'
+            self.assertEqual(release.resolve_cover_font(explicit), explicit)
+            with patch.object(release, 'COVER_FONT_CANDIDATES', (root/'missing.ttc',)):
+                with self.assertRaisesRegex(ValueError, '未找到默认中文字体'):
+                    release.resolve_cover_font(Path('auto'))
+            font = release.resolve_cover_font(Path('auto'))
+            self.assertTrue(font.is_file())
+            args = SimpleNamespace(image=img, font=Path('auto'), out=out,
+                                   lines=['戴着金属手套', '真的打不出响指'],
+                                   ratio='9:16', y=1180, force=False)
+            release.cover(args)
+            self.assertTrue((out/'封面.jpg').is_file())
+            with self.assertRaises(FileExistsError):
+                release.cover(args)
+            args.force = True
+            args.y = 1100
+            release.cover(args)
+            self.assertTrue((out/'裁切-1080.jpg').is_file())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -85,6 +85,23 @@ def check_copy(file, require_landscape=False):
     return dict(cover=match[1], landscape_cover=landscape[1] if landscape else None)
 
 
+COVER_FONT_CANDIDATES = (
+    Path('/System/Library/Fonts/STHeiti Medium.ttc'),
+    Path('/System/Library/Fonts/Hiragino Sans GB.ttc'),
+    Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'),
+    Path('/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc'),
+)
+
+
+def resolve_cover_font(font_arg):
+    if str(font_arg).lower() == 'auto':
+        for candidate in COVER_FONT_CANDIDATES:
+            if candidate.is_file():
+                return candidate
+        raise ValueError('未找到默认中文字体，请显式传入字体路径')
+    return font_arg
+
+
 def cover(args):
     require(1 <= len(args.lines) <= 2 and all(s.strip() and len(s) <= 12 for s in args.lines), '标题需一至两行，每行最多十二字')
     ratio = getattr(args, 'ratio', '9:16')
@@ -95,6 +112,7 @@ def cover(args):
     y_arg = getattr(args, 'y', None)
     y = (200 if wide else 540) if y_arg is None else y_arg
     require(100 <= y <= max_y, f'--y 须在 100..{max_y} 之间')
+    font_path = resolve_cover_font(args.font)
     with Image.open(args.image) as source:
         prepared = ImageOps.exif_transpose(source).convert('RGB')
         if wide:
@@ -103,11 +121,11 @@ def cover(args):
     draw = ImageDraw.Draw(image)
     max_size, span, limit, step = (130, 1180, 1240, 148) if wide else (135, 925, 970, 153)
     for i, line in enumerate(args.lines):
-        font = ImageFont.truetype(str(args.font), min(max_size, span//len(line)))
+        font = ImageFont.truetype(str(font_path), min(max_size, span//len(line)))
         require(draw.textlength(line, font=font) <= limit, '标题过宽')
         draw.text((size[0]//2, y+i*step), line, font=font, anchor='mm', stroke_width=9,
                   stroke_fill='#102340', fill='#ffde47' if i else 'white')
-    args.out.mkdir(parents=True)
+    args.out.mkdir(parents=True, exist_ok=bool(getattr(args, 'force', False)))
     if wide:
         image.save(args.out/'封面-横屏.jpg', quality=96)
         image.resize((480, 270), Image.Resampling.LANCZOS).save(args.out/'缩略图-横屏.jpg', quality=92)
@@ -556,6 +574,7 @@ if __name__ == '__main__':
     art.add_argument('lines', nargs='+')
     art.add_argument('--ratio', choices=('9:16', '16:9'), default='9:16')
     art.add_argument('--y', type=int, default=None)
+    art.add_argument('--force', action='store_true')
     check = commands.add_parser('audit')
     check.add_argument('episode', type=Path)
     check.add_argument('--card', type=Path, required=True)

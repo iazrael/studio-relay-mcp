@@ -30,14 +30,16 @@ function checkVideo(path) {
 }
 
 export function batchOptions(count) {
-  const {values,positionals}=parseArgs({options:{'batch-size':{type:'string'}},allowPositionals:true});
-  const size=values['batch-size'];
+  const {values,positionals}=parseArgs({options:{'batch-size':{type:'string'},'cooldown-ms':{type:'string'}},allowPositionals:true});
+  const size=values['batch-size'], cooldown=values['cooldown-ms'];
   if(positionals.length!==count || (size!==undefined && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(Number(size)))))
     throw new Error('请检查命令参数，--batch-size 需为正整数。');
-  return {positionals,batchSize:size===undefined?undefined:Number(size)};
+  if(cooldown!==undefined && (!/^\d+$/.test(cooldown) || !Number.isSafeInteger(Number(cooldown)) || Number(cooldown)>2147483647))
+    throw new Error('请检查命令参数，--cooldown-ms 需为非负整数（上限 2147483647）。');
+  return {positionals,batchSize:size===undefined?undefined:Number(size),cooldownMs:cooldown===undefined?undefined:Number(cooldown)};
 }
 
-export async function batch(project,call,inputs=join(root,'inputs'),batchSize=Infinity) {
+export async function batch(project,call,inputs=join(root,'inputs'),batchSize=Infinity,cooldownMs=undefined) {
   const dir=dirname(realpathSync(project)), shots=read(project).shots;
   if(!Array.isArray(shots) || !shots.length) throw new Error('缺少 shots。');
   const jobs=join(dir,'jobs');
@@ -90,12 +92,16 @@ export async function batch(project,call,inputs=join(root,'inputs'),batchSize=In
     }
     const job=await runBatchJob(args,prev,async(name,input)=>{
       if(name==='flow_video') {
-        if(submitted) await sleep(5000);
         submitted++;
         if(!prev) writeFileSync(record,JSON.stringify({args}),{flag:'wx'});
       }
       return call(name,input);
-    },{checkOutput:async(result,receipt)=>{
+    },{beforeSubmit:async()=>{
+      if(submitted) {
+        const delay=cooldownMs ?? (12000+Math.floor(Math.random()*8000));
+        if(delay>0) await sleep(delay);
+      }
+    },checkOutput:async(result,receipt)=>{
       const actual=await artifactFingerprint(result?.path,{mp4:true});
       const expected=result?.sha256 ?? receipt.sha256;
       return Boolean(actual && (!expected || actual.sha256===expected));
@@ -113,7 +119,7 @@ export async function batch(project,call,inputs=join(root,'inputs'),batchSize=In
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {positionals:[project],batchSize}=batchOptions(1);
+  const {positionals:[project],batchSize,cooldownMs}=batchOptions(1);
   const client=new Client({name:'video-director',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],
@@ -122,7 +128,7 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       const r=await client.callTool({name,arguments:args});
       if(r.isError || !r.structuredContent) throw new Error(r.structuredContent?.error??'MCP 调用失败，请检查原任务。');
       return r.structuredContent;
-    },undefined,batchSize);
+    },undefined,batchSize,cooldownMs);
     if(result?.paused) process.exitCode=3;
   } finally { await client.close(); }
 }

@@ -174,7 +174,7 @@ export async function syncVideoIds(input,dir,call) {
   return changes;
 }
 
-export async function videoBatch(dir,rows,call,batchSize) {
+export async function videoBatch(dir,rows,call,batchSize,cooldownMs) {
   const project=join(dir,'project.json'),base=realpathSync(dir)+sep;
   if(rows.some(row=>row.review!=='approved')) throw new Error('请先完成配音和首帧审核。');
   const frames=new Map(rows.filter(row=>row.video_id).map(row=>[row.video_id,row]));
@@ -190,12 +190,12 @@ export async function videoBatch(dir,rows,call,batchSize) {
   if(!shots.length || frames.size) throw new Error('视频镜头清单不完整。');
   const release=fileURLToPath(new URL('./release.py',import.meta.url));
   execFileSync('python3',['-B',release,'preflight',project]);
-  return batch(project,call,undefined,batchSize);
+  return batch(project,call,undefined,batchSize,cooldownMs);
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {positionals:[mode,path],batchSize}=batchOptions(2);
-  if(mode!=='video' && batchSize!==undefined) throw new Error('--batch-size 仅适用于 video。');
+  const {positionals:[mode,path],batchSize,cooldownMs}=batchOptions(2);
+  if(mode!=='video' && (batchSize!==undefined || cooldownMs!==undefined)) throw new Error('--batch-size 和 --cooldown-ms 仅适用于 video。');
   const client=new Client({name:'production',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     const plan=read(path);
@@ -213,7 +213,7 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
       const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed);
       console.log(JSON.stringify(rows,null,2));
-      if(mode==='video' && (await videoBatch(dir,rows,call,batchSize))?.paused) process.exitCode=3;
+      if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs))?.paused) process.exitCode=3;
       if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
     }
   } finally { await client.close(); }

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 // Never retry an ambiguous submit. A previous record always goes through job_status first.
-export async function runBatchJob(args,previous,call,{now=()=>performance.now(),wait=sleep,checkOutput}={}) {
+export async function runBatchJob(args,previous,call,{now=()=>performance.now(),wait=sleep,checkOutput,beforeSubmit}={}) {
   const {request_id}=args;
   const timeout=()=>new Error(request_id+' 等待超时。未取消、未重发，请先用 job_status 核对原号。');
   const invoke=async(name,input,remaining=60000)=>{
@@ -16,13 +16,19 @@ export async function runBatchJob(args,previous,call,{now=()=>performance.now(),
     } finally { clearTimeout(timer); }
   };
   const status=remaining=>invoke('job_status',{request_id,expected_flow:args},remaining);
-  let job=previous?await status():await invoke('flow_video',args);
+  let job;
+  if(previous) job=await status();
+  else {
+    await beforeSubmit?.();
+    job=await invoke('flow_video',args);
+  }
   let downloadRequested=false;
   if(previous && job.status==='paused') {
     // A completed receipt must never become a new generation, even with a restored DB.
-    if(job.resume_action==='submit_same_request' && !previous.clip_id && !previous.sha256)
+    if(job.resume_action==='submit_same_request' && !previous.clip_id && !previous.sha256) {
+      await beforeSubmit?.();
       job=await invoke('flow_video',args);
-    else if(job.resume_action==='job_retry_download') {
+    } else if(job.resume_action==='job_retry_download') {
       downloadRequested=true;
       job=await invoke('job_retry_download',{request_id});
     } else throw new Error(request_id+' 恢复证据矛盾，请检查原任务。');

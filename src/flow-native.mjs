@@ -24,8 +24,8 @@ async function one(p,s,timeout=wait,label=s) {
   if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+label+'。');
   return loc;
 }
-async function moveMouseTo(el,timeout=wait) {
-  const page=typeof el?.page==='function'?el.page():null;
+async function moveMouseTo(el,timeout=wait,pageOverride=null) {
+  const page=pageOverride ?? (typeof el?.page==='function'?el.page():null);
   if(!page || typeof page.mouse?.move!=='function' || typeof el.boundingBox!=='function') return null;
   if(typeof el.scrollIntoViewIfNeeded==='function') await el.scrollIntoViewIfNeeded({timeout});
   const box=await el.boundingBox({timeout});
@@ -41,18 +41,19 @@ async function moveMouseTo(el,timeout=wait) {
   return {page,x,y};
 }
 async function click(el,label='控件',timeout=wait,opts={}) {
+  const {page:pageOverride,...clickOpts}=opts;
   try {
-    const hit=await moveMouseTo(el,timeout);
+    const hit=await moveMouseTo(el,timeout,pageOverride);
     if(hit && typeof hit.page.mouse?.down==='function') {
       const box=await el.boundingBox({timeout});
       if(box && hit.x>=box.x && hit.x<=box.x+box.width && hit.y>=box.y && hit.y<=box.y+box.height) {
-        await hit.page.mouse.down({button:opts.button??'left'});
+        await hit.page.mouse.down({button:clickOpts.button??'left'});
         await sleep(45+Math.floor(Math.random()*40));
-        await hit.page.mouse.up({button:opts.button??'left'});
+        await hit.page.mouse.up({button:clickOpts.button??'left'});
         return;
       }
     }
-    return await el.click({timeout,...opts});
+    return await el.click({timeout,...clickOpts});
   } catch (error) { throw new Error(`Flow 点击失败：${label}。`,{cause:error}); }
 }
 async function dblclick(el,label='素材卡片',timeout=wait) {
@@ -98,6 +99,14 @@ const platformNotices=[
   [/too many requests|rate limit|quota exceeded|速率限制|配额不足/i,'QUOTA_OR_RATE_LIMIT','Flow 显示配额或速率限制。'],
   [/Not enough credits|额度不足/i,'CREDITS_INSUFFICIENT','Flow 显示额度提示，请在网页核对。'],
 ];
+const contentRejections=[
+  /third-party content providers|violat(?:e|es|ed|ing|ion)\s+[\w\s-]*polic|can'?t generate the video|couldn'?t generate|unable to generate|you will be refunded/i,
+];
+const sha256Frame=/^([a-f0-9]{64})\.(?:jpe?g|png|webp)$/;
+function matchesSha256Frame(file) {
+  const m=sha256Frame.exec(file?.name ?? '');
+  return Boolean(m && Buffer.isBuffer(file?.buffer) && createHash('sha256').update(file.buffer).digest('hex')===m[1]);
+}
 async function checkBlocker(page) {
   // 历史失败卡不应阻断已确认素材的补下载。生成时单独检查本轮新卡。
   const notices=vis(page,blocker+', [role="alert"]:not(flow-video-tile *), [role="status"]:not(flow-video-tile *)');
@@ -191,15 +200,19 @@ async function attachFrame(page,file,signal) {
   try { await picker.waitFor({timeout:panelWait}); }
   catch (error) { throw new Error('Flow 等待首帧选择弹窗超时。',{cause:error}); }
   const option=picker.getByRole('option',{name:file.name,exact:true});
-  if(await option.count()) throw new Error('Flow 项目已有同名首帧，请使用唯一的文件名。');
-  const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),'上传首帧按钮',panelWait)]);
-  await chooser.setFiles(file,{timeout:panelWait});
-  await until(async()=>{
-    await checkBlocker(page);
-    const count=await option.count();
-    if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
-    return count===1;
-  },{timeoutMs:60000,signal,error:'Flow 未显示本轮上传的首帧。'});
+  const existing=await option.count();
+  if(existing>1) throw new Error('Flow 项目已有多个同名首帧，无法唯一定位。');
+  if(existing===1 && !matchesSha256Frame(file)) throw new Error('Flow 项目已有同名首帧，请使用唯一的文件名。');
+  if(existing===0) {
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),'上传首帧按钮',panelWait)]);
+    await chooser.setFiles(file,{timeout:panelWait});
+    await until(async()=>{
+      await checkBlocker(page);
+      const count=await option.count();
+      if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
+      return count===1;
+    },{timeoutMs:60000,signal,error:'Flow 未显示本轮上传的首帧。'});
+  }
   if(await option.getAttribute('aria-selected')!=='true') await click(option,'上传的首帧选项',panelWait);
   await until(async()=>await option.getAttribute('aria-selected')==='true',{error:'Flow 未选中上传的首帧。'});
   await click(button(picker,'Add to prompt'),'添加到提示词按钮',panelWait);
@@ -358,6 +371,10 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
     const next=cards.filter(row=>!originalCards.has(row.image));
     for(const [pattern,code,message] of platformNotices) {
       if(next.some(row=>pattern.test(row.body))) throw new ProviderError(code,message);
+    }
+    const rejected=next.find(row=>contentRejections.some(re=>re.test(row.body)));
+    if(rejected) {
+      throw new Error('Flow 拒绝生成该视频（策略或生成拦截）：'+compact(rejected.body).slice(0,220));
     }
     if(tag) return next.length && !next.some(pendingCard) ? next : null;
     if(next.length>1) throw new Error('Flow 出现多个新结果。');
@@ -689,10 +706,10 @@ async function cutOutside(page,r,sceneId,at,total,side,signal) {
   const dropped=await parts.clips[removeIndex].elementHandle({timeout:wait});
   const retained=await parts.clips[1-removeIndex].elementHandle({timeout:wait});
   try {
-    await dropped.click({timeout:wait});
+    await click(dropped,'待删片段',wait,{page});
     await until(()=>dropped.evaluate(e=>e.isConnected && e.closest('.clip')?.classList.contains('selected')),
       {timeoutMs:3000,signal,error:'Flow 未选中裁剪副本内应移除的片段。'});
-    await dropped.click({button:'right',timeout:wait});
+    await click(dropped,'待删片段右键菜单',wait,{button:'right',page});
     const menu=vis(page,'[role="menuitem"]').filter({hasText:/^(?:delete\s*)?Delete$/i});
     await menu.first().waitFor({timeout:wait});
     if(await menu.count()!==1 || nativeRoute(page,r,'scene')!==sceneId ||

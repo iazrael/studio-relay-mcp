@@ -1,7 +1,9 @@
 import test,{after,before} from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { flowPlan, flowRecipe, flowUrl, runFlow } from '../src/flow.mjs';
+import { ProviderError } from '../src/errors.mjs';
 
 const url='https://flow.google.com/project/dedicated-test';
 const opts=Object.fromEntries(['mode','model','aspect_ratio','duration','outputs','resolution'].map(key=>[key,{type:'select',control:'#'+key}]));
@@ -281,6 +283,9 @@ async function nativeScenario(opts,kind,input,testFn){
           };
           ${opts.drift?`editor.addEventListener('input',()=>{st.model='Veo 3.1 - Quality';syncSettings();});`:''}
           startbtn.onclick=()=>{picker.style.display='block';};
+          for(const o of optlist.children){
+            o.onclick=()=>{for(const x of optlist.children) x.setAttribute('aria-selected','false'); o.setAttribute('aria-selected','true');};
+          }
           upbtn.onclick=()=>{filein.click();};
           filein.onchange=()=>{
             const f=filein.files[0]; if(!f) return;
@@ -297,6 +302,12 @@ async function nativeScenario(opts,kind,input,testFn){
             const res=await fetch('/__api/generate',{method:'POST',body:JSON.stringify({prompt:p})});
             const added=await res.json();
             if(${!!opts.recycled}) videos.replaceChildren();
+            if(${JSON.stringify(opts.rejectCard??'')}) {
+              const tile=document.createElement('flow-grid-tile-container');
+              tile.innerHTML='<flow-video-tile><div class="error-text">'+${JSON.stringify(opts.rejectCard??'')}+'</div></flow-video-tile>';
+              videos.prepend(tile);
+              return;
+            }
             for(const v of added){
               const tile=document.createElement('flow-grid-tile-container'); tile.dataset.vid=v.id;
               tile.innerHTML='<flow-video-tile><img src="'+v.img+'"><span>50%</span></flow-video-tile>';
@@ -393,6 +404,40 @@ browserTest('native video refuses existing draft, duplicate frame, blocker, and 
       assert.equal(state.clicks,0); assert.ok(!trace.includes('marked'));
     });
   }
+});
+
+browserTest('native video reuses existing SHA-256 start frame only when content hash matches',async()=>{
+  const realSha=createHash('sha256').update(tinyPng).digest('hex')+'.png';
+  await nativeScenario({duplicateFrame:true,frameName:realSha},'flow_video',nativeArgs,async({run,state,page})=>{
+    let filechooserOpened=false;
+    page.on('filechooser',()=>{filechooserOpened=true;});
+    const out=await run();
+    assert.equal(out.clip_id,'clip-new');
+    assert.equal(filechooserOpened,false);
+    assert.equal(state.clicks,1);
+    assert.equal(state.downloads,1);
+  });
+  const fakeSha='a'.repeat(64)+'.png';
+  await nativeScenario({duplicateFrame:true,frameName:fakeSha},'flow_video',nativeArgs,async({run,state})=>{
+    await assert.rejects(run,/同名首帧/);
+    assert.equal(state.clicks,0);
+  });
+});
+
+browserTest('native video fast-fails on Veo third-party IP rejection without pausing platform',()=>{
+  const rejection="I can't generate the video you requested right now due to interests of third-party content providers. Please edit your prompt and try again. You will be refunded";
+  return nativeScenario({rejectCard:rejection},'flow_video',nativeArgs,async({run,state})=>{
+    let submittedAt=0;
+    await assert.rejects(()=>run({markSubmitted:()=>{submittedAt=Date.now();}}),err=>{
+      assert.ok(!(err instanceof ProviderError),'single-shot IP rejection must not pause provider');
+      assert.match(err.message,/策略或生成拦截/);
+      assert.match(err.message,/third-party content providers/);
+      return true;
+    });
+    assert.ok(submittedAt>0 && Date.now()-submittedAt<5000,'should fail fast after submit instead of waiting full timeout');
+    assert.equal(state.clicks,1);
+    assert.equal(state.downloads,0);
+  });
 });
 
 browserTest('native video refuses wrong receipt, multiple results, and mismatched download resolution',async()=>{

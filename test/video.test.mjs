@@ -265,3 +265,25 @@ test('视频批次只计算新提交，已完成镜头不占下一批名额',{sk
   await run();
   assert.deepEqual(calls,['a','b']);
 });
+
+test('视频批次支持 --cooldown-ms 参数与零间隔/正间隔多镜执行',{skip:!filters},async t=>{
+  const path=workspace(t), project=path('project.json'), source=path('clip.mp4');
+  clip(source);
+  const shots=['c1','c2'].map(id=>({id,source:'assets/'+id+'.mp4',
+    flow:{request_id:id,prompt:id,model:'Lite',duration_seconds:8,aspect_ratio:'9:16'}}));
+  writeFileSync(project,JSON.stringify({shots}));
+  const calls=[];
+  const start=Date.now();
+  await batch(project,async(name,args)=>{
+    calls.push(args.request_id);
+    return {job_id:args.request_id,kind:'flow_video',status:'complete',result:{path:source,clip_id:args.request_id}};
+  },path('inputs'),Infinity,0);
+  assert.deepEqual(calls,['c1','c2']);
+  assert.ok(Date.now()-start<5000,'cooldownMs=0 should not sleep 12-20s');
+
+  const path2=workspace(t), project2=path2('project.json');
+  writeFileSync(project2,JSON.stringify({shots}));
+  const t2=Date.now();
+  await batch(project2,async(name,args)=>({job_id:args.request_id,kind:'flow_video',status:'complete',result:{path:source,clip_id:args.request_id}}),path2('inputs'),Infinity,80);
+  assert.ok(Date.now()-t2>=65,'cooldownMs=80 should delay second submission');
+});

@@ -1,7 +1,32 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, openSync, writeFileSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, openSync, readFileSync, writeFileSync, closeSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+
+function lockHolderInfo(file) {
+  try {
+    const raw = readFileSync(file, 'utf8').trim();
+    if (!/^[1-9]\d*$/.test(raw)) return '';
+    const pid = Number(raw);
+    if (!Number.isSafeInteger(pid) || pid > 2147483647) return '';
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') return `（锁文件记录 PID ${pid} 已不存在，可能为上次异常退出残留）`;
+      if (err?.code !== 'EPERM') return '';
+    }
+    let detail = '';
+    try {
+      detail = execFileSync('ps', ['-p', String(pid), '-o', 'lstart=,comm='], {
+        encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim().replace(/\s+/g, ' ').slice(0, 140);
+    } catch {}
+    return detail ? `（持锁 PID ${pid} 运行中：${detail}）` : `（持锁 PID ${pid} 运行中）`;
+  } catch {
+    return '';
+  }
+}
 
 export function acquire(root) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -10,7 +35,7 @@ export function acquire(root) {
   try { fd = openSync(file, 'wx', 0o600); }
   catch (err) {
     if (err.code !== 'EEXIST') throw err;
-    throw new Error('实例已在运行或上次异常退出。确认原实例已停止后，再删除 .studio/server.lock。');
+    throw new Error('实例已在运行或上次异常退出。确认原实例已停止后，再删除 .studio/server.lock。' + lockHolderInfo(file));
   }
   writeFileSync(fd, String(process.pid));
   closeSync(fd);
