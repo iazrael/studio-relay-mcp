@@ -1,3 +1,4 @@
+import { Studio } from '../src/studio.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -8,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { JobQueue } from '../src/queue.mjs';
+
+// 缩短等待，仍验证实际点击之间的间隔。
+Studio.submitIntervalMs=1000;
 
 const origin='https://aistudio.google.com';
 function fixtureScript() {
@@ -22,6 +26,7 @@ function fixtureScript() {
     const value=promptBox.value;
     if (!value) return;
     window.testClicks=(window.testClicks||0)+1;
+    window.clickedAt=performance.now();
     window.testInput=value;
     promptBox.value='';
     add('div','user',value,historyList);
@@ -38,7 +43,13 @@ function fixtureScript() {
         setTimeout(()=>add('div','output','今日新鲜出炉',result),400);
         setTimeout(()=>{retry.style.pointerEvents='auto';},850);
       }
+      if(value.includes('替换按钮')) setTimeout(()=>{
+        const replacement=retry.cloneNode(true);
+        replacement.onclick=retry.onclick;
+        retry.replaceWith(replacement);
+      },500);
       retry.onclick=()=>{
+        window.rerunDelay=performance.now()-window.clickedAt;
         window.retries=(window.retries||0)+1;
         if(value.includes('茶馆')) return;
         result.replaceChildren();
@@ -149,6 +160,7 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   assert.equal(pb.status,'complete',pb.error);
   const completedB=await pageFor(b.prompt);
   assert.equal(await completedB.evaluate(()=>window.retries),1);
+  assert.ok(await completedB.evaluate(()=>window.rerunDelay)>=Studio.submitIntervalMs);
   assert.equal(pb.result.rerun,1);
   assert.equal(pb.result.text,'本周六，桂花拿铁回归！');
   assert.ok(await completedB.evaluate(()=>new Set(moves.map(String)).size>3));
@@ -194,4 +206,12 @@ test('real local CDP: exact-target restart and dual-slot pause with no late repl
   const e={request_id:'e',session:'bread',prompt:'给面包店写一条新品出炉公告'};
   assert.equal((await submit(second,e)).status,'uncertain');
   assert.equal(await (await pageFor(e.prompt)).evaluate(()=>window.retries||0),0);
+  await (await pageFor(e.prompt)).close();
+  await second.close();
+  second=new JobQueue(root,config);
+  const f={request_id:'f',session:'replacement',prompt:'咖啡店替换按钮'};
+  const replaced=await submit(second,f);
+  assert.equal(replaced.status,'uncertain');
+  assert.match(replaced.error,/模型请求被拒绝/);
+  assert.equal(await (await pageFor(f.prompt)).evaluate(()=>window.retries||0),0);
 });

@@ -1,3 +1,4 @@
+import { ProviderError } from './errors.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -93,15 +94,15 @@ async function assertProject(page,r) {
   await checkBlocker(page);
 }
 const platformNotices=[
-  [/unusual activity|异常活动/i,'Flow 检测到异常活动，请人工核对原任务与额度。'],
-  [/too many requests|rate limit|quota exceeded|速率限制|配额不足/i,'Flow 显示配额或速率限制。'],
-  [/Not enough credits|额度不足/i,'Flow 显示额度提示，请在网页核对。'],
+  [/unusual activity|异常活动/i,'UNUSUAL_ACTIVITY','Flow 检测到异常活动，请人工核对原任务与额度。'],
+  [/too many requests|rate limit|quota exceeded|速率限制|配额不足/i,'QUOTA_OR_RATE_LIMIT','Flow 显示配额或速率限制。'],
+  [/Not enough credits|额度不足/i,'CREDITS_INSUFFICIENT','Flow 显示额度提示，请在网页核对。'],
 ];
 async function checkBlocker(page) {
   // 历史失败卡不应阻断已确认素材的补下载。生成时单独检查本轮新卡。
   const notices=vis(page,blocker+', [role="alert"]:not(flow-video-tile *), [role="status"]:not(flow-video-tile *)');
-  for(const [hasText,message] of platformNotices) {
-    if(await notices.filter({hasText}).count()) throw new Error(message);
+  for(const [hasText,code,message] of platformNotices) {
+    if(await notices.filter({hasText}).count()) throw new ProviderError(code,message);
   }
   if(await vis(page,blocker).filter({hasText:/Rights to use|Permission denied|Sign in|Verify|Generation failed/i}).count())
     throw new Error('Flow 显示验证、使用权确认、权限或生成错误，请在网页核对。');
@@ -308,7 +309,7 @@ async function downloadNative(page,r,args,proof,confirmResult,stage,saveVideo) {
   return {clip_id,model:args.model,...await saveVideo(action)};
 }
 
-export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,protect,stage,saveVideo,frame,confirmResult,recovery}) {
+export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afterSubmit,protect,stage,saveVideo,frame,confirmResult,recovery}) {
   if(recovery) {
     await assertProject(page,r);
     if(recovery.clip_id) {
@@ -347,15 +348,16 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,prot
   await checkBlocker(page);
   const proof={resolution:summary.resolution,...(tag?{tag,before:[...originalCards].map(fingerprint)}:{})};
   markSubmitted(tag?proof:undefined); protect(); stage('generate');
-  await click(generate,'开始生成视频按钮');
+  try { await click(generate,'开始生成视频按钮'); }
+  finally { afterSubmit?.(); }
   const result=await until(async()=>{
     await assertProject(page,r);
     const cards=await gallery(page);
     const retained=cards.filter(row=>originalCards.has(row.image));
     if(!tag && new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
     const next=cards.filter(row=>!originalCards.has(row.image));
-    for(const [pattern,message] of platformNotices) {
-      if(next.some(row=>pattern.test(row.body))) throw new Error(message);
+    for(const [pattern,code,message] of platformNotices) {
+      if(next.some(row=>pattern.test(row.body))) throw new ProviderError(code,message);
     }
     if(tag) return next.length && !next.some(pendingCard) ? next : null;
     if(next.length>1) throw new Error('Flow 出现多个新结果。');
@@ -492,7 +494,8 @@ export async function runNativeImage(context) {
   await assertProject(page,r);
   signal?.throwIfAborted();
   markSubmitted(); protect(); stage('generate');
-  await click(generate,'开始生图按钮');
+  try { await click(generate,'开始生图按钮'); }
+  finally { context.afterSubmit?.(); }
   const image_id=await until(async()=>{
     await assertProject(page,r);
     const current=await ids();

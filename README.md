@@ -83,6 +83,8 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 连续任务沿用原 `session`，每轮提交新的 `request_id`。生图、语音和音乐也可省略 `session`，使用当前工具和模型的默认会话。任务结束后不会自动关 Chrome。最后可调用 `browser_close({})`；如需跨 MCP 客户端退出继续保留窗口，见下方高级配置。
 
+同一 MCP 进程内，AI Studio 和 Flow 各自按生成提交时间计时。同平台两次生成提交至少间隔 20 秒，网页重跑也计入。生成耗时已超过 20 秒时无需再等。补下载和裁剪不计入间隔，仍按队列顺序执行。重启后重新计时。
+
 ## 分镜制作与续跑
 
 按[系列制作规范](.agents/skills/video-director/references/series.md)准备 `production.json`。从仓库根目录运行 `node tools/production.mjs status 工程/production.json` 查看台账。首次执行用 `run`，审核通过后用 `resume`，首帧全部通过后用 `video` 启动 Flow 批次。生成会消耗平台额度。

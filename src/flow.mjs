@@ -1,3 +1,4 @@
+import { ProviderError } from './errors.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { checkNative, runNativeImage, runNativeVideo, runNativeTrim } from './flow-native.mjs';
 import { applyOptions, verifyOptions, optionBindings, resolveOptions } from './options.mjs';
@@ -101,7 +102,7 @@ const label=control=>control.evaluate(el=>typeof el.value==='string'?el.value:el
 async function assertPage(page,r) {
   if (URL.parse(page.url())?.hostname==='accounts.google.com') throw new Error('请先在专用 Chrome 手动登录 Flow。');
   if (flowUrl(page.url()).href!==r.url) throw new Error('Flow 网页已离开指定项目。');
-  if (await visible(page,r.blocker).count()) throw new Error('Flow 显示验证、套餐限制或错误；已停止。');
+  if (await visible(page,r.blocker).count()) throw new ProviderError('PROVIDER_RESTRICTED','Flow 显示验证、套餐限制或错误；已停止。');
 }
 async function cards(scope,selector,attribute) {
   const group=visible(scope,selector);
@@ -132,11 +133,11 @@ export async function flowCheck(page,r,kind) {
     if (!(await cards(scene,r.clips,r.clipIdAttribute)).size) throw new Error("请先在测试场景中加入一个片段。");
   }
 }
-export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,protect,stage,signal,saveVideo,saveImage,frame}) {
+export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,saveImage,frame}) {
   if(!recovery && typeof markSubmitted!=='function') throw new Error('缺少补下载证据，不能重新生成或剪辑。');
   if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
-  if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,protect,stage,signal,saveImage,recovery,confirmResult});
-  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,protect,stage,signal,saveVideo,frame});
+  if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveImage,recovery,confirmResult});
+  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,frame});
   await assertStill(page,r);
   stage('prepare');
   if (kind==='flow_trim') {
@@ -237,7 +238,9 @@ export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,mark
     throw new Error('Flow 结果列表已经变化，未提交。');
   const button=await single(page,r.run);
   if (!await button.isEnabled({timeout:wait})) throw new Error('Flow 生成按钮不可用。');
-  markSubmitted(); protect(); stage('generate'); await button.click({timeout:wait,steps:10});
+  markSubmitted(); protect(); stage('generate');
+  try { await button.click({timeout:wait,steps:10}); }
+  finally { afterSubmit?.(); }
   const deadline=Date.now()+plan.timeoutMs;
   while (Date.now()<deadline) {
     await assertPage(page,r);

@@ -1,3 +1,4 @@
+import { isSafeError } from './errors.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
@@ -67,7 +68,7 @@ export const studioInputs=Object.fromEntries(['tts','lyria','draw'].map(kind=>[k
 export const flowInput=definitions.flow_video[1];
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
 const errorReply=error=>{
-  const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
+  const message=isSafeError(error)
     ? error.message : '本地任务操作失败，请检查配置与存储。';
   return wrap({error:message},true);
 };

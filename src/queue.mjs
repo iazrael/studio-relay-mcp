@@ -1,3 +1,4 @@
+import { ProviderError, isSafeError } from './errors.mjs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { flowRecipe } from './flow.mjs';
@@ -236,6 +237,9 @@ export class JobQueue {
             continue;
           }
         }
+        // 在页面准备前等待，避免沿用等待前的控件、坐标和历史快照。
+        const generate=!retry && job.kind!=='flow_trim';
+        if(generate) await this.studio.waitForSubmit(provider);
         const confirm=confirmed=>{
           browserResult=confirmed;
           this.db.set(job.id,'submitted',privateResult());
@@ -250,6 +254,7 @@ export class JobQueue {
             else if(proof) confirm(proof);
             else this.db.set(job.id,'submitted');
             submitted=true;
+            if(generate) this.studio.recordSubmit(provider);
           },stage,confirm);
         stage('complete');
         this.db.set(job.id,'complete',{...result,...(isFlow(job.kind)?{browserResult}:{}),timings_ms:timings});
@@ -258,9 +263,9 @@ export class JobQueue {
           this.db.set(job.id,retry?'download_held':'held',{...privateResult(),capacity:error.blockers},error.message);
           continue;
         }
-        const message=error?.constructor===Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message)
+        const message=isSafeError(error)
           ? error.message : '网页控件或浏览器操作未完成，请检查当前页面。';
-        if(/异常活动|配额|速率限制|额度提示|套餐限制|模型请求被拒绝|当前账号无法使用指定模型/.test(message)) {
+        if(error instanceof ProviderError && error.pauseProvider) {
           this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
         }
         this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():pending?{pending}:null,stages[phase]+'：'+message);

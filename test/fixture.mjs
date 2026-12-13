@@ -1,6 +1,10 @@
+import { Studio } from '../src/studio.mjs';
 import { chromium } from 'playwright';
 import { appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
+
+// 模拟页面无需等待真实提交间隔。
+Studio.submitIntervalMs=0;
 
 export const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN6cAAAAASUVORK5CYII=';
 export const wav='UklGRnQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YVAAAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==';

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ProviderError } from '../src/errors.mjs';
 import { JobQueue } from '../src/queue.mjs';
 import { checkNative } from '../src/flow-native.mjs';
 import { config } from './fixture.mjs';
@@ -12,19 +13,29 @@ test('Flow 异常活动提示优先于提交控件检查',async()=>{
   const page={url:()=>r.url,locator:()=>({
     filter({hasText}) { return hasText ? {count:async()=>Number(hasText.test('We noticed some unusual activity'))} : this; },
   })};
-  await assert.rejects(checkNative(page,r,'flow_video'),/异常活动/);
+  await assert.rejects(checkNative(page,r,'flow_video'),{code:'UNUSUAL_ACTIVITY',message:/异常活动/});
 });
 
 test('限流后保留原号，暂停后续生成，普通错误不影响下一单',async()=>{
-  for(const reason of ['网页超时。','AI Studio 显示配额或速率限制。','模型请求被拒绝，请检查当前账号和项目权限。','当前账号无法使用指定模型，请检查套餐或模型权限。']) {
-    const limited=reason!=='网页超时。';
+  for(const [reason,limited] of [
+    [new Error('配额检查控件定位超时。'),false],
+    [new Error('网页超时。'),false],
+    [new ProviderError('RATE_LIMITED','请求过于频繁。'),true],
+    [new ProviderError('RATE_LIMITED','Too many requests'),true],
+    [new ProviderError('MODEL_ACCESS_DENIED','模型请求被拒绝。'),true],
+    [new ProviderError('QUOTA_EXCEEDED','用量已满。'),true],
+    [new ProviderError('QUOTA_OR_RATE_LIMIT','服务受限。'),true],
+    [new ProviderError('CREDITS_INSUFFICIENT','余额不足。'),true],
+    [new ProviderError('PROVIDER_RESTRICTED','请检查账号。'),true],
+    [new TypeError('内部配额检查失败。'),false],
+  ]) {
     const home=await mkdtemp(join(tmpdir(),'relay-pause-'));
     const queue=new JobQueue(home,config);
     try {
       let attempts=0;
       queue.studio.run=async(job,args,plan,db,submit)=>{
         submit();
-        if(++attempts===1) throw new Error(reason);
+        if(++attempts===1) throw reason;
         return {};
       };
       const args=request_id=>({request_id,prompt:'demo',session:request_id});
@@ -32,6 +43,7 @@ test('限流后保留原号，暂停后续生成，普通错误不影响下一�
       queue.submit('discuss',args('second'));
       await queue.worker;
       assert.equal(queue.submit('discuss',args('first')).status,'uncertain');
+      if(reason instanceof TypeError) assert.doesNotMatch(queue.status('first').error,/内部配额/);
       assert.equal(queue.status('second').status,limited?'blocked':'complete');
       assert.equal(attempts,limited?1:2);
       if(limited) assert.throws(()=>queue.submit('discuss',args('next')),/暂停/);

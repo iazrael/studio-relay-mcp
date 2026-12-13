@@ -1,3 +1,4 @@
+import { ProviderError, isSafeError } from './errors.mjs';
 import { TabSlots, tabIdentity } from './tab-slots.mjs';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
@@ -19,10 +20,9 @@ const READY_TIME = 45000;
 const isTransientNavError = (error) => /Execution context was destroyed|Cannot find context|frame was detached/i.test(error?.message ?? '');
 const norm = (str) => str.replace(/\r\n/g, '\n').trim();
 const visible = (scope, selector) => scope.locator(selector).filter({visible:true});
-const isSafeError = (error) => error?.constructor === Error && !error.message.includes('\n') && /[\u4e00-\u9fff]/.test(error.message);
 const isTimeoutError = (error) => error?.name === 'TimeoutError' || /timeout/i.test(error?.message ?? '');
 function wrapStepError(error, fallback) {
-  if (isSafeError(error)) return error;
+  if (error instanceof ProviderError || isSafeError(error)) return error;
   return new Error(isTimeoutError(error) ? `${fallback}超时。` : `${fallback}失败。`, {cause: error});
 }
 async function withSafeError(fn, fallback) {
@@ -256,9 +256,9 @@ async function checkPage(page,r,readOnly=false) {
   studioUrl(page.url());
   // 安全引导/临时会话弹窗可能在加载或提交准备中途出现，见到即用鼠标点掉，避免被通用 blocker 拦截。
   await dismissSafeDialogs(page, r, readOnly);
-  if (r.accessBlocker && await visible(page,r.accessBlocker).count()) throw new Error('当前账号无法使用指定模型，请检查套餐或模型权限。');
-  if (await visible(page,'mat-snack-bar-container:has-text("Failed to access Drive"):has-text("exceeded quota")').count()) throw new Error('Google Drive 配额已用尽，参考图或对话无法保存。');
-  if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new Error('AI Studio 显示配额或速率限制。');
+  if (r.accessBlocker && await visible(page,r.accessBlocker).count()) throw new ProviderError('MODEL_ACCESS_DENIED','当前账号无法使用指定模型，请检查套餐或模型权限。');
+  if (await visible(page,'mat-snack-bar-container:has-text("Failed to access Drive"):has-text("exceeded quota")').count()) throw new ProviderError('QUOTA_EXCEEDED','Google Drive 配额已用尽，参考图或对话无法保存。');
+  if (r.quotaBlocker && await visible(page,r.quotaBlocker).count()) throw new ProviderError('QUOTA_OR_RATE_LIMIT','AI Studio 显示配额或速率限制。');
   if (r.blocker && await visible(page,r.blocker).count()) throw new Error(await classifyBlocker(page, r));
 }
 async function waitForReady(page, r, kind, signal, isRetry = false, isFresh = false) {
@@ -613,6 +613,23 @@ export async function preflight(page,r,kind) {
 }
 
 export class Studio {
+  static submitIntervalMs=20_000;
+  nextSubmit=new Map();
+
+  async waitForSubmit(provider,deadline=Infinity) {
+    const next=this.nextSubmit.get(provider);
+    while(next>performance.now()) {
+      const remaining=Math.ceil(next-performance.now());
+      if(Date.now()+remaining>=deadline) return false;
+      await sleep(remaining,undefined,{signal:this.stop.signal});
+    }
+    this.stop.signal.throwIfAborted();
+    return true;
+  }
+  recordSubmit(provider) {
+    this.nextSubmit.set(provider,performance.now()+Studio.submitIntervalMs);
+  }
+
   constructor(root,config,open=launch,db) {
     this.slots=new TabSlots(db,(page,job,receipts)=>this.verifyRetirement(page,job,receipts),(page,job,baseline,opts)=>this.pristine(page,job,baseline,opts));
     this.root=root; this.config=config; this.open=open;
@@ -848,6 +865,7 @@ export class Studio {
     await page.bringToFront();
     if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
     const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage,signal:this.stop.signal,
+      afterSubmit:()=>this.recordSubmit('Flow'),
       protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
       frame,
       saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,false,{recoveryFile}),
@@ -1012,7 +1030,10 @@ export class Studio {
           }
         } catch (cleanupError) {
           const reason=wrapStepError(cleanupError,'清理草稿或附件').message;
-          throw new Error(`${primary.message}（且本轮草稿或附件清理失败：${reason}）`,{cause:new AggregateError([error,cleanupError])});
+          const message=`${primary.message}（且本轮草稿或附件清理失败：${reason}）`;
+          const options={cause:new AggregateError([error,cleanupError])};
+          if(primary instanceof ProviderError) throw new ProviderError(primary.code,message,options);
+          throw new Error(message,options);
         }
       }
       throw primary;
@@ -1022,12 +1043,12 @@ export class Studio {
     markSubmitted(undefined,row,pending);
     stage('generate');
     let generationError,deniedAt,rerunAt;
-    const denied='模型请求被拒绝，请检查当前账号和项目权限。';
+    const denied=new ProviderError('MODEL_ACCESS_DENIED','模型请求被拒绝，请检查当前账号和项目权限。');
     const onResponse=response=>{
       if (![401,403,429].includes(response.status())) return;
       const url=new URL(response.url());
       if (url.hostname!=='alkalimakersuite-pa.clients6.google.com' || !/\.MakerSuiteService\/(?:Stream)?Generate(?:Content|Speech|Music)$/i.test(url.pathname)) return;
-      if (response.status()===429) generationError='AI Studio 显示配额或速率限制。';
+      if (response.status()===429) generationError=new ProviderError('RATE_LIMITED','AI Studio 显示配额或速率限制。');
       else {
         generationError ??= denied;
         deniedAt ??= Date.now();
@@ -1035,8 +1056,10 @@ export class Studio {
     };
     page.on?.('response',onResponse);
     try {
-      if (r.submitMethod==='button') await withSafeError(()=>humanSubmitClick(page,button,clickPoint,this.stop.signal),'点击生成按钮');
-      else await withSafeError(()=>prompt.press('ControlOrMeta+Enter',{timeout:TIME}),'发送提交快捷键');
+      try {
+        if (r.submitMethod==='button') await withSafeError(()=>humanSubmitClick(page,button,clickPoint,this.stop.signal),'点击生成按钮');
+        else await withSafeError(()=>prompt.press('ControlOrMeta+Enter',{timeout:TIME}),'发送提交快捷键');
+      } finally { this.recordSubmit('AI Studio'); }
       const deadline=Date.now()+plan.timeoutMs;
       const startDeadline=Math.min(deadline,Date.now()+15000);
       let started=false,lastAnswer,stableSince;
@@ -1045,15 +1068,15 @@ export class Studio {
         if (generationError && (generationError!==denied || !r.resultError || Date.now()-deniedAt>=3000)) {
           // 迟到的拒绝不得覆盖已经完成的新音频。
           const count=await results.count();
-          if (generationError.includes('速率限制') || !audio || count!==beforeResult+1 || !await visible(results.nth(count-1),r.done).count()) throw new Error(generationError);
+          if (['RATE_LIMITED','QUOTA_OR_RATE_LIMIT'].includes(generationError.code) || !audio || count!==beforeResult+1 || !await visible(results.nth(count-1),r.done).count()) throw generationError;
           generationError=null;
         }
         await checkPage(page,r);
         if (!generationError) {
           const toast=await readErrorToast(page);
           if (toast) {
-            if (/quota|rate limit|resource exhausted/i.test(toast)) generationError='AI Studio 显示配额或速率限制。';
-            else if (/unusual activity/i.test(toast)) generationError='AI Studio 检测到异常活动，已暂停生成。';
+            if (/quota|rate limit|resource exhausted/i.test(toast)) generationError=new ProviderError('QUOTA_OR_RATE_LIMIT','AI Studio 显示配额或速率限制。');
+            else if (/unusual activity/i.test(toast)) generationError=new ProviderError('UNUSUAL_ACTIVITY','AI Studio 检测到异常活动，已暂停生成。');
             else if (/permission denied|not authorized|access denied/i.test(toast)) {
               generationError=denied;
               deniedAt ??= Date.now();
@@ -1072,21 +1095,24 @@ export class Studio {
           if (users && norm(await text(users.nth(beforeUser)))!==norm(args.prompt)) throw new Error('最新用户消息与请求不一致。');
           if (r.resultError && await visible(result,r.resultError).count()) {
             const detail=await text(visible(result,r.resultError).first());
-            if (/quota|rate limit|resource exhausted/i.test(detail)) throw new Error('AI Studio 显示配额或速率限制。');
-            if (/unusual activity/i.test(detail)) throw new Error('AI Studio 检测到异常活动，已暂停生成。');
+            if (/quota|rate limit|resource exhausted/i.test(detail)) throw new ProviderError('QUOTA_OR_RATE_LIMIT','AI Studio 显示配额或速率限制。');
+            if (/unusual activity/i.test(detail)) throw new ProviderError('UNUSUAL_ACTIVITY','AI Studio 检测到异常活动，已暂停生成。');
             const rerun=visible(result,'button[name="rerun-button"]');
             if (/^(?:error\s+)?permission denied(?:[.\s]|$)/i.test(detail.trim())) {
               // 首次提交和重跑共用一个截止时间。绝不在恢复任务时重新进入此路径。
               if (rerunAt) {
-                if (Date.now()-rerunAt>=750) throw new Error(denied);
+                if (Date.now()-rerunAt>=750) throw denied;
                 await sleep(100,undefined,{signal:this.stop.signal});
                 continue;
               }
               if (busy || rc!==beforeResult+1 || await rerun.count()!==1 ||
-                await visible(result,r.done).count() || !await rerun.isEnabled({timeout:TIME})) throw new Error(denied);
+                await visible(result,r.done).count() || !await rerun.isEnabled({timeout:TIME})) throw denied;
               const target=await rerun.elementHandle({timeout:TIME});
               let guard;
               try {
+                if(!await this.waitForSubmit('AI Studio',deadline) || Date.now()>=deadline ||
+                  (generationError && generationError!==denied) || !await target.evaluate(node=>node.isConnected))
+                  throw generationError || denied;
                 await page.bringToFront();
                 await target.click({trial:true,steps:10,timeout:Math.max(1,Math.min(TIME,deadline-Date.now()))});
                 // Playwright 点击期间仍可能等待布局稳定。仅拦截本次按钮上已过时的点击。
@@ -1110,7 +1136,7 @@ export class Studio {
                 },target);
                 await verifyModel(page,r,job.kind);
                 await checkPage(page,r);
-                if (isDiscuss && !r.output) throw new Error(denied);
+                if (isDiscuss && !r.output) throw denied;
                 const content=result.locator(r.output || 'ms-text-chunk');
                 if (await context.pageId(page)!==tabId || page.url()!==submissionUrl ||
                   await results.count()!==rc || (users && (await users.count()!==uc ||
@@ -1123,13 +1149,14 @@ export class Studio {
                   await result.locator('img,audio,video,canvas').count() ||
                   (r.imageViewer?.image && await result.locator(r.imageViewer.image).count()) ||
                   !await rerun.evaluate((node,original)=>node===original,target) ||
-                  (generationError && generationError!==denied) || Date.now()>=deadline) throw new Error(generationError || denied);
+                  (generationError && generationError!==denied) || Date.now()>=deadline) throw generationError || denied;
                 this.stop.signal.throwIfAborted();
                 db.markRerun(row,job.id);
                 rerunAt=Date.now();
                 generationError=deniedAt=undefined;
-                if(rerunAt>=deadline) throw new Error(denied);
-                await target.click({steps:10,timeout:Math.min(TIME,deadline-rerunAt)});
+                if(rerunAt>=deadline) throw denied;
+                try { await target.click({steps:10,timeout:Math.min(TIME,deadline-rerunAt)}); }
+                finally { this.recordSubmit('AI Studio'); }
               } finally {
                 await target.dispose();
                 if(guard) {
@@ -1140,9 +1167,9 @@ export class Studio {
               }
               continue;
             }
-            if (/permission denied|not authorized|access denied/i.test(detail)) throw new Error(denied);
+            if (/permission denied|not authorized|access denied/i.test(detail)) throw denied;
             if (!busy && await rerun.count()===1 && !await visible(result,r.done).count()) {
-              if (generationError) throw new Error(generationError);
+              if (generationError) throw generationError;
               throw new Error('AI Studio 返回生成错误，请核对原任务，勿重复提交。');
             }
           }
