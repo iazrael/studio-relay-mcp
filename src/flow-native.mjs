@@ -226,10 +226,12 @@ async function attachFrame(page,file,signal) {
 }
 
 async function gallery(page) {
-  return vis(page,card).evaluateAll(tiles=>tiles.map(el=>({
+  const rows=await vis(page,card).evaluateAll(tiles=>tiles.map(el=>({
     image:el.querySelector('flow-video-tile img')?.getAttribute('src') ?? '',
     body:el.querySelector('flow-video-tile')?.innerText ?? '',
   })));
+  // 忽略视口外尚未触发懒加载的历史已完成视频卡（含 play_circle 且无进度百分比），避免长项目误判为未完成任务。
+  return rows.filter(row=>row.image || !row.body.includes('play_circle') || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(row.body));
 }
 function videoCard(page,image) {
   return page.locator(card+':has(flow-video-tile img[src='+JSON.stringify(image)+'])');
@@ -252,7 +254,7 @@ async function stableGallery(page,r,signal,original) {
     }
     if(previous && ids.size===previous.size && [...ids].every(id=>previous.has(id))) return ids;
     previous=ids;
-  },{signal,timeoutMs:3000,error:original?'Flow 结果列表已变化，未提交。':'Flow 已有尚未完成的视频或无法区分的结果。'});
+  },{signal,timeoutMs:10000,error:original?'Flow 结果列表已变化，未提交。':'Flow 已有尚未完成的视频或无法区分的结果。'});
 }
 async function assertReceipt(page,prompt) {
   const candidates=vis(page,'.prompt-text').filter({hasText:prompt});
@@ -261,6 +263,7 @@ async function assertReceipt(page,prompt) {
   if(exact.length!==1) throw new Error('Flow 详情中的提示词与本轮请求无法唯一匹配。');
 }
 async function openAsset(page,r,tile) {
+  await tile.first().evaluate(el=>el.scrollIntoView({block:'center'})).catch(()=>{});
   await dblclick(tile,'素材卡片');
   await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.startsWith(projectPath(r)+'/edit/'),{timeout:wait});
   const id=nativeRoute(page,r,'edit');
