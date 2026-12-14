@@ -218,6 +218,17 @@ const SAFE_DIALOGS = [
       'button[aria-label="Close"]',
     ],
   },
+  {
+    name: '欢迎弹窗',
+    when: () => true,
+    dialog: '[role="dialog"]:not(mat-dialog-container):has-text("Welcome to AI Studio")',
+    buttons: [
+      'button:text-is("Continue")',
+      'button:text-is("Get started")',
+      'button:text-is("Got it")',
+      'button[aria-label="Close"]',
+    ],
+  },
 ];
 const BLOCKER_CATEGORIES = [
   [/captcha|recaptcha|verify.*human|not a robot|human verification/i, 'AI Studio 显示人机验证弹窗，请人工处理后重试。'],

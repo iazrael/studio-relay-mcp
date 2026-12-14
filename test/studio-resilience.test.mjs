@@ -25,8 +25,8 @@ function patchLocator(loc, overrides) {
 function dialogLocator(getDialogs, selector) {
   const matchList = () => {
     const dialogs = getDialogs();
-    if (selector === 'mat-dialog-container') return dialogs;
-    const textMatch = selector.match(/^mat-dialog-container:has-text\("([^"]+)"\)$/);
+    if (selector === 'mat-dialog-container' || selector === '[role="dialog"]') return dialogs;
+    const textMatch = selector.match(/^(?:mat-dialog-container|\[role="dialog"\](?::not\(mat-dialog-container\))?):has-text\("([^"]+)"\)$/);
     if (textMatch) return dialogs.filter(d => d.text.includes(textMatch[1]));
     return [];
   };
@@ -534,4 +534,33 @@ test('store acquire reports holder PID status on server.lock conflict and ignore
       return true;
     });
   }
+});
+
+test('role=dialog 渲染的 Welcome to AI Studio 条款弹窗可自动点击 Continue 关闭', async t => {
+  const { browser, runDraw } = await setupHarness(t, {
+    ...drawConfig,
+    draw: { ...drawConfig.draw, blocker: '[role="dialog"]' },
+  });
+  const create = browser.newPage;
+  const events = [];
+  browser.newPage = () => {
+    const page = create();
+    let dialogs = [{
+      text: 'Welcome to AI Studio By clicking Continue you agree to Terms of Service and Privacy Policy',
+      buttons: [{
+        label: 'Continue',
+        onHover: () => events.push('hover:role-welcome'),
+        click: () => { events.push('click:role-welcome'); dialogs = []; },
+      }],
+    }];
+    const locate = page.locator.bind(page);
+    page.locator = selector => {
+      if (selector.startsWith('[role="dialog"]')) return dialogLocator(() => dialogs, selector);
+      return locate(selector);
+    };
+    return page;
+  };
+  const res = await runDraw('role-welcome-pass');
+  assert.equal(res.status, 'complete', res.error);
+  assert.deepEqual(events, ['hover:role-welcome', 'click:role-welcome']);
 });
