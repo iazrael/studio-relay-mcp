@@ -14,7 +14,7 @@ from videokit import (FF, PRESETS, WATERMARK_CONFIG, number, probe, require, sav
                       validate, watermark_plan)
 
 EPISODE_DIR_RE = re.compile(r'^第(\d{2,})期-\S')
-ALLOWED_ROOT_ENTRIES = {'策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
+ALLOWED_ROOT_ENTRIES = {'策划', '策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
 FORBIDDEN_SCRIPT_EXTS = {'.mjs', '.js', '.py', '.sh'}
 LOOSE_RENDER_RE = re.compile(r'^(?:preview|final|check)-\d+$')
 MASTER_FILES = ('film.mp4', 'film.ass', 'film.srt')
@@ -170,6 +170,10 @@ def records(root, create=False):
 def init_episode(episode):
     episode = episode.resolve()
     require(bool(EPISODE_DIR_RE.match(episode.name)), '期目录名须符合「第NN期-标题」（两位补零且无前导空格）')
+    if not (episode/'策划稿.md').is_file():
+        prompts = episode/'策划'/'提示词'
+        require(prompts.resolve().is_relative_to(episode), '策划/提示词 不得指向期目录外')
+        prompts.mkdir(parents=True, exist_ok=True)
     for sub in ('制作/assets', '制作/renders', '发布/封面素材'):
         (episode/sub).mkdir(parents=True, exist_ok=True)
     records(episode, create=True)
@@ -424,8 +428,12 @@ def doctor(episode, stage='auto'):
     extra = [name for name in entries if name not in ALLOWED_ROOT_ENTRIES]
     if extra:
         errors.append('期根存在规范外条目：' + '、'.join(extra))
-    if not (episode/'策划稿.md').is_file():
-        errors.append('缺少 策划稿.md')
+    legacy = (episode/'策划稿.md').is_file()
+    plan = (episode/'策划'/'策划案.md').is_file()
+    if legacy and plan:
+        errors.append('策划入口重复，请归档旧版 策划稿.md')
+    elif not (legacy or plan):
+        errors.append('缺少 策划/策划案.md 或旧版 策划稿.md')
 
     if stage == 'auto':
         if (episode/'发布'/'验收'/'交付清单.json').is_file():

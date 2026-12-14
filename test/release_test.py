@@ -97,6 +97,38 @@ class ReleaseTest(unittest.TestCase):
         release.stage_master(ep, render)
         return ep, render
 
+    def test_planning_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            ep = Path(d)/'第08期-新策划'
+            release.init_episode(ep)
+            self.assertTrue((ep/'策划'/'提示词').is_dir())
+            self.assertFalse(release.doctor(ep, stage='draft')['ok'])
+            plan = ep/'策划'/'策划案.md'
+            plan.write_text('# 方案 A', encoding='utf8')
+            release.init_episode(ep)
+            self.assertEqual(plan.read_text(encoding='utf8'), '# 方案 A')
+            self.assertTrue(release.doctor(ep, stage='draft')['ok'])
+            (ep/'策划稿.md').write_text('# 旧稿', encoding='utf8')
+            self.assertFalse(release.doctor(ep, stage='draft')['ok'])
+
+    def test_init_rejects_external_planning_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            ep = Path(d)/'第08期-外链'
+            ep.mkdir()
+            (ep/'策划').symlink_to(Path(d), target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, '策划'):
+                release.init_episode(ep)
+            self.assertFalse((Path(d)/'提示词').exists())
+
+    def test_legacy_planning_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            ep = Path(d)/'第07期-旧策划'
+            ep.mkdir()
+            (ep/'策划稿.md').write_text('# 旧稿', encoding='utf8')
+            release.init_episode(ep)
+            self.assertFalse((ep/'策划').exists())
+            self.assertTrue(release.doctor(ep, stage='draft')['ok'])
+
     def test_init_stage_and_doctor(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

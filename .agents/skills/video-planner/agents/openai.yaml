@@ -1,0 +1,4 @@
+interface:
+  display_name: "视频前期策划"
+  short_description: "讨论创意、打磨剧本、设计视听分镜并审阅制作可行性，交付可讨论的策划案"
+  default_prompt: "用 $video-planner 将现有讨论稿整理成视频策划案，列出关键取舍和待确认项。"
