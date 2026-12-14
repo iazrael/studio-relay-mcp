@@ -177,6 +177,8 @@ export function serve(dataRoot,config,open) {
     onerror:error=>console.error('MCP transport:',error.name),
   });
   function stop() {
+    if (stopping) return;
+    stopping=true;
     void handle.close().catch(error=>{
       console.error('MCP shutdown:',error.name);
       process.exitCode=1;
@@ -184,6 +186,10 @@ export function serve(dataRoot,config,open) {
   }
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);
+  // A crashed client only closes the stdio pipe without sending a signal;
+  // treat EOF like SIGTERM so orphaned servers don't accumulate (25 leaked).
+  process.stdin.once('end',stop);
+  process.stdin.once('close',stop);
   return handle;
 }
 
