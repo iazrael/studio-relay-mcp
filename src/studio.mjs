@@ -878,11 +878,23 @@ export class Studio {
   async inspectFlow(tool,input) {
     const r=flowRecipe(this.config,'flow_video',{});
     if(r.ui!=='google-flow') throw new Error('仅支持原生 Flow。');
-    const page=await (await this.browserContext()).newPage();
+    const context=await this.browserContext();
+    const key='flow:'+r.url;
+    const sameUrl=(a,b)=>a.replace(/\/$/,'')===b.replace(/\/$/,'');
+    const existing=this.pages.get(key);
+    const preflight=tool==='flow_preflight';
+    if(preflight && existing && !existing.isClosed() && sameUrl(existing.url(),r.url))
+      return inspectNative(existing,r,tool,input);
+    const page=await context.newPage();
     try {
-      await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
-      return await inspectNative(page,r,tool,input);
-    } finally { await page.close(); }
+      await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:60000});
+      const result=await inspectNative(page,r,tool,input);
+      const current=this.pages.get(key);
+      if(preflight && this.context===context && (!current || current.isClosed())) this.pages.set(key,page);
+      return result;
+    } finally {
+      if(this.pages.get(key)!==page && !page.isClosed()) await page.close().catch(()=>{});
+    }
   }
   async runFlowJob(job,args,plan,markSubmitted,stage,confirmResult,recovery,recoveryFile) {
     const r=flowRecipe(this.config,job.kind,args,plan);
@@ -903,7 +915,7 @@ export class Studio {
     try {
       await context.focusWindow?.();
       await page.bringToFront();
-      if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
+      if (page.url()!==r.url) await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:60000});
       const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage:trackStage,signal:this.stop.signal,
         afterSubmit:()=>this.recordSubmit('Flow'),
         protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},

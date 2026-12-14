@@ -527,16 +527,119 @@ ${Array(duplicate?2:1).fill('<button role="option" onclick="this.ariaSelected=tr
 <button onclick="picker.hidden=true;chip.append(picker.querySelector('img').cloneNode())">Add to prompt</button></div>
 <button id="chip" aria-label="Ingredient"></button>
 <button aria-label="Start generation" onclick="document.querySelector('.ProseMirror').innerText='';chip.replaceChildren();fresh.hidden=false">Go</button>
-<flow-image-tile id="fresh" hidden><img data-media-id="fresh">
+<flow-image-tile id="fresh" hidden><img data-media-id="fresh" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
 <button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button>
 <button aria-label="More options" onclick="dl.hidden=false">Menu</button></flow-image-tile>
 <button role="menuitem" id="dl" hidden>Download</button>`;
 const imageArgs={prompt:'rain',character:'Ada',aspect_ratio:'9:16'};
 const imageConfig={flow_video:{calibrated:true,ui:'google-flow',projectUrl:url}};
+const tabImagePage=(selected=true)=>imagePage()
+  .replace('<button>Characters</button>',`<div role="tab" aria-selected="${selected}"><span>Characters</span></div>`)
+  .replace('<span class="type-subtitle">Character</span>','');
+
+browserTest('Flow image accepts a loaded portrait under the selected Characters tab',()=>scenario(tabImagePage(),'flow_image',imageArgs,async({run})=>{
+  assert.equal((await run()).character,'Ada');
+},imageConfig));
+browserTest('Flow image verifies the portrait when the picker closes on selection',()=>scenario(
+  tabImagePage().replace('this.ariaSelected=true',"picker.hidden=true;chip.append(this.querySelector('img').cloneNode())"),
+  'flow_image',imageArgs,async({run})=>{
+    assert.equal((await run()).character,'Ada');
+  },imageConfig));
+browserTest('Flow image rejects closed picker with no attached portrait',()=>scenario(
+  tabImagePage().replace('this.ariaSelected=true','picker.hidden=true'),
+  'flow_image',imageArgs,async({run,trace})=>{
+    await assert.rejects(run,/角色|参考素材/);
+    assert.ok(!trace.includes('marked'));
+  },imageConfig));
+browserTest('Flow image rejects an untyped asset outside Characters',()=>scenario(tabImagePage(false),'flow_image',imageArgs,async({run,trace})=>{
+  await assert.rejects(run,/未确认角色分类/);
+  assert.ok(!trace.includes('marked'));
+},imageConfig));
+browserTest('Flow image rejects an unavailable character portrait before selection',()=>scenario(
+  tabImagePage().replace(/src="data:image[^"]+"/,'src="data:,"'),'flow_image',imageArgs,async({run,trace})=>{
+    await assert.rejects(run,/角色头像尚未加载/);
+    assert.ok(!trace.includes('marked'));
+  },imageConfig));
+browserTest('Flow preflight reuses its own project page and replaces a closed one',()=>scenario(imagePage(),'flow_image',imageArgs,async({page})=>{
+  const {Studio}=await import('../src/studio.mjs');
+  const context=page.context();
+  const studio=new Studio('.',imageConfig,async()=>context);
+  await studio.inspectFlow('flow_preflight',{});
+  const owned=studio.pages.get('flow:'+url);
+  assert.ok(owned && owned!==page && !owned.isClosed());
+  await studio.inspectFlow('flow_preflight',{});
+  assert.equal(studio.pages.get('flow:'+url),owned);
+  await owned.close();
+  await studio.inspectFlow('flow_preflight',{});
+  assert.notEqual(studio.pages.get('flow:'+url),owned);
+  assert.ok(!page.isClosed());
+  const beforeList=context.pages().length;
+  await studio.inspectFlow('flow_list_assets',{});
+  assert.equal(context.pages().length,beforeList);
+},imageConfig));
+browserTest('Flow image downloads Original size when Download opens a submenu',()=>scenario(
+  imagePage().replace(
+    `<button role="menuitem" id="dl" hidden>Download</button>`,
+    `<button role="menuitem" id="dl" aria-haspopup="menu" hidden onclick="orig.hidden=false">Download</button>
+    <button role="menuitem" id="orig" hidden>2K Original size (2K)</button>`
+  ),'flow_image',imageArgs,async({run})=>{
+    let downloadedId;
+    assert.deepEqual(await run({saveImage:async target=>{
+      downloadedId=await target.getAttribute('id');
+      return {path:'fresh.png'};
+    }}),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+    assert.equal(downloadedId,'orig');
+  },imageConfig));
+
 browserTest('Flow image checks selected character and new image prompt before download',()=>scenario(imagePage(),'flow_image',imageArgs,async({run,trace})=>{
   assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
   assert.equal(trace.filter(x=>x==='marked').length,1);
 },imageConfig));
+browserTest('Flow image keeps hover overlay active when clicking tile action buttons',()=>scenario(
+  `<style>
+    flow-image-tile:not([hidden]){display:block;position:fixed;top:76px;left:248px;width:148px;height:263px}
+    .hover-overlay{visibility:hidden;opacity:0;pointer-events:none}
+    flow-image-tile.hovered .hover-overlay{visibility:visible;opacity:1}
+    .hover-overlay button{position:absolute;top:12px;pointer-events:auto;width:28px;height:28px}
+    .hover-overlay button[aria-label="Reuse prompt"]{right:42px}
+    .hover-overlay button[aria-label="More options"]{right:12px}
+  </style>`+imagePage()
+    .replace(
+      `<flow-image-tile id="fresh" hidden>`,
+      `<flow-image-tile id="fresh" hidden onmouseenter="this.classList.add('hovered')" onmouseleave="window.__tileLeaves=(window.__tileLeaves||0)+1;this.classList.remove('hovered')">`
+    )
+    .replace(
+      `<button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button>\n<button aria-label="More options" onclick="dl.hidden=false">Menu</button>`,
+      `<div class="hover-overlay"><button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button><button aria-label="More options" onclick="dl.hidden=false">Menu</button></div>`
+    ),'flow_image',imageArgs,async({page,run})=>{
+    assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+    assert.equal(await page.evaluate(()=>window.__tileLeaves||0),0);
+  },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
+browserTest('Flow image waits for tile action buttons before hovering a new image',()=>scenario(
+  `<script>
+    window.__revealFresh=()=>{
+      fresh.hidden=false;
+      setTimeout(()=>{
+        const r=document.createElement('button');
+        r.setAttribute('aria-label','Reuse prompt');
+        r.textContent='Reuse';
+        r.onclick=()=>{document.querySelector('.ProseMirror').innerText='rain';};
+        const m=document.createElement('button');
+        m.setAttribute('aria-label','More options');
+        m.textContent='Menu';
+        m.onclick=()=>{dl.hidden=false;};
+        fresh.append(r,m);
+      },1200);
+    };
+  </script>`+imagePage()
+    .replace(`fresh.hidden=false`,`window.__revealFresh()`)
+    .replace(
+      `<flow-image-tile id="fresh" hidden><img data-media-id="fresh" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">\n<button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button>\n<button aria-label="More options" onclick="dl.hidden=false">Menu</button></flow-image-tile>`,
+      `<flow-image-tile id="fresh" hidden onmouseenter="if(window.__hoveredReady===undefined)window.__hoveredReady=Boolean(this.querySelector('[aria-label=\\'Reuse prompt\\']'))"><img data-media-id="fresh" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></flow-image-tile>`
+    ),'flow_image',imageArgs,async({page,run})=>{
+    assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+    assert.equal(await page.evaluate(()=>window.__hoveredReady),true);
+  },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
 browserTest('Flow image refuses duplicate character names before submission',()=>scenario(imagePage(true),'flow_image',imageArgs,async({run,trace})=>{
   await assert.rejects(run,/唯一同名角色/);
   assert.ok(!trace.includes('marked'));

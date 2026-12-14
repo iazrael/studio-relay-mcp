@@ -24,7 +24,7 @@ async function one(p,s,timeout=wait,label=s) {
   if (await loc.count()!==1) throw new Error('Flow 控件不唯一：'+label+'。');
   return loc;
 }
-async function moveMouseTo(el,timeout=wait,pageOverride=null) {
+async function moveMouseTo(el,timeout=wait,pageOverride=null,direct=false) {
   const page=pageOverride ?? (typeof el?.page==='function'?el.page():null);
   if(!page || typeof page.mouse?.move!=='function' || typeof el.boundingBox!=='function') return null;
   if(typeof el.scrollIntoViewIfNeeded==='function') await el.scrollIntoViewIfNeeded({timeout});
@@ -32,18 +32,20 @@ async function moveMouseTo(el,timeout=wait,pageOverride=null) {
   if(!box || box.width<=0 || box.height<=0) return null;
   const x=box.x+box.width*(0.35+Math.random()*0.3);
   const y=box.y+box.height*(0.35+Math.random()*0.3);
-  const midX=Math.max(20,x-90+Math.random()*50);
-  const midY=Math.max(20,y-60+Math.random()*40);
-  await page.mouse.move(midX,midY,{steps:6});
-  await sleep(40+Math.floor(Math.random()*50));
-  await page.mouse.move(x,y,{steps:12});
+  if(!direct) {
+    const midX=Math.max(20,x-90+Math.random()*50);
+    const midY=Math.max(20,y-60+Math.random()*40);
+    await page.mouse.move(midX,midY,{steps:6});
+    await sleep(40+Math.floor(Math.random()*50));
+  }
+  await page.mouse.move(x,y,{steps:direct?8:12});
   await sleep(80+Math.floor(Math.random()*80));
   return {page,x,y};
 }
 async function click(el,label='控件',timeout=wait,opts={}) {
-  const {page:pageOverride,...clickOpts}=opts;
+  const {page:pageOverride,direct=false,...clickOpts}=opts;
   try {
-    const hit=await moveMouseTo(el,timeout,pageOverride);
+    const hit=await moveMouseTo(el,timeout,pageOverride,direct);
     if(hit && typeof hit.page.mouse?.down==='function') {
       const box=await el.boundingBox({timeout});
       if(box && hit.x>=box.x && hit.x<=box.x+box.width && hit.y>=box.y && hit.y<=box.y+box.height) {
@@ -454,11 +456,20 @@ async function downloadImage(context,image_id) {
   const action=item(page,/Download/).filter({visible:true});
   if(await action.count()) throw new Error('Flow 已有下载菜单，请先关闭后再补取。');
   await tile.hover({timeout:wait});
-  await click(button(tile,'More options'));
+  await click(button(tile,'More options'),'图片更多操作按钮',wait,{direct:true});
   await action.first().waitFor({timeout:wait});
   if(await action.count()!==1) throw new Error('Flow 图片下载操作不唯一。');
+  let target=action;
+  const hasSubmenu=await action.evaluate(el=>el.getAttribute('aria-haspopup')==='menu' ||
+    el.classList.contains('mat-mdc-menu-item-submenu-trigger'));
+  if(hasSubmenu) {
+    await click(action,'图片下载子菜单');
+    target=item(page,/Original size/i).filter({visible:true});
+    await target.first().waitFor({timeout:wait});
+    if(await target.count()!==1) throw new Error('Flow 图片原图下载操作不唯一。');
+  }
   await verifyImageTile(context,tile,image_id);
-  return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(action)};
+  return {image_id,model:plan.modelId,...(character?{character}:{}),...await saveImage(target)};
 }
 
 export async function runNativeImage(context) {
@@ -480,24 +491,41 @@ export async function runNativeImage(context) {
     await click(picker.getByText('Characters',{exact:true}));
     await picker.getByPlaceholder('Search assets').fill(character,{timeout:wait});
     const title=new RegExp('^@?'+character.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'$');
-    const option=picker.getByRole('option')
-      .filter({has:page.locator('.asset-title',{hasText:title})})
-      .filter({has:page.locator('.type-subtitle',{hasText:/^Character$/i})});
+    const option=picker.getByRole('option').filter({has:page.locator('.asset-title',{hasText:title})});
     await until(async()=>await option.count()>0,{error:'Flow 未找到角色。'});
     if(await option.count()!==1) throw new Error('Flow 未找到唯一同名角色。');
-    references.push(await (await one(option,'img')).getAttribute('src'));
+    const type=option.locator('.type-subtitle');
+    const selected=picker.locator('[role="tab"][aria-selected="true"]').filter({has:page.getByText('Characters',{exact:true})});
+    const typeCount=await type.count();
+    if(typeCount ? typeCount!==1 || !/^Character$/i.test(text(await bodyText(type))) : await selected.count()!==1)
+      throw new Error('Flow 未确认角色分类。');
+    const portrait=await until(()=>option.locator('img').evaluateAll(images=>{
+      const [img]=images;
+      return images.length===1 && img.complete && img.naturalWidth>0 && img.naturalHeight>0 && img.getAttribute('src');
+    }),{error:'Flow 角色头像尚未加载。'});
+    if(await option.count()!==1) throw new Error('Flow 未找到唯一同名角色。');
+    references.push(portrait);
     await click(option);
-    if(await option.count()!==1 || await option.getAttribute('aria-selected')!=='true' ||
-       await option.locator('img').getAttribute('src')!==references[0]) throw new Error('Flow 未选中唯一角色。');
-    await click(button(picker,'Add to prompt'));
-    await picker.waitFor({state:'hidden',timeout:wait});
+    const addBtn=button(picker,'Add to prompt');
+    // Some pickers immediately attach a character. Older ones require confirmation.
+    await until(async()=>!await picker.isVisible() ||
+      await option.count()===1 && await option.getAttribute('aria-selected')==='true',
+      {error:'Flow 未选中唯一角色。'});
+    if(await picker.isVisible() && await addBtn.isVisible()) {
+      if(await option.locator('img').getAttribute('src',{timeout:wait})!==portrait) throw new Error('Flow 角色头像已变化。');
+      await click(addBtn,'添加角色按钮');
+      await picker.waitFor({state:'hidden',timeout:wait});
+    }
+    await until(()=>chips.evaluateAll((imgs,src)=>imgs.length===1 && imgs[0].complete &&
+      imgs[0].naturalWidth>0 && imgs[0].getAttribute('src')===src,portrait),
+      {error:'Flow 角色参考素材未通过读回检查。'});
   }
   if(plan.previousImage) {
     const previous=tileFor(plan.previousImage);
     if(await previous.count()!==1) throw new Error('Flow 未找到唯一可见的上一张图。');
     references.push(await previous.locator('img[data-media-id]').getAttribute('src'));
     await previous.hover({timeout:wait});
-    await click(button(previous,'More options'));
+    await click(button(previous,'More options'),'上一张图更多操作按钮',wait,{direct:true});
     await click(item(page,/Add to prompt/));
   }
   await click(prompt,'生图提示词输入框');
@@ -521,12 +549,25 @@ export async function runNativeImage(context) {
     const current=await ids();
     const fresh=current.filter(id=>id && !before.includes(id));
     if(fresh.length>1) throw new Error('Flow 图片列表变化，无法唯一确认结果。');
-    return fresh.length===1 && current.every(Boolean) && fresh[0];
+    if(fresh.length!==1 || !current.every(Boolean)) return false;
+    const candidate=tileFor(fresh[0]);
+    const ready=await candidate.evaluateAll(els=>{
+      if(els.length!==1) return false;
+      const el=els[0];
+      const imgs=el.querySelectorAll('img[data-media-id]');
+      if(imgs.length!==1) return false;
+      const [img]=imgs;
+      const src=img.getAttribute('src');
+      if(!src || !img.complete || img.naturalWidth<=0 || img.naturalHeight<=0) return false;
+      return Boolean(el.querySelector('button[aria-label="Reuse prompt"]') &&
+        el.querySelector('button[aria-label="More options"]'));
+    });
+    return ready && fresh[0];
   },{signal,timeoutMs:plan.timeoutMs,error:'Flow 未出现唯一的新图片。'});
   const tile=tileFor(image_id);
   await tile.hover({timeout:wait});
   if(text(await bodyText(prompt))) throw new Error('Flow 草稿未清空，无法核对图片。');
-  await click(button(tile,'Reuse prompt'));
+  await click(button(tile,'Reuse prompt'),'复用提示词按钮',wait,{direct:true});
   await until(async()=>text(await bodyText(prompt))===text(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
   // The asset is attributable now. A crash clearing the temporary prompt or
   // reloading restored ingredients must not lose the only download receipt.
@@ -547,7 +588,7 @@ export async function runNativeImage(context) {
 export async function checkNative(page,r,kind) {
   if(kind==='flow_video' || kind==='flow_image') {
     await assertProject(page,r);
-    await one(page,agent);
+    await one(page,agent,readyWait,'Flow Agent 按钮');
     await one(page,'button[aria-label="Start generation"]');
     return;
   }
@@ -800,7 +841,7 @@ export async function runNativeTrim(context) {
   const previous=await sceneTitles();
   if(previous.includes('') || new Set(previous).size!==previous.length) throw new Error('Flow 现有场景无法唯一核对。');
   await source.tile.hover({timeout:wait});
-  await click(button(source.tile,'More options'));
+  await click(button(source.tile,'More options'),'源视频更多操作按钮',wait,{direct:true});
   await item(page,/Add to scene/).waitFor({timeout:wait});
   await click(item(page,/Add to scene/));
   const newScene=item(page,/New scene/);
