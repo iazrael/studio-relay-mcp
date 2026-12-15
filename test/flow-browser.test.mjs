@@ -222,6 +222,7 @@ async function nativeScenario(opts,kind,input,testFn){
         <button aria-label="Add media menu" id="addmedia">Add</button>
         <div class="ProseMirror" contenteditable="true" aria-label="What do you want to create?" id="editor">${state.draft}</div>
         <button id="startbtn">Start</button>
+        <button id="endbtn">End</button>
         <div id="chipwrap">${state.hasFrame?`<button aria-label="Image ingredient"><img src="${pngData}"></button>`:''}</div>
         <button aria-label="Settings trigger" id="settings">Video · ${state.resolution} · ${state.seconds}s crop_${state.aspect.replace(':','_')} ${state.outputs}</button>
         <button aria-label="Start generation" id="gen">Generate</button>
@@ -282,7 +283,9 @@ async function nativeScenario(opts,kind,input,testFn){
             if(e.key==='ArrowLeft'){e.preventDefault();st.seconds=Math.max(4,st.seconds-1);len.value=st.seconds;syncSettings();}
           };
           ${opts.drift?`editor.addEventListener('input',()=>{st.model='Veo 3.1 - Quality';syncSettings();});`:''}
-          startbtn.onclick=()=>{picker.style.display='block';};
+          window.__frameSlots=[];
+          startbtn.onclick=()=>{window.__frameSlots.push('Start');picker.style.display='block';};
+          endbtn.onclick=()=>{window.__frameSlots.push('End');picker.style.display='block';};
           for(const o of optlist.children){
             o.onclick=()=>{for(const x of optlist.children) x.setAttribute('aria-selected','false'); o.setAttribute('aria-selected','true');};
           }
@@ -295,7 +298,10 @@ async function nativeScenario(opts,kind,input,testFn){
           };
           addbtn.onclick=()=>{
             picker.style.display='none';
-            chipwrap.innerHTML='<button aria-label="Image ingredient"><img src="${pngData}"></button>';
+            const b=document.createElement('button');
+            b.setAttribute('aria-label','Image ingredient');
+            b.innerHTML='<img src="${pngData}">';
+            chipwrap.appendChild(b);
           };
           gen.onclick=async()=>{
             const p=editor.innerText.trim();
@@ -370,8 +376,9 @@ async function nativeScenario(opts,kind,input,testFn){
     await page.goto(url);
     const plan=flowPlan(nativeConfig,kind,input),r=flowRecipe(nativeConfig,kind,input,plan),trace=[];
     const frame=input.start_frame?{name:opts.frameName??'job-frame.png',buffer:tinyPng,mimeType:'image/png'}:undefined;
+    const endFrame=input.end_frame?{name:opts.endFrameName??'job-frame-end.png',buffer:tinyPng,mimeType:'image/png'}:undefined;
     const run=(extra={})=>runFlow({
-      page,r,kind,args:input,plan,frame,...extra,
+      page,r,kind,args:input,plan,frame,endFrame,...extra,
       stage:s=>trace.push(s),markSubmitted:extra.markSubmitted??(()=>trace.push('marked')),protect:()=>trace.push('protected'),
       saveVideo:extra.saveVideo??(async action=>{await action.click(); return {path:'out.mp4',bytes:1024,format:'mp4'};}),
       signal:new AbortController().signal,
@@ -389,6 +396,23 @@ browserTest('native video uploads start frame, verifies settings once, and downl
   assert.deepEqual(out,{clip_id:'clip-new',model:nativeArgs.model,path:'out.mp4',bytes:1024,format:'mp4'});
   assert.equal(state.clicks,1); assert.equal(state.downloads,1);
   assert.deepEqual(trace,['prepare','marked','protected','generate','download']);
+}));
+browserTest('native video uploads both start and end frames and verifies two frame chips before submit',()=>nativeScenario({},'flow_video',{...nativeArgs,end_frame:'tail.png'},async({page,run,trace,state})=>{
+  let chipsAtSubmit=0, slotsAtSubmit=[];
+  const out=await run({markSubmitted:()=>{
+    trace.push('marked');
+    chipsAtSubmit=page.locator('button[aria-label="Image ingredient"] img').count();
+    slotsAtSubmit=page.evaluate(()=>window.__frameSlots);
+  }});
+  assert.deepEqual(out,{clip_id:'clip-new',model:nativeArgs.model,path:'out.mp4',bytes:1024,format:'mp4'});
+  assert.equal(await chipsAtSubmit,2);
+  assert.deepEqual(await slotsAtSubmit,['Start','End']);
+  assert.equal(state.clicks,1); assert.equal(state.downloads,1);
+  assert.deepEqual(trace,['prepare','marked','protected','generate','download']);
+}));
+browserTest('native video rejects end_frame when editor already holds a frame',()=>nativeScenario({existingFrame:true},'flow_video',{...nativeArgs,start_frame:undefined,end_frame:'tail.png'},async({run,trace,state})=>{
+  await assert.rejects(run,/已有尾帧/);
+  assert.equal(state.clicks,0); assert.ok(!trace.includes('marked'));
 }));
 
 browserTest('native video refuses existing draft, duplicate frame, blocker, and settings drift before submit',async()=>{

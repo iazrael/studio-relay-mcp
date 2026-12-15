@@ -918,8 +918,12 @@ export class Studio {
   async runFlowJob(job,args,plan,markSubmitted,stage,confirmResult,recovery,recoveryFile) {
     const r=flowRecipe(this.config,job.kind,args,plan);
     if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
-    const [input]=await uploadFiles(this.root,!recovery && args.start_frame?[args.start_frame]:[]);
-    const frame=input && {...input,name:matchesSha256Filename(input)?input.name:job.id+extname(input.name)};
+    const frameNames=!recovery ? [args.start_frame,args.end_frame].filter(Boolean) : [];
+    const uploaded=await uploadFiles(this.root,frameNames);
+    let idx=0;
+    const wrapFrame=(raw,suffix)=>raw && {...raw,name:matchesSha256Filename(raw)?raw.name:job.id+suffix+extname(raw.name)};
+    const frame=!recovery && args.start_frame ? wrapFrame(uploaded[idx++],'') : undefined;
+    const endFrame=!recovery && args.end_frame ? wrapFrame(uploaded[idx++],'-end') : undefined;
     const key='flow:'+r.url;
     let lastStage='browser';
     const trackStage=name=>{ lastStage=name; stage(name); };
@@ -938,7 +942,7 @@ export class Studio {
       const result=await runFlow({confirmResult,recovery,page,r,kind:job.kind,args,plan,markSubmitted,stage:trackStage,signal:this.stop.signal,
         afterSubmit:()=>this.recordSubmit('Flow'),
         protect:()=>{if (context.preservePage) {context.preservePage(page);this.pages.delete(key);}},
-        frame,
+        frame,endFrame,
         saveImage:button=>transferResult(page,button,this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,false,{recoveryFile}),
         saveVideo:async(card,recipe)=>transferResult(page,r.ui==='google-flow'?card:await one(card,recipe.download),this.root,job.id,false,plan.downloadTimeoutMs,this.stop.signal,false,null,context,true,{recoveryFile}),
       });

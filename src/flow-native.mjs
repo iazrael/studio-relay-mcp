@@ -149,7 +149,7 @@ async function generationSettings(page,args,apply) {
   await click(settings);
   await scope.waitFor({timeout:wait});
   try{
-    const required=['Video',args.start_frame?'Frames':'Ingredients',args.aspect_ratio,'x1'];
+    const required=['Video',(args.start_frame || args.end_frame)?'Frames':'Ingredients',args.aspect_ratio,'x1'];
     if (apply) {
       await choose(scope,required[0]);
       const current=await modelText(scope);
@@ -194,37 +194,40 @@ async function generationSettings(page,args,apply) {
   }
 }
 
-async function attachFrame(page,file,signal) {
+async function attachFrame(page,file,signal,slot='Start',expectedBefore=0) {
   const chip='button[aria-label="Image ingredient"] img';
-  if(await vis(page,chip).count()) throw new Error('Flow 编辑器已有首帧。');
-  await click(button(page,'Start'),'Start 首帧按钮',panelWait);
+  const label=slot==='End'?'尾帧':'首帧';
+  if(await vis(page,chip).count()!==expectedBefore)
+    throw new Error(expectedBefore===0?`Flow 编辑器已有${label}。`:`Flow 编辑器已有非预期${label}。`);
+  await click(button(page,slot),`${slot} ${label}按钮`,panelWait);
   const picker=page.locator('.cdk-overlay-pane').filter({hasText:'Select a frame image'});
   try { await picker.waitFor({timeout:panelWait}); }
-  catch (error) { throw new Error('Flow 等待首帧选择弹窗超时。',{cause:error}); }
+  catch (error) { throw new Error(`Flow 等待${label}选择弹窗超时。`,{cause:error}); }
   const option=picker.getByRole('option',{name:file.name,exact:true});
   const existing=await option.count();
-  if(existing>1) throw new Error('Flow 项目已有多个同名首帧，无法唯一定位。');
-  if(existing===1 && !matchesSha256Frame(file)) throw new Error('Flow 项目已有同名首帧，请使用唯一的文件名。');
+  if(existing>1) throw new Error(`Flow 项目已有多个同名${label}，无法唯一定位。`);
+  if(existing===1 && !matchesSha256Frame(file)) throw new Error(`Flow 项目已有同名${label}，请使用唯一的文件名。`);
   if(existing===0) {
-    const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),'上传首帧按钮',panelWait)]);
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),`上传${label}按钮`,panelWait)]);
     await chooser.setFiles(file,{timeout:panelWait});
     await until(async()=>{
       await checkBlocker(page);
       const count=await option.count();
       if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
       return count===1;
-    },{timeoutMs:60000,signal,error:'Flow 未显示本轮上传的首帧。'});
+    },{timeoutMs:60000,signal,error:`Flow 未显示本轮上传的${label}。`});
   }
-  if(await option.getAttribute('aria-selected')!=='true') await click(option,'上传的首帧选项',panelWait);
-  await until(async()=>await option.getAttribute('aria-selected')==='true',{error:'Flow 未选中上传的首帧。'});
+  if(await option.getAttribute('aria-selected',{timeout:wait})!=='true') await click(option,`上传的${label}选项`,panelWait);
+  await until(async()=>await option.getAttribute('aria-selected',{timeout:wait})==='true',{error:`Flow 未选中上传的${label}。`});
   await click(button(picker,'Add to prompt'),'添加到提示词按钮',panelWait);
   try { await picker.waitFor({state:'hidden',timeout:panelWait}); }
-  catch (error) { throw new Error('Flow 首帧选择弹窗未关闭。',{cause:error}); }
+  catch (error) { throw new Error(`Flow ${label}选择弹窗未关闭。`,{cause:error}); }
+  const expectedAfter=expectedBefore+1;
   await until(async()=>{
     await checkBlocker(page);
     const images=vis(page,chip);
-    return await images.count()===1 && await images.evaluate(img=>img.complete && img.naturalWidth>0);
-  },{error:'Flow 未确认首帧已添加。'});
+    return await images.evaluateAll((els,n)=>els.length===n && els.every(img=>img.complete && img.naturalWidth>0),expectedAfter);
+  },{error:`Flow 未确认${label}已添加。`});
 }
 
 async function gallery(page) {
@@ -327,7 +330,7 @@ async function downloadNative(page,r,args,proof,confirmResult,stage,saveVideo) {
   return {clip_id,model:args.model,...await saveVideo(action)};
 }
 
-export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afterSubmit,protect,stage,saveVideo,frame,confirmResult,recovery}) {
+export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afterSubmit,protect,stage,saveVideo,frame,endFrame,confirmResult,recovery}) {
   if(recovery) {
     await assertProject(page,r);
     if(recovery.clip_id) {
@@ -347,7 +350,9 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   const prompt=await ordinaryEditor(page,r);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
   await generationSettings(page,args,true);
-  if(frame) await attachFrame(page,frame,signal);
+  let attachedFrames=0;
+  if(frame) { await attachFrame(page,frame,signal,'Start',attachedFrames); attachedFrames++; }
+  if(endFrame) { await attachFrame(page,endFrame,signal,'End',attachedFrames); attachedFrames++; }
   const originalCards=await stableGallery(page,r,signal);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有其他草稿，未覆盖。');
   signal?.throwIfAborted();
@@ -359,7 +364,8 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   const current=priorMedia(await gallery(page));
   if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
   if(text(await bodyText(prompt))!==text(sent)) throw new Error('Flow 提示词未通过读回检查。');
-  if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==(frame?1:0)) throw new Error('Flow 首帧未通过读回检查。');
+  if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==attachedFrames)
+    throw new Error(endFrame?'Flow 首尾帧未通过读回检查。':'Flow 首帧未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
   if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
   signal?.throwIfAborted();

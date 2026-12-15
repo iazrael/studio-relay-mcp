@@ -45,7 +45,8 @@ const definitions={
     request_id:id,prompt,model:z.string().trim().min(1).max(100),
     aspect_ratio:z.enum(['9:16','16:9']),duration_seconds:z.number().int().min(3).max(15),
     resolution:z.string().trim().min(1).max(40).optional(),
-    start_frame:inputFilename.optional(),track_result:z.boolean().optional().describe("追加唯一引用标记到提示词，允许恢复未确认的生成。"),
+    start_frame:inputFilename.optional(),end_frame:inputFilename.optional(),
+    track_result:z.boolean().optional().describe("追加唯一引用标记到提示词，允许恢复未确认的生成。"),
   })],
   flow_trim:['在已校准的 Flow Scenebuilder 裁剪指定片段（源片相对秒数），不重新生成。',z.strictObject({
     request_id:id,clip_id:z.string().min(1).max(200),

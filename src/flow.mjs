@@ -68,10 +68,11 @@ export function flowPlan(config,kind,args) {
       return label;
     };
     if(args.track_result && r.ui!=='google-flow') throw new Error('结果跟踪仅支持原生 Flow。');
-    if(args.start_frame && r.ui!=='google-flow') throw new Error('当前 Flow 配置未启用首帧上传。');
+    if((args.start_frame || args.end_frame) && r.ui!=='google-flow')
+      throw new Error(args.end_frame?'当前 Flow 配置未启用首帧或尾帧上传。':'当前 Flow 配置未启用首帧上传。');
     if(r.ui==='google-flow' && args.resolution && !/^\d{3,4}p$/.test(args.resolution)) throw new Error('Flow 分辨率必须使用网页标签，例如 720p。');
     if(r.ui==='google-flow') options={
-      mode:args.start_frame?'Frames':'Video',model:chosen,aspect_ratio:args.aspect_ratio,duration,outputs:'1',
+      mode:(args.start_frame || args.end_frame)?'Frames':'Video',model:chosen,aspect_ratio:args.aspect_ratio,duration,outputs:'1',
       ...(args.resolution ? {resolution:args.resolution} : {}),
     };
     else options=resolveOptions(r,chosen,{
@@ -133,11 +134,11 @@ export async function flowCheck(page,r,kind) {
     if (!(await cards(scene,r.clips,r.clipIdAttribute)).size) throw new Error("请先在测试场景中加入一个片段。");
   }
 }
-export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,saveImage,frame}) {
+export async function runFlow({recovery,confirmResult,page,r,kind,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,saveImage,frame,endFrame}) {
   if(!recovery && typeof markSubmitted!=='function') throw new Error('缺少补下载证据，不能重新生成或剪辑。');
   if(recovery && r.ui!=='google-flow') throw new Error('仅可在原生 Flow 中恢复。');
   if(kind==='flow_image') return runNativeImage({page,r,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveImage,recovery,confirmResult});
-  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,frame});
+  if(r.ui==='google-flow') return (kind==='flow_video'?runNativeVideo:runNativeTrim)({recovery,confirmResult,page,r,args,plan,markSubmitted,afterSubmit,protect,stage,signal,saveVideo,frame,endFrame});
   await assertStill(page,r);
   stage('prepare');
   if (kind==='flow_trim') {

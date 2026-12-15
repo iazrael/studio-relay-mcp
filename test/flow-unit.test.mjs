@@ -101,12 +101,16 @@ test('native Flow URL, recipe, plan, route and timecode validation',()=>{
     flow_trim:{calibrated:true,ui:'google-flow',projectUrl:url,fps:24},
   };
   assert.throws(()=>flowPlan(config,'flow_video',{...args,start_frame:'hook.png'}),/未启用首帧/);
+  assert.throws(()=>flowPlan(config,'flow_video',{...args,end_frame:'tail.png'}),/未启用首帧或尾帧/);
   assert.throws(()=>flowPlan({flow_video:{...nativeCfg.flow_video,fps:0}},'flow_video',args),/帧率无效/);
   assert.throws(()=>flowPlan(nativeCfg,'flow_video',{...args,resolution:'HD'}),/720p/);
   const framePlan=flowPlan(nativeCfg,'flow_video',{...args,duration_seconds:8,resolution:'720p',start_frame:'hook.png'});
   assert.equal(framePlan.options.mode,'Frames');
   assert.equal(framePlan.options.outputs,'1');
   assert.equal(framePlan.options.resolution,'720p');
+  const endFramePlan=flowPlan(nativeCfg,'flow_video',{...args,duration_seconds:8,resolution:'720p',start_frame:'hook.png',end_frame:'tail.png'});
+  assert.equal(endFramePlan.options.mode,'Frames');
+  assert.equal(flowPlan(nativeCfg,'flow_video',{...args,duration_seconds:8,resolution:'720p',end_frame:'tail.png'}).options.mode,'Frames');
 
   assert.equal(timecodeFrames('00:00:00',24),0);
   assert.equal(timecodeFrames('00:05:21',24),141);
