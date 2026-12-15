@@ -838,3 +838,39 @@ for(const transient of [true,false]) browserTest('Flow 列表暂时缺卡后'+(t
   else await assert.rejects(run(),/结果列表已变化/);
   assert.equal(state.clicks,transient?1:0);
 }));
+
+browserTest('Flow 视口外虚拟滚动缓冲行增减旧卡不阻断提交且不误选为新结果',()=>nativeScenario({},'flow_video',{...nativeArgs,track_result:true},async({page,run,state})=>{
+  await page.evaluate(img=>{
+    const mountOffscreen=suffix=>{
+      const tile=document.createElement('flow-grid-tile-container');
+      tile.style.cssText='position:fixed;top:2400px;left:0;width:120px;height:180px;';
+      tile.dataset.vid='clip-offscreen-'+suffix;
+      tile.innerHTML='<flow-video-tile><img src="'+img+'#offscreen-'+suffix+'"><span>play_circle</span></flow-video-tile>';
+      document.querySelector('#videos').appendChild(tile);
+    };
+    document.querySelector('.ProseMirror').addEventListener('input',()=>mountOffscreen('before'),{once:true});
+    document.querySelector('button[aria-label="Start generation"]').addEventListener('click',()=>mountOffscreen('after'),{once:true});
+  },pngData);
+  const out=await run();
+  assert.equal(out.clip_id,'clip-new');
+  assert.equal(state.clicks,1);
+  assert.equal(state.downloads,1);
+}));
+
+browserTest('Flow 视频卡悬停切换为预览 video 标签时仍保持同一资产身份',()=>nativeScenario({},'flow_video',nativeArgs,async({page,run,state})=>{
+  await page.evaluate(()=>{
+    document.querySelector('.ProseMirror').addEventListener('input',()=>{
+      const tile=document.querySelector('#videos flow-video-tile');
+      const img=tile?.querySelector('img');
+      if(!img) return;
+      const base=img.getAttribute('src');
+      const video=document.createElement('video');
+      video.setAttribute('src',base+'=mm,22,15');
+      img.replaceWith(video);
+    },{once:true});
+  });
+  const out=await run();
+  assert.equal(out.clip_id,'clip-new');
+  assert.equal(state.clicks,1);
+  assert.equal(state.downloads,1);
+}));

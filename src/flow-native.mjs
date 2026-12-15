@@ -259,16 +259,27 @@ async function attachFrame(page,file,signal,slot='Start',expectedBefore=0) {
   },{error:`Flow 未确认${label}已添加。`});
 }
 
-async function gallery(page) {
-  const rows=await vis(page,card).evaluateAll(tiles=>tiles.map(el=>({
-    image:el.querySelector('flow-video-tile img')?.getAttribute('src') ?? '',
-    body:el.querySelector('flow-video-tile')?.innerText ?? '',
-  })));
-  // 忽略视口外尚未触发懒加载的历史已完成视频卡（含 play_circle 且无进度百分比），避免长项目误判为未完成任务。
-  return rows.filter(row=>row.image || !row.body.includes('play_circle') || /(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(row.body));
+async function gallery(page,{viewportOnly=false}={}) {
+  const rows=await vis(page,card).evaluateAll(tiles=>tiles.map(el=>{
+    const rect=el.getBoundingClientRect();
+    const imgSrc=el.querySelector('flow-video-tile img')?.getAttribute('src') ?? '';
+    const videoSrc=(el.querySelector('flow-video-tile video')?.getAttribute('src') ?? '').replace(/=[^/?#]+$/,'');
+    return {
+      image:imgSrc || videoSrc,
+      body:el.querySelector('flow-video-tile')?.innerText ?? '',
+      inViewport:rect.height>0 && rect.bottom>0 && rect.top<window.innerHeight,
+    };
+  }));
+  // 忽略视口外尚未触发懒加载的历史已完成视频卡（含 play_circle 且无进度百分比）；
+  // viewportOnly 时同时忽略视口外虚拟滚动缓冲行的已完成历史卡，避免增减缓冲行误判为结果列表变化。
+  return rows.filter(row=>{
+    if(!row.image && row.body.includes('play_circle') && !/(?:^|\n)\s*\d{1,3}%\s*(?:\n|$)/.test(row.body)) return false;
+    if(viewportOnly && !row.inViewport && !pendingCard(row)) return false;
+    return true;
+  });
 }
 function videoCard(page,image) {
-  return page.locator(card+':has(flow-video-tile img[src='+JSON.stringify(image)+'])');
+  return page.locator(card+':has(flow-video-tile img[src='+JSON.stringify(image)+']), '+card+':has(flow-video-tile video[src^='+JSON.stringify(image)+'])');
 }
 function priorMedia(cards) {
   const ids=new Set(cards.map(item=>item.image));
@@ -279,7 +290,7 @@ async function stableGallery(page,r,signal,original) {
   let previous;
   return until(async()=>{
     await assertProject(page,r);
-    const rows=await gallery(page);
+    const rows=await gallery(page,{viewportOnly:true});
     const ids=new Set(rows.map(row=>row.image));
     if(rows.some(pendingCard) || ids.size!==rows.length ||
       (original && (ids.size!==original.size || [...ids].some(id=>!original.has(id))))) {
@@ -368,7 +379,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
     } else {
       if(!recovery.tag) throw new Error('原任务缺少唯一核对标记。');
       await checkNative(page,r,'flow_video');
-      const rows=(await gallery(page)).filter(row=>!row.image || !recovery.before.includes(fingerprint(row.image)));
+      const rows=(await gallery(page,{viewportOnly:true})).filter(row=>!row.image || !recovery.before.includes(fingerprint(row.image)));
       await findTracked(page,r,rows,trackedPrompt(args,recovery));
     }
     return downloadNative(page,r,args,recovery,confirmResult,stage,saveVideo);
@@ -390,7 +401,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   await stableGallery(page,r,signal,originalCards);
   const summary=await generationSettings(page,args,false);
   await assertProject(page,r);
-  const current=priorMedia(await gallery(page));
+  const current=priorMedia(await gallery(page,{viewportOnly:true}));
   if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
   if(text(await bodyText(prompt))!==text(sent)) throw new Error('Flow 提示词未通过读回检查。');
   if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==attachedFrames)
@@ -408,7 +419,7 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
     const cards=await gallery(page);
     const retained=cards.filter(row=>originalCards.has(row.image));
     if(!tag && new Set(retained.map(row=>row.image)).size!==originalCards.size) throw new Error('Flow 结果列表中已有视频发生变化。');
-    const next=cards.filter(row=>!originalCards.has(row.image));
+    const next=cards.filter(row=>!originalCards.has(row.image) && (row.inViewport || pendingCard(row)));
     for(const [pattern,code,message] of platformNotices) {
       if(next.some(row=>pattern.test(row.body))) throw new ProviderError(code,message);
     }
