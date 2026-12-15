@@ -203,19 +203,48 @@ async function attachFrame(page,file,signal,slot='Start',expectedBefore=0) {
   const picker=page.locator('.cdk-overlay-pane').filter({hasText:'Select a frame image'});
   try { await picker.waitFor({timeout:panelWait}); }
   catch (error) { throw new Error(`Flow 等待${label}选择弹窗超时。`,{cause:error}); }
-  const option=picker.getByRole('option',{name:file.name,exact:true});
+  // Uploads includes the media type in the accessible name, Images does not.
+  const option=picker.getByRole('option',{name:file.name,exact:true})
+    .or(picker.getByRole('option',{name:file.name+' Image',exact:true}));
+  const uploading=picker.getByRole('option',{name:'Uploading '+file.name,exact:true})
+    .or(picker.getByRole('option',{name:'Uploading '+file.name+' Image',exact:true}));
+  // Flow virtualizes the asset list. A missing row may just be off screen.
+  const search=picker.getByPlaceholder('Search assets',{exact:true});
+  const searchable=await search.isVisible();
+  if(searchable && !await uploading.count()) {
+    await search.fill(file.name,{timeout:wait});
+    const empty=picker.getByText('No assets found.',{exact:true});
+    await until(async()=>{
+      await checkBlocker(page);
+      if(await uploading.count() || await option.count()) return true;
+      if(!await empty.isVisible()) return false;
+      // Allow the debounced search to replace a previous empty state.
+      await sleep(600,undefined,{signal});
+      return await empty.isVisible();
+    },{timeoutMs:panelWait,signal,error:`Flow 未确认${label}搜索结果，未上传。`});
+  }
+  if(await uploading.count()) throw new Error(`Flow 同名${label}正在上传，请等待上传完成，未重复上传。`);
   const existing=await option.count();
   if(existing>1) throw new Error(`Flow 项目已有多个同名${label}，无法唯一定位。`);
   if(existing===1 && !matchesSha256Frame(file)) throw new Error(`Flow 项目已有同名${label}，请使用唯一的文件名。`);
   if(existing===0) {
+    if(searchable) {
+      if(!await picker.getByText('No assets found.',{exact:true}).isVisible())
+        throw new Error(`Flow ${label}搜索结果已变化，未上传。`);
+      await search.fill('',{timeout:wait});
+    }
     const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),`上传${label}按钮`,panelWait)]);
     await chooser.setFiles(file,{timeout:panelWait});
+    const appearBy=Date.now()+60000;
     await until(async()=>{
       await checkBlocker(page);
+      const pending=await uploading.count();
       const count=await option.count();
-      if(count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
+      if(pending>1 || count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
+      if(pending) return false;
+      if(!count && Date.now()>=appearBy) throw new Error(`Flow 未显示本轮上传的${label}。`);
       return count===1;
-    },{timeoutMs:60000,signal,error:`Flow 未显示本轮上传的${label}。`});
+    },{timeoutMs:240000,signal,error:`Flow ${label}上传超过 4 分钟仍未完成，请在网页核对上传状态，未提交生成。`});
   }
   if(await option.getAttribute('aria-selected',{timeout:wait})!=='true') await click(option,`上传的${label}选项`,panelWait);
   await until(async()=>await option.getAttribute('aria-selected',{timeout:wait})==='true',{error:`Flow 未选中上传的${label}。`});
@@ -531,9 +560,10 @@ export async function runNativeImage(context) {
     if(await previous.count()!==1) throw new Error('Flow 未找到唯一可见的上一张图。');
     references.push(await previous.locator('img[data-media-id]').getAttribute('src'));
     await previous.hover({timeout:wait});
-    await click(button(previous,'More options'),'上一张图更多操作按钮',wait,{direct:true});
-    const addPrev=item(page,/Add to prompt/);
-    await click(addPrev,'添加上一张图按钮');
+    // Wait for the hover controls to receive pointer events before opening the menu.
+    await button(previous,'More options').click({timeout:wait});
+    const addPrev=page.getByRole('menuitem',{name:'Add to prompt',exact:true});
+    await addPrev.click({timeout:wait});
     if(await addPrev.isVisible()) await page.keyboard.press('Escape');
   }
   await click(prompt,'生图提示词输入框');

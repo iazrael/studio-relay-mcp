@@ -243,6 +243,7 @@ async function nativeScenario(opts,kind,input,testFn){
         </div>
         <div id="picker" class="cdk-overlay-pane" style="display:none">
           <div>Select a frame image</div>
+          ${opts.pendingUpload?'<input placeholder="Search assets" oninput="empty.hidden=!this.value"><div id="empty" hidden>No assets found.</div>':''}
           <input type="file" id="filein" style="display:none">
           <button id="upbtn">Upload media</button>
           <div id="optlist">${state.frames.map(n=>`<div role="option" aria-selected="false">${n}</div>`).join('')}</div>
@@ -295,6 +296,11 @@ async function nativeScenario(opts,kind,input,testFn){
             const opt=document.createElement('div'); opt.setAttribute('role','option'); opt.setAttribute('aria-selected','false'); opt.textContent=f.name;
             opt.onclick=()=>{for(const o of optlist.children) o.setAttribute('aria-selected','false'); opt.setAttribute('aria-selected','true');};
             optlist.appendChild(opt);
+            if(${!!opts.pendingUpload}) {
+              if(document.querySelector('[placeholder="Search assets"]').value) throw new Error('search filter still active');
+              opt.textContent='Uploading '+f.name;
+              setTimeout(()=>{opt.textContent=f.name+' Image';},500);
+            }
           };
           addbtn.onclick=()=>{
             picker.style.display='none';
@@ -397,7 +403,7 @@ browserTest('native video uploads start frame, verifies settings once, and downl
   assert.equal(state.clicks,1); assert.equal(state.downloads,1);
   assert.deepEqual(trace,['prepare','marked','protected','generate','download']);
 }));
-browserTest('native video uploads both start and end frames and verifies two frame chips before submit',()=>nativeScenario({},'flow_video',{...nativeArgs,end_frame:'tail.png'},async({page,run,trace,state})=>{
+browserTest('native video uploads both start and end frames and verifies two frame chips before submit',()=>nativeScenario({pendingUpload:true},'flow_video',{...nativeArgs,end_frame:'tail.png'},async({page,run,trace,state})=>{
   let chipsAtSubmit=0, slotsAtSubmit=[];
   const out=await run({markSubmitted:()=>{
     trace.push('marked');
@@ -430,9 +436,45 @@ browserTest('native video refuses existing draft, duplicate frame, blocker, and 
   }
 });
 
+browserTest('native video searches beyond the visible frame list before upload',()=>nativeScenario(
+  {duplicateFrame:true},'flow_video',nativeArgs,async({page,run,state})=>{
+    await page.locator('#optlist').evaluate(list=>{
+      const input=document.createElement('input');
+      input.placeholder='Search assets';
+      list.before(input);
+      list.hidden=true;
+      input.oninput=()=>setTimeout(()=>{list.hidden=input.value!=='job-frame.png';},250);
+    });
+    let uploads=0;
+    page.on('filechooser',()=>uploads++);
+    await assert.rejects(run,/同名首帧/);
+    assert.equal(uploads,0);
+    assert.equal(state.clicks,0);
+  }));
+
+browserTest('native video never reuploads a pending frame with the same name',()=>nativeScenario(
+  {duplicateFrame:true},'flow_video',nativeArgs,async({page,run,state})=>{
+    await page.locator('#optlist [role=option]').evaluate(el=>el.prepend('Uploading '));
+    let uploads=0;
+    page.on('filechooser',()=>uploads++);
+    await assert.rejects(run,/正在上传/);
+    assert.equal(uploads,0);
+    assert.equal(state.clicks,0);
+  }));
+
+browserTest('native video recognizes Image subtitle in Uploads and refuses a duplicate filename',()=>nativeScenario(
+  {duplicateFrame:true},'flow_video',nativeArgs,async({page,run,state})=>{
+    await page.locator('#optlist [role=option]').evaluate(el=>{
+      el.innerHTML='<span class="asset-title">job-frame.png</span> <span class="type-subtitle">Image</span>';
+    });
+    await assert.rejects(run,/同名首帧/);
+    assert.equal(state.clicks,0);
+  }));
+
 browserTest('native video reuses existing SHA-256 start frame only when content hash matches',async()=>{
   const realSha=createHash('sha256').update(tinyPng).digest('hex')+'.png';
   await nativeScenario({duplicateFrame:true,frameName:realSha},'flow_video',nativeArgs,async({run,state,page})=>{
+    await page.locator('#optlist [role=option]').evaluate(el=>el.append(' Image'));
     let filechooserOpened=false;
     page.on('filechooser',()=>{filechooserOpened=true;});
     const out=await run();
@@ -667,13 +709,15 @@ browserTest('Flow image waits for tile action buttons before hovering a new imag
 browserTest('Flow image closes lingering previous-image menu before typing prompt',()=>scenario(
   `<style>
     .ProseMirror{position:fixed;bottom:16px;left:16px;width:240px;height:40px}
+    #prev{position:fixed;top:280px;left:420px}
     #prev-menu:not([hidden]){position:fixed;inset:0;z-index:20;background:rgba(0,0,0,0.4)}
   </style>
   <script>
     window.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('prev-menu').hidden=true;});
   </script>
   <flow-image-tile id="prev"><img data-media-id="prev" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
-  <button aria-label="More options" onclick="document.getElementById('prev-menu').hidden=false">PrevMenu</button></flow-image-tile>
+  <span style="position:relative"><button aria-label="More options" onmouseenter="this.onmouseenter=null;mask.hidden=false;setTimeout(()=>mask.hidden=true,1800)" onclick="document.getElementById('prev-menu').hidden=false">PrevMenu</button>
+  <span id="mask" hidden style="position:absolute;inset:-4px;z-index:10"></span></span></flow-image-tile>
   <div id="prev-menu" hidden><button role="menuitem" onclick="chip.append(document.querySelector('#prev img').cloneNode())">Add to prompt</button></div>`
   +imagePage(),'flow_image',{prompt:'rain',aspect_ratio:'9:16'},async({run})=>{
     assert.deepEqual(await run({plan:{modelId:'Nano Banana 3',previousImage:'prev',timeoutMs:10000}}),
