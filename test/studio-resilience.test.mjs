@@ -467,8 +467,12 @@ test('failure on open page captures debug screenshot and appends path without ma
   assert.match(res.error, /现场截图：/);
   assert.ok(shotTarget, 'should invoke page.screenshot');
   const files = await readdir(join(home, 'debug'));
-  assert.equal(files.length, 1);
-  assert.match(files[0], /^debug-shot-on-fail-browser-\d+\.png$/);
+  const pngs = files.filter(f => f.endsWith('.png'));
+  const logs = files.filter(f => f.endsWith('.log'));
+  assert.equal(pngs.length, 1);
+  assert.equal(logs.length, 1);
+  assert.match(pngs[0], /^debug-shot-on-fail-browser-\d+\.png$/);
+  assert.match(logs[0], /^debug-shot-on-fail-browser-\d+\.log$/);
 });
 
 test('failure screenshot downgrades non-safe errors and never masks original error when screenshot fails', async t => {

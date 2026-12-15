@@ -31,14 +31,33 @@ function wrapStepError(error, fallback) {
   if (error instanceof ProviderError || isSafeError(error)) return error;
   return new Error(isTimeoutError(error) ? `${fallback}超时。` : `${fallback}失败。`, {cause: error});
 }
-async function captureDebugScreenshot(root, page, jobId, stageName) {
+function summarizeDebugError(stageName, error) {
+  const firstLine = (e) => String(e?.message ?? '').split(/\r?\n/, 1)[0].slice(0, 240);
+  const srcFrames = (e) => String(e?.stack ?? '').split(/\r?\n/)
+    .filter((line) => /[/\\]src[/\\]/.test(line)).slice(0, 10);
+  const lines = [
+    `stage: ${stageName}`,
+    `error: ${error?.name ?? 'Error'}: ${firstLine(error)}`,
+    ...srcFrames(error),
+  ];
+  if (error?.cause) {
+    lines.push(`cause: ${error.cause?.name ?? 'Error'}: ${firstLine(error.cause)}`);
+    lines.push(...srcFrames(error.cause));
+  }
+  return lines.join('\n') + '\n';
+}
+async function captureDebugScreenshot(root, page, jobId, stageName, error = null) {
   if (!root || !page || page.isClosed?.() || typeof page.screenshot !== 'function') return null;
   try {
     const dir = join(root, 'debug');
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const safe = (s) => String(s ?? 'unknown').replace(/[^\w-]+/g, '_').slice(0, 64) || 'unknown';
-    const file = join(dir, `${safe(jobId)}-${safe(stageName)}-${Date.now()}.png`);
+    const base = join(dir, `${safe(jobId)}-${safe(stageName)}-${Date.now()}`);
+    const file = `${base}.png`;
     await page.screenshot({ path: file, timeout: 4000 });
+    if (error) {
+      await writeFile(`${base}.log`, summarizeDebugError(stageName, error), { mode: 0o600 }).catch(() => {});
+    }
     return file;
   } catch {
     return null;
@@ -929,7 +948,7 @@ export class Studio {
       return result;
     } catch (error) {
       if (!this.stop.signal.aborted) {
-        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage);
+        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage,error);
         throw attachDebugShot(error,shot);
       }
       throw error;
@@ -1279,7 +1298,7 @@ export class Studio {
     }
     } catch (error) {
       if (!this.stop.signal.aborted) {
-        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage);
+        const shot=await captureDebugScreenshot(this.root,page,job.id,lastStage,error);
         throw attachDebugShot(error,shot);
       }
       throw error;

@@ -640,6 +640,39 @@ browserTest('Flow image waits for tile action buttons before hovering a new imag
     assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
     assert.equal(await page.evaluate(()=>window.__hoveredReady),true);
   },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
+browserTest('Flow image closes lingering previous-image menu before typing prompt',()=>scenario(
+  `<style>
+    .ProseMirror{position:fixed;bottom:16px;left:16px;width:240px;height:40px}
+    #prev-menu:not([hidden]){position:fixed;inset:0;z-index:20;background:rgba(0,0,0,0.4)}
+  </style>
+  <script>
+    window.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('prev-menu').hidden=true;});
+  </script>
+  <flow-image-tile id="prev"><img data-media-id="prev" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+  <button aria-label="More options" onclick="document.getElementById('prev-menu').hidden=false">PrevMenu</button></flow-image-tile>
+  <div id="prev-menu" hidden><button role="menuitem" onclick="chip.append(document.querySelector('#prev img').cloneNode())">Add to prompt</button></div>`
+  +imagePage(),'flow_image',{prompt:'rain',aspect_ratio:'9:16'},async({run})=>{
+    assert.deepEqual(await run({plan:{modelId:'Nano Banana 3',previousImage:'prev',timeoutMs:10000}}),
+      {image_id:'fresh',model:'Nano Banana 3',path:'fresh.png'});
+  },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
+browserTest('Flow image retries hover until transition overlay clears and Reuse prompt becomes visible',()=>scenario(
+  `<style>
+    flow-image-tile:not([hidden]){display:block;position:fixed;top:76px;left:248px;width:148px;height:263px}
+    #blur-mask:not([hidden]){position:fixed;top:76px;left:248px;width:148px;height:263px;z-index:10;background:gray}
+    .hover-overlay{visibility:hidden}
+    flow-image-tile:hover .hover-overlay{visibility:visible}
+  </style>
+  <script>
+    window.__startBlur=()=>{fresh.hidden=false;const m=document.getElementById('blur-mask');m.hidden=false;setTimeout(()=>{m.remove();},2400);};
+  </script>
+  <div id="blur-mask" hidden></div>`+imagePage()
+    .replace(`fresh.hidden=false`,`window.__startBlur()`)
+    .replace(
+      `<button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button>\n<button aria-label="More options" onclick="dl.hidden=false">Menu</button>`,
+      `<div class="hover-overlay"><button aria-label="Reuse prompt" onclick="document.querySelector('.ProseMirror').innerText='rain'">Reuse</button><button aria-label="More options" onclick="dl.hidden=false">Menu</button></div>`
+    ),'flow_image',imageArgs,async({run})=>{
+    assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+  },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
 browserTest('Flow image refuses duplicate character names before submission',()=>scenario(imagePage(true),'flow_image',imageArgs,async({run,trace})=>{
   await assert.rejects(run,/唯一同名角色/);
   assert.ok(!trace.includes('marked'));

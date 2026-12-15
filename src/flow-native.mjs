@@ -509,7 +509,7 @@ export async function runNativeImage(context) {
     const addBtn=button(picker,'Add to prompt');
     // Some pickers immediately attach a character. Older ones require confirmation.
     await until(async()=>!await picker.isVisible() ||
-      await option.count()===1 && await option.getAttribute('aria-selected')==='true',
+      await option.count()===1 && await option.getAttribute('aria-selected',{timeout:wait})==='true',
       {error:'Flow 未选中唯一角色。'});
     if(await picker.isVisible() && await addBtn.isVisible()) {
       if(await option.locator('img').getAttribute('src',{timeout:wait})!==portrait) throw new Error('Flow 角色头像已变化。');
@@ -526,7 +526,9 @@ export async function runNativeImage(context) {
     references.push(await previous.locator('img[data-media-id]').getAttribute('src'));
     await previous.hover({timeout:wait});
     await click(button(previous,'More options'),'上一张图更多操作按钮',wait,{direct:true});
-    await click(item(page,/Add to prompt/));
+    const addPrev=item(page,/Add to prompt/);
+    await click(addPrev,'添加上一张图按钮');
+    if(await addPrev.isVisible()) await page.keyboard.press('Escape');
   }
   await click(prompt,'生图提示词输入框');
   await page.keyboard.insertText(args.prompt);
@@ -559,15 +561,23 @@ export async function runNativeImage(context) {
       const [img]=imgs;
       const src=img.getAttribute('src');
       if(!src || !img.complete || img.naturalWidth<=0 || img.naturalHeight<=0) return false;
+      if(/^https?:/i.test(src) && (img.naturalWidth<100 || img.naturalHeight<100)) return false;
       return Boolean(el.querySelector('button[aria-label="Reuse prompt"]') &&
         el.querySelector('button[aria-label="More options"]'));
     });
     return ready && fresh[0];
   },{signal,timeoutMs:plan.timeoutMs,error:'Flow 未出现唯一的新图片。'});
   const tile=tileFor(image_id);
-  await tile.hover({timeout:wait});
   if(text(await bodyText(prompt))) throw new Error('Flow 草稿未清空，无法核对图片。');
-  await click(button(tile,'Reuse prompt'),'复用提示词按钮',wait,{direct:true});
+  const reuse=button(tile,'Reuse prompt');
+  await until(async()=>{
+    await assertProject(page,r);
+    try {
+      await tile.hover({timeout:2000});
+      return await reuse.count()===1 && await reuse.isVisible();
+    } catch { return false; }
+  },{signal,timeoutMs:plan.timeoutMs,error:'Flow 图片复用提示词按钮未就绪。'});
+  await click(reuse,'复用提示词按钮',wait,{direct:true});
   await until(async()=>text(await bodyText(prompt))===text(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
   // The asset is attributable now. A crash clearing the temporary prompt or
   // reloading restored ingredients must not lose the only download receipt.
@@ -577,9 +587,9 @@ export async function runNativeImage(context) {
   await prompt.fill('',{timeout:wait});
   if(await chips.count()) {
     // Reuse prompt can restore the generated image's ingredients too.
-    await page.reload({waitUntil:'domcontentloaded',timeout:20000});
+    await page.reload({waitUntil:'domcontentloaded',timeout:60000});
     await assertProject(page,r);
-    await tile.waitFor({timeout:wait});
+    await tile.waitFor({timeout:readyWait});
     if(await chips.count()) throw new Error('Flow 复用提示词后仍有参考素材，请检查草稿。');
   }
   return downloadImage(context,image_id);
