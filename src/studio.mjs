@@ -704,7 +704,7 @@ export class Studio {
   }
 
   constructor(root,config,open=launch,db) {
-    this.slots=new TabSlots(db,(page,job,receipts)=>this.verifyRetirement(page,job,receipts),(page,job,baseline,opts)=>this.pristine(page,job,baseline,opts));
+    this.slots=new TabSlots(db,(page,job,receipts,row)=>this.verifyRetirement(page,job,receipts,row),(page,job,baseline,opts)=>this.pristine(page,job,baseline,opts));
     this.root=root; this.config=config; this.open=open;
     this.pages=new Map();
     this.closed=false;
@@ -779,13 +779,16 @@ export class Studio {
     if(count===1) return !norm(await controlValue(prompt,'提示词输入框'));
     return count===0 && allowUnrendered;
   }
-  async verifyRetirement(page,job,receipts) {
+  async verifyRetirement(page,job,receipts,row) {
     const args=JSON.parse(job.args);
     const r=recipe(this.config,job.kind,args,JSON.parse(job.plan));
     const plan=JSON.parse(job.plan);
     const {browserResult:proof,text:answer}=JSON.parse(job.result);
     const changed=()=>{throw new Error('原标签页内容已变化，未关闭。');};
-    if(page.url()!==proof.url) changed();
+    // A delayed draw save is accepted only when the caller supplies the ledger row.
+    let url;
+    const settled=async()=>{ url=page.url(); if(url!==proof.url && !(row && savedDraw(job,proof,r,row,url))) changed(); };
+    await settled();
     await checkPage(page,r,true);
     const users=isAudio(job.kind)?null:userTurns(page,r);
     const results=visible(page,r.results);
@@ -813,7 +816,8 @@ export class Studio {
       if(job.kind==='draw' ? await imageProof(result,r)!==proof.imageKey
         : norm(await text(r.output ? await one(result,r.output) : result))!==answer) changed();
     }
-    if(page.url()!==proof.url) changed();
+    await settled();
+    return url;
   }
   async sessionPage(job,key,browserResult,r,owner) {
     const context=await this.browserContext();

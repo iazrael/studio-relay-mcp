@@ -573,3 +573,65 @@ for(const redirect of [false,true]) test('生图生成期间保存'+(redirect?'�
   assert.equal(next.status,redirect?'uncertain':'complete');
   assert.equal((await clicks()).length,2);
 });
+
+// 首图下载完成后网页转为独立地址：此时切到别的生图会话，原页会进入关闭前核验。
+const savedDrawConfig=()=>{
+  const origin='https://aistudio.google.com/prompts/';
+  return {draw:{...config.draw,newUrl:origin+'new_chat?model=gemini-nano-banana-3',temporaryChat:true},origin};
+};
+
+test('生图延迟保存后切走，匿名页正常退休且原会话仍可续单',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const {run,browser,db,clicks}=await fixture(t,{...config,draw});
+  assert.equal((await run('draw','card')).status,'complete');
+  const page=browser.pages().find(p=>p.url().includes('new_chat'));
+  page.url=()=>origin+'a'.repeat(33);
+  assert.equal((await run('draw','scene','other')).status,'complete');
+  assert.equal(db.tabs().some(row=>row.phase==='unknown'),false);
+  assert.equal(browser.pages().includes(page),false);
+  assert.equal((await run('draw','next')).status,'complete');
+  assert.equal((await clicks()).length,3);
+});
+
+test('生图延迟保存后 browser_close 可关闭匿名页',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const {run,queue,browser}=await fixture(t,{...config,draw});
+  assert.equal((await run('draw','card')).status,'complete');
+  browser.pages().find(p=>p.url().includes('new_chat')).url=()=>origin+'a'.repeat(33);
+  assert.equal((await queue.closeBrowser()).status,'closed');
+});
+
+test('生图延迟保存后具名页可显式释放',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const {run,queue,browser,db}=await fixture(t,{...config,draw});
+  await run('draw','card','cast');
+  browser.pages().find(p=>p.url().includes('new_chat')).url=()=>origin+'a'.repeat(33);
+  await run('draw','scene','other');
+  assert.equal((await queue.releaseDraw('card')).status,'released');
+  assert.deepEqual(db.tabs().map(row=>row.job_id),['scene']);
+});
+
+test('生图页跳到非保存地址仍不退休，原会话保持暂停',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const {run,browser,db,queue}=await fixture(t,{...config,draw});
+  await run('draw','card');
+  const page=browser.pages().find(p=>p.url().includes('new_chat'));
+  page.url=()=>origin+'elsewhere';
+  await run('draw','scene','other');
+  assert.equal(db.tabs().find(row=>row.job_id==='card').phase,'unknown');
+  assert.equal((await run('draw','next')).pause_reason,'tab_capacity');
+  await assert.rejects(queue.closeBrowser(),/受保护/);
+});
+
+test('生图延迟保存但上一张图已变，具名页不能释放',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const {run,queue,browser,db}=await fixture(t,{...config,draw});
+  await run('draw','card','cast');
+  const page=browser.pages().find(p=>p.url().includes('new_chat'));
+  page.url=()=>origin+'a'.repeat(33);
+  await run('draw','scene','other');
+  page.imageData=png.slice(0,-8);
+  await assert.rejects(queue.releaseDraw('card'),/无法安全/);
+  assert.equal(db.tabs().find(row=>row.job_id==='card').phase,'unknown');
+  assert.equal(browser.pages().includes(page),true);
+});

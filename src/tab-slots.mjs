@@ -66,12 +66,13 @@ export class TabSlots {
     const candidate=candidateUrl!==null;
     if(!page || row.phase!=='bound' || context.epoch!==row.epoch) return false;
     if(!candidate && (row.active || this.db.tabHold(row,endDraw))) return false;
+    let verified;
     try {
-      if(!candidate) await this.verify(page,this.db.get(row.job_id),receipts);
+      // verify returns the URL it confirmed, which may be a delayed draw save.
+      if(!candidate) verified=await this.verify(page,this.db.get(row.job_id),receipts,row);
       if(await context.pageId(page)!==row.target || page.isClosed()) return false;
       if(candidate && page.url()!==candidateUrl) return false;
-      if(!candidate && (this.db.tabHold(row,endDraw) || page.url()!==JSON.parse(this.db.get(row.job_id).result).browserResult.url))
-        return false;
+      if(!candidate && (this.db.tabHold(row,endDraw) || page.url()!==verified)) return false;
       if(!this.db.tabPhase(row,'closing','正在确认原标签页已关闭')) return false;
       const stop=new AbortController();
       try {
@@ -165,7 +166,7 @@ export class TabSlots {
       const page=await this.locate(context,row);
       if(page===null) continue;
       if(!page || this.db.tabHold(row)) throw new Error('存在受保护或待核实的标签页，请先用 browser_tabs 核对。');
-      await this.verify(page,this.db.get(row.job_id));
+      await this.verify(page,this.db.get(row.job_id),undefined,row);
     }
   }
 }
