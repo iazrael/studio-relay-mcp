@@ -403,7 +403,17 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   await assertProject(page,r);
   const current=priorMedia(await gallery(page,{viewportOnly:true}));
   if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
-  if(text(await bodyText(prompt))!==text(sent)) throw new Error('Flow 提示词未通过读回检查。');
+  // ProseMirror represents each line as a paragraph. innerText inserts an extra
+  // newline between paragraphs, including around intentional empty lines.
+  const readback=await prompt.evaluate(el=>{
+    const nodes=Array.from(el.childNodes);
+    if(nodes.every(n=>n.nodeType===Node.TEXT_NODE)) return el.textContent;
+    if(!nodes.every(p=>p.nodeName==='P' && (Array.from(p.childNodes).every(n=>n.nodeType===Node.TEXT_NODE)
+      || (p.childNodes.length===1 && p.firstChild.nodeName==='BR')))) return null;
+    return nodes.map(p=>p.textContent).join('\n');
+  },undefined,{timeout:wait});
+  if(readback===null || readback.replace(/\r\n/g,'\n')!==sent.replace(/\r\n/g,'\n'))
+    throw new Error('Flow 提示词未通过读回检查。');
   if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==attachedFrames)
     throw new Error(endFrame?'Flow 首尾帧未通过读回检查。':'Flow 首帧未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
