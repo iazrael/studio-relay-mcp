@@ -875,31 +875,41 @@ browserTest('Flow 视频卡悬停切换为预览 video 标签时仍保持同一�
   assert.equal(state.downloads,1);
 }));
 
-browserTest('native video paragraph readback preserves blank lines and rejects changed text',async()=>{
+// ProseMirror renders a line as <p>, an empty line as <p><br>, and a line-end space as nbsp.
+const typeAsProseMirror=(editor,value)=>{
+  editor.addEventListener('input',()=>{
+    editor.replaceChildren(...value.split('\n').map(line=>{
+      const p=document.createElement('p');
+      p.append(line ? line.replace(/ $/,'\u00a0') : document.createElement('br'));
+      return p;
+    }));
+  },{once:true});
+};
+
+browserTest('native video prompt readback ignores whitespace differences and rejects changed wording',async()=>{
   const prompt='Opening  shot\n\nAt 1 s: lower hand.\nHold still.';
-  for(const value of [prompt,prompt.replace('lower','raise'),prompt.replace('\n\n','\n'),prompt.replace('  ',' ')]) {
+  // 空行被去掉、连续空格被折叠、行尾空格变成 nbsp：措辞未变，应当放行。
+  const collapsed='Opening shot\nAt 1 s: lower hand. \nHold still.';
+  for(const [value,error] of [[prompt,/verified before click/],[collapsed,/verified before click/],
+    [prompt.replace('lower','raise'),/提示词未通过读回/],[prompt.replace('\nHold still.',''),/提示词未通过读回/]]) {
     await nativeScenario({},'flow_video',{...nativeArgs,prompt},async({page,run,state})=>{
-      await page.locator('#editor').evaluate((editor,value)=>{
-        editor.addEventListener('input',()=>{
-          editor.replaceChildren(...value.split('\n').map(line=>{
-            const p=document.createElement('p');
-            p.append(line || document.createElement('br'));
-            return p;
-          }));
-        },{once:true});
-      },value);
-      await assert.rejects(run({markSubmitted(){throw new Error('verified before click');}}),
-        value===prompt ? /verified before click/ : /提示词未通过读回/);
+      await page.locator('#editor').evaluate(typeAsProseMirror,value);
+      await assert.rejects(run({markSubmitted(){throw new Error('verified before click');}}),error);
       assert.equal(state.clicks,0);
     });
   }
 });
 
-browserTest('native video refuses nested paragraphs masquerading as a blank line',()=>nativeScenario(
+browserTest('native video readback judges wording, not the editor DOM shape',()=>nativeScenario(
   {},'flow_video',{...nativeArgs,prompt:'A\n\nB'},async({page,run,state})=>{
     await page.locator('#editor').evaluate(editor=>{
       editor.addEventListener('input',()=>{editor.innerHTML='<div><p>A</p><p>B</p></div>';},{once:true});
     });
-    await assert.rejects(run(),/提示词未通过读回/);
+    await assert.rejects(run({markSubmitted(){throw new Error('verified before click');}}),/verified before click/);
     assert.equal(state.clicks,0);
   }));
+
+browserTest('Flow image accepts prompt wording across whitespace differences',()=>scenario(
+  imagePage().replace("innerText='rain'","innerText='rain  now'"),'flow_image',{...imageArgs,prompt:'rain\nnow'},async({run})=>{
+    assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
+  },imageConfig));

@@ -303,9 +303,9 @@ async function stableGallery(page,r,signal,original) {
 }
 async function assertReceipt(page,prompt) {
   const candidates=vis(page,'.prompt-text').filter({hasText:prompt});
-  const exact=[];
-  for(const el of await candidates.all()) if(text(await bodyText(el))===text(prompt)) exact.push(el);
-  if(exact.length!==1) throw new Error('Flow 详情中的提示词与本轮请求无法唯一匹配。');
+  const matched=[];
+  for(const el of await candidates.all()) if(compact(await bodyText(el))===compact(prompt)) matched.push(el);
+  if(matched.length!==1) throw new Error('Flow 详情中的提示词与本轮请求无法唯一匹配。');
 }
 async function openAsset(page,r,tile) {
   await tile.first().evaluate(el=>el.scrollIntoView({block:'center'})).catch(()=>{});
@@ -344,7 +344,7 @@ async function findTracked(page,r,rows,expected) {
       await checkNative(page,r,'flow_video');
     }
     const id=await openAsset(page,r,videoCard(page,row.image));
-    if(text(await bodyText(await one(page,'.prompt-text')))!==text(expected)) continue;
+    if(compact(await bodyText(await one(page,'.prompt-text')))!==compact(expected)) continue;
     if(match) throw new Error('Flow 有多个匹配本轮标记的结果。');
     match=id;
   }
@@ -403,17 +403,9 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   await assertProject(page,r);
   const current=priorMedia(await gallery(page,{viewportOnly:true}));
   if(current.size!==originalCards.size || [...current].some(id=>!originalCards.has(id))) throw new Error('Flow 结果列表已变化，未提交。');
-  // ProseMirror represents each line as a paragraph. innerText inserts an extra
-  // newline between paragraphs, including around intentional empty lines.
-  const readback=await prompt.evaluate(el=>{
-    const nodes=Array.from(el.childNodes);
-    if(nodes.every(n=>n.nodeType===Node.TEXT_NODE)) return el.textContent;
-    if(!nodes.every(p=>p.nodeName==='P' && (Array.from(p.childNodes).every(n=>n.nodeType===Node.TEXT_NODE)
-      || (p.childNodes.length===1 && p.firstChild.nodeName==='BR')))) return null;
-    return nodes.map(p=>p.textContent).join('\n');
-  },undefined,{timeout:wait});
-  if(readback===null || readback.replace(/\r\n/g,'\n')!==sent.replace(/\r\n/g,'\n'))
-    throw new Error('Flow 提示词未通过读回检查。');
+  // ProseMirror renders each line as a paragraph and line-end spaces as nbsp.
+  // Prompt text is compared by wording: whitespace differences carry no meaning.
+  if(compact(await bodyText(prompt))!==compact(sent)) throw new Error('Flow 提示词未通过读回检查。');
   if(await vis(page,'button[aria-label="Image ingredient"] img').count()!==attachedFrames)
     throw new Error(endFrame?'Flow 首尾帧未通过读回检查。':'Flow 首帧未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
@@ -592,7 +584,7 @@ export async function runNativeImage(context) {
   await imageSettings(page,args,plan,false);
   const sources=await chips.evaluateAll(els=>els.map(img=>img.complete && img.naturalWidth && img.getAttribute('src')));
   if(sources.length!==references.length || references.some(src=>!src || !sources.includes(src)) ||
-      new Set(references).size!==references.length || text(await bodyText(prompt))!==text(args.prompt))
+      new Set(references).size!==references.length || compact(await bodyText(prompt))!==compact(args.prompt))
     throw new Error('Flow 提示词或参考素材未通过读回检查。');
   const generate=await one(page,'button[aria-label="Start generation"]');
   if(!await generate.isEnabled()) throw new Error('Flow 生成按钮不可用。');
@@ -635,7 +627,7 @@ export async function runNativeImage(context) {
     } catch { return false; }
   },{signal,timeoutMs:plan.timeoutMs,error:'Flow 图片复用提示词按钮未就绪。'});
   await click(reuse,'复用提示词按钮',wait,{direct:true});
-  await until(async()=>text(await bodyText(prompt))===text(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
+  await until(async()=>compact(await bodyText(prompt))===compact(args.prompt),{error:'Flow 图片提示词与本轮请求不符。'});
   // The asset is attributable now. A crash clearing the temporary prompt or
   // reloading restored ingredients must not lose the only download receipt.
   await verifyImageTile(context,tile,image_id);
