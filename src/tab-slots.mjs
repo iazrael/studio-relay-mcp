@@ -102,7 +102,7 @@ export class TabSlots {
     if(current) {
       const page=await this.locate(context,current);
       if(!page || current.phase!=='bound' || current.job_id!==owner) throw new TabCapacity(rows());
-      if(page.url()!==url) throw new Error('会话标签页已被切换。');
+      // sessionPage checks the URL before focusing this target, including delayed draw saves.
       return {page,row:current};
     }
     // Before the ledger existed, the only evidence for a download was its

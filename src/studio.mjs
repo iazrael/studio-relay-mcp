@@ -417,6 +417,15 @@ async function setThinking(page,r) {
   }
   if (!thinkingMatches(await text(control,'思考等级'),r.thinkingLevel)) throw new Error('网页未显示指定思考等级。');
 }
+// AI Studio may assign the first saved draw URL after the image was downloaded.
+// Only accept this once on the original tab. History and image proof are checked before submission.
+function savedDraw(job,proof,r,row,actual) {
+  return job.kind==='draw' && job.state!=='download_queued' && proof?.imageKey &&
+    proof.tabId===row.target && proof.epoch===row.epoch && proof.url===r.newUrl &&
+    new URL(r.newUrl).pathname==='/prompts/new_chat' &&
+    /^https:\/\/aistudio\.google\.com\/prompts\/[a-zA-Z0-9_-]{33}$/.test(actual) &&
+    sessionUrl(actual,r)===actual;
+}
 function sessionUrl(value,r) {
   const url=studioUrl(value);
   if (!new RegExp(r.sessionPath).test(url.pathname) || url.pathname === studioUrl(r.newUrl).pathname) throw new Error('Google 未显示可恢复的独立对话地址。');
@@ -484,6 +493,14 @@ async function imageProof(result,r) {
   },undefined,{timeout:TIME});
   if (!key) throw new Error('无法确认本轮图片内容。');
   return key;
+}
+
+async function verifyDrawSave(page,r,previous,prior,count) {
+  const users=userTurns(page,r),results=visible(page,r.results);
+  if(!count || prior.resultIndex!==count-1 || await users.count()!==count+1 ||
+    await results.count()!==count+1 || norm(await text(users.nth(count-1)))!==norm(JSON.parse(previous.args).prompt) ||
+    await imageProof(results.nth(count-1),r)!==prior.imageKey)
+    throw new Error('原对话历史与已确认轮次不一致。');
 }
 
 async function imageViewer(page,result,r,action) {
@@ -802,8 +819,14 @@ export class Studio {
     const context=await this.browserContext();
     const url=browserResult ? (browserResult.resumable ? sessionUrl(browserResult.url,r) : studioUrl(browserResult.url).href) : r.newUrl;
     const {page,row}=await this.slots.acquire(context,job,key,browserResult,url,owner);
+    const current=page.url();
+    const opening=this.slots.candidate?.row.lease===row.lease;
+    if(!opening && current!==url) {
+      if(!savedDraw(job,browserResult,r,row,current)) throw new Error('会话标签页已被切换。');
+      browserResult.url=current;
+    }
     await page.bringToFront();
-    if(page.url()!==url) {
+    if(page.url()!==(opening ? url : current)) {
       await checkPage(page,r);
       throw new Error('页面跳转到了不同的会话地址。');
     }
@@ -840,8 +863,14 @@ export class Studio {
       || context.epoch!==pending.epoch || row.session_key!==plan.sessionKey)
       throw new Error('无法确认原标签页绑定。');
     const page=await context.targetPage(row.target);
-    if(!page || page.url()!==pending.url || await context.pageId(page)!==row.target)
-      throw new Error('原页面已变化，无法核实。');
+    if(!page || await context.pageId(page)!==row.target) throw new Error('原页面已变化，无法核实。');
+    const url=page.url();
+    if(url!==pending.url) {
+      const previous=this.slots.db.latestSessionJob(job.kind,plan.sessionKey,args.session,job.id);
+      const prior=previous?.state==='complete' && JSON.parse(previous.result).browserResult;
+      if(pending.url!==r.newUrl || !savedDraw(job,prior,r,row,url)) throw new Error('原页面已变化，无法核实。');
+      await verifyDrawSave(page,r,previous,prior,pending.beforeResult);
+    }
     const results=visible(page,r.results);
     const audio=isAudio(job.kind);
     const count=await results.count();
@@ -850,7 +879,7 @@ export class Studio {
     const result=results.nth(count-1);
     const model=expectedModel(r,job.kind);
     const output={model:model.label,modelId:model.id,session:args.session ?? null,resumable:false};
-    const proof={url:pending.url,epoch:pending.epoch,tabId:row.target,optionSnapshot:pending.optionSnapshot,
+    const proof={url,epoch:pending.epoch,tabId:row.target,optionSnapshot:pending.optionSnapshot,
       resultIndex:count-1,resumable:false,output};
     if(audio) {
       const first=await audioProof(result);
@@ -1027,6 +1056,8 @@ export class Studio {
     } else if (beforeUser || beforeResult) {
       throw new Error('新会话已有历史，无法安全提交。');
     }
+    if(prior && job.kind==='draw' && await imageProof(results.nth(beforeResult-1),r)!==prior.imageKey)
+      throw new Error('原对话图片与已确认轮次不一致。');
     const initialDraft=norm(await controlValue(prompt));
     const canReplace=audio && prior && initialDraft===previousPrompt;
     if (initialDraft && !canReplace) throw new Error('输入框已有草稿，未覆盖。');
@@ -1081,7 +1112,7 @@ export class Studio {
       await checkPage(page,r);
       await verifyModel(page,r,job.kind);
       submissionUrl=page.url();
-      if (submissionUrl!==(prior?.url ?? r.newUrl)) throw new Error('提交前会话发生跳转。');
+      if (submissionUrl!==(prior?.url ?? r.newUrl) && !savedDraw(job,prior,r,row,submissionUrl)) throw new Error('提交前会话发生跳转。');
       if (norm(await controlValue(prompt,'提示词输入框'))!==norm(args.prompt)) throw new Error('提交前提示词被改动。');
       if (r.attachments) {
         const labels=(await withSafeError(()=>visible(page,r.attachments).allInnerTexts(),'读取附件列表')).map(norm).sort();
@@ -1168,7 +1199,13 @@ export class Studio {
             }
           }
         }
-        if ((prior || audio) && page.url()!==submissionUrl) throw new Error('生成期间发生了会话跳转。');
+        const current=page.url();
+        if ((prior || audio) && current!==submissionUrl) {
+          if(submissionUrl!==r.newUrl || !savedDraw(job,prior,r,row,current))
+            throw new Error('生成期间发生了会话跳转。');
+          await verifyDrawSave(page,r,previous,prior,beforeResult);
+          submissionUrl=current;
+        }
         const uc=users ? await users.count() : 0;
         const rc=await results.count();
         const busy=r.busy && await visible(page,r.busy).count();
@@ -1286,6 +1323,8 @@ export class Studio {
                 if (resumable) db.saveSession(args.session,url);
                 return {...output,text:value,...thinking,browserResult};
               }
+              if(prior && job.kind==='draw' && (url!==submissionUrl || page.url()!==submissionUrl))
+                throw new Error('确认图片时会话地址已变化。');
               confirmResult(browserResult);
               trackStage('download');
               return {...output,...await this.saveArtifact(job,plan,r,context,page,result,browserResult.audioKey),browserResult};

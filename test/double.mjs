@@ -88,7 +88,7 @@ export async function launchDouble(root) {
           if (selector==='button[name="rerun-button"]' && r.rerun) return [{text:'Rerun',click:()=>{draft=r.input;return submit('rerun');}}];
           if (selector==='.voice-option' && r.text==='voice-menu' && menu==='voice') return ['Bodi','Lumi','Fola'].map(x=>({text:x,click:()=>{voice=x;menu=false;}}));
           if (selector==='audio' && r.done && audio) return [{node:()=>({src:r.src,readyState:4,duration:r.duration})}];
-          if (selector==='img' && r.done && drawing) return [{node:()=>({src:'data:image/png;base64,'+png}),click:async()=>{viewer=r;await viewerEvent('open');}}];
+          if (selector==='img' && r.done && drawing) return [{node:()=>{page.onImageRead?.(results.indexOf(r));return {src:'data:image/png;base64,'+(page.imageData ?? png)};},click:async()=>{viewer=r;await viewerEvent('open');}}];
           if (selector==='a.download' && r.done) return [downloadRow(r)];
           if (r===viewer && selector==='#viewer-close') return [{click:async()=>{viewer=undefined;await viewerEvent('close');}}];
           if (r===viewer && selector==='#viewer-download') return [{click:async()=>{await viewerEvent('download');downloadRow(r).click();}}];
@@ -165,7 +165,7 @@ export async function launchDouble(root) {
       on(event,listener) { if (event==='response') responseListeners.add(listener); },
       off(event,listener) { if (event==='response') responseListeners.delete(listener); },
       goto(target) {
-        url=target; drawing=url.includes('/images/');
+        url=target; drawing=url.includes('/images/') || new URL(url).searchParams.get('model')==='gemini-nano-banana-3';
         audio=url.includes('/generate-speech')?'tts':url.includes('/new_music')?'lyria':null;
         editor=false; thinking='Low'; menu=false; refs=[]; draft=''; busy=false;
         background='Opaque'; ratio='1:1'; voice='Mako'; query=''; system=''; deniedOnce=false; lastSubmitted=''; drawRetried=false; uploadBusyUntil=0;

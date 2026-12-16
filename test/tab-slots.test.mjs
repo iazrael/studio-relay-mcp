@@ -495,3 +495,81 @@ test('旧生图页较早的提示词被修改也不能释放',async t=>{
   await assert.rejects(queue.releaseDraw('second'),/无法安全/);
   assert.equal(page.isClosed(),false);
 });
+
+for(const timing of ['打开前','填稿后']) test('生图新页'+timing+'转为独立地址，锁定首个地址后拒绝再跳转',async t=>{
+  const origin='https://aistudio.google.com/prompts/';
+  const draw={...config.draw,newUrl:origin+'new_chat?model=gemini-nano-banana-3',temporaryChat:true};
+  const {run,browser,clicks}=await fixture(t,{...config,draw});
+  assert.equal((await run('draw','card','cast')).status,'complete');
+  const [page]=browser.pages();
+  const saved=origin+'a'.repeat(33);
+  if(timing==='打开前') page.url=()=>saved;
+  else {
+    const locator=page.locator.bind(page);
+    page.locator=selector=>{
+      const el=locator(selector);
+      if(selector===draw.prompt) {
+        const fill=el.fill.bind(el);
+        el.fill=async value=>{await fill(value);page.url=()=>saved;};
+      }
+      return el;
+    };
+  }
+  const next=await run('draw','scene','cast');
+  assert.equal(next.status,'complete',next.error);
+  page.url=()=>origin+'b'.repeat(33);
+  assert.equal((await run('draw','wrong','cast')).status,'blocked');
+  assert.equal((await clicks()).length,2);
+});
+
+test('生图新页转为独立地址但上一张图已变，不填稿也不提交',async t=>{
+  const origin='https://aistudio.google.com/prompts/';
+  const draw={...config.draw,newUrl:origin+'new_chat?model=gemini-nano-banana-3',temporaryChat:true};
+  const {run,browser,clicks}=await fixture(t,{...config,draw});
+  assert.equal((await run('draw','card','cast')).status,'complete');
+  const [page]=browser.pages();
+  page.url=()=>origin+'a'.repeat(33);
+  page.imageData=png.slice(0,-8);
+  const next=await run('draw','scene','cast');
+  assert.equal(next.status,'blocked');
+  assert.match(next.error,/原对话图片/);
+  assert.equal((await clicks()).length,1);
+});
+
+test('生图提交后延迟保存，仅在原页和历史一致时按原号补下载',async t=>{
+  const origin='https://aistudio.google.com/prompts/';
+  const draw={...config.draw,newUrl:origin+'new_chat?model=gemini-nano-banana-3',temporaryChat:true};
+  const {run,browser,queue,clicks}=await fixture(t,{...config,draw});
+  await run('draw','card','cast');
+  const [page]=browser.pages();
+  const url=page.url;
+  page.url=()=>page.locator(draw.users).count()>1 ? origin+'unknown' : url();
+  assert.equal((await run('draw','scene','cast')).status,'uncertain');
+  await new Promise(resolve=>setTimeout(resolve,100));
+  await assert.rejects(queue.reconcileStudio('scene'),/原页面/);
+  page.url=()=>origin+'a'.repeat(33);
+  const {fingerprint}=await queue.reconcileStudio('scene');
+  page.imageData=png.slice(0,-8);
+  await assert.rejects(queue.reconcileStudio('scene',fingerprint),/变化|不一致/);
+  delete page.imageData;
+  await queue.reconcileStudio('scene',fingerprint);
+  await queue.worker;
+  assert.equal(queue.status('scene').status,'complete');
+  assert.equal((await clicks()).length,2);
+});
+
+for(const redirect of [false,true]) test('生图生成期间保存'+(redirect?'后确认时再次跳转须拦截':'后直接下载'),async t=>{
+  const origin='https://aistudio.google.com/prompts/';
+  const draw={...config.draw,newUrl:origin+'new_chat?model=gemini-nano-banana-3',temporaryChat:true};
+  const {run,browser,clicks}=await fixture(t,{...config,draw});
+  await run('draw','card','cast');
+  const [page]=browser.pages();
+  const url=page.url;
+  page.url=()=>page.locator(draw.users).count()>1 ? origin+'a'.repeat(33) : url();
+  if(redirect) page.onImageRead=index=>{
+    if(index===1) page.url=()=>origin+'b'.repeat(33);
+  };
+  const next=await run('draw','scene','cast');
+  assert.equal(next.status,redirect?'uncertain':'complete');
+  assert.equal((await clicks()).length,2);
+});
