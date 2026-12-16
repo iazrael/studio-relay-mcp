@@ -261,6 +261,16 @@ class ReleaseTest(unittest.TestCase):
         release.preflight(project)
         self.assertAlmostEqual(videokit.shot_timing(shot, 24, 8)[-1], 1.95)
 
+    def test_out_point_rounding(self):
+        tail = 95/60
+        shot = dict(id='tail', start=0, end=tail, source_in=0, source_out=1.62)
+        self.assertEqual(videokit.shot_timing(shot, 60, tail)[1], tail)
+        shot['source_out'] = tail+3/24
+        self.assertEqual(videokit.shot_timing(shot, 24, tail)[1], tail)
+        shot['source_out'] = 1.75
+        with self.assertRaisesRegex(ValueError, 'tail 源出点 1.75 超过源长 1.583 秒，最多可用 1.583 秒'):
+            videokit.shot_timing(shot, 24, tail)
+
     def test_voice_budget(self):
         videokit.check_voice(63, 60)
         with self.assertRaisesRegex(ValueError, '配音'):

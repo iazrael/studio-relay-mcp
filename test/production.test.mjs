@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { production,videoBatch,syncVideoIds } from '../tools/production.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { production,videoBatch,syncVideoIds,ledger } from '../tools/production.mjs';
 
 function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'production-'));
@@ -127,6 +128,49 @@ test('同步只改编号及来源，拒绝跳过未决请求并保留原工程',
   assert.deepEqual(JSON.parse(readFileSync(project)),JSON.parse(original.replaceAll(old,next)));
   assert.equal(readFileSync(join(dir,readdirSync(dir).find(n=>n.includes('before-sync'))),'utf8'),original);
   assert.deepEqual(await sync(),[]);
+});
+
+test('--continuous 越过独立步骤的审核，角色卡未审时仍停下',async t=>{
+  const {plan,complete,file}=fixture(t);
+  const dir=join(file,'..');
+  plan.steps.push({shot:'s02',tool:'draw',role:'scene',args:{prompt:'空镜'}});
+  const calls=[];
+  const call=async(name,args)=>{calls.push(name==='draw'?args.request_id:null);return complete(args.request_id);};
+  const [card]=await production(plan,dir,'run',call,false,true);
+  assert.deepEqual(calls,['ep03-draw-cast-a01']);
+  plan.steps[0].approved_sha256=card.sha256;
+  const rest=await production(plan,dir,'resume',call,false,true);
+  assert.deepEqual(calls.slice(1).filter(Boolean),['ep03-draw-s01-a01','ep03-draw-s02-a01']);
+  assert.ok(rest.slice(1).every(row=>row.review==='required'));
+
+  const plain=fixture(t);
+  plain.plan.steps.push({shot:'s02',tool:'draw',role:'scene',args:{prompt:'空镜'}});
+  const seen=[];
+  const plainCall=async(name,args)=>{seen.push(name==='draw'?args.request_id:null);return plain.complete(args.request_id);};
+  plain.plan.steps[0].approved_sha256=(await plain.run(plainCall))[0].sha256;
+  await plain.run(plainCall,'resume');
+  assert.deepEqual(seen.filter(Boolean),['ep03-draw-cast-a01','ep03-draw-s01-a01']);
+});
+
+test('ledger 只读汇总本期原号，按工具对账并缩短截图路径',t=>{
+  const home=mkdtempSync(join(tmpdir(),'ledger-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const db=new DatabaseSync(join(home,'relay.sqlite'));
+  db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,args TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL,result TEXT,error TEXT,created TEXT NOT NULL)');
+  const insert=db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)');
+  const created='2026-12-15T16:21:14.254Z', local=new Date(created).toLocaleString('sv-SE',{hour12:false}).slice(5);
+  insert.run('ep03-draw-cast-a01','draw','{}','{}','complete',JSON.stringify({timings_ms:{prepare:1000,generate:32970}}),null,created);
+  insert.run('ep03-draw-s01-a01','draw','{}','{}','blocked','{}',`${join(home,'debug','shot.png')}|x\n换行`,created);
+  insert.run('ep03-tts-voice-a01','tts','{}','{}','uncertain','{}','等待生成',created);
+  insert.run('ep04-draw-other-a01','draw','{}','{}','complete','{}',null,created);
+  db.close();
+  const text=ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},home);
+  assert.match(text,/共 3 个原号/);
+  assert.doesNotMatch(text,/ep04-/);
+  assert.match(text,new RegExp(`${local.replaceAll('.','\\.')} \\| 33\\.0 \\|`));
+  assert.match(text,/\.studio\/debug\/shot\.png\\\|x 换行/);
+  assert.match(text,/\| draw \| 1 \| 1 \| 0 \| 1 \| 0 \| 33\.0 \|/);
+  assert.match(text,/\| tts \| 1 \| 0 \| 1 \| 0 \| 0 \| 0\.0 \|/);
 });
 
 test('本地视频台账丢失时仍查询原号，拒绝跳过未决生成',async t=>{

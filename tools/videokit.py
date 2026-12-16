@@ -248,7 +248,7 @@ def review_frames(shots, fps):
             for i in range(count)]
 
 
-def validate(path, out, shots=None):
+def validate(path, out, shots=None, extra=None):
     info = probe(path)
     require(info['video'] and info['audio'] and abs(info['video']-info['audio']) <= .1, '缺少音视频或时长不一致')
     proc = subprocess.run([FF, '-nostats', '-xerror', '-i', path, '-vf', 'blackdetect=d=0.4,freezedetect=d=2',
@@ -279,6 +279,7 @@ def validate(path, out, shots=None):
             f"fps={16/info['video']},scale=200:-2,tile=4x4", '-frames:v', '1', '-update', '1', out/'review.jpg')
         require((out/'review.jpg').is_file(), '未生成审片图')
     info['sha256'] = sha256_file(path)
+    info.update(extra or {})
     save(out/'report.json', info)
     return info
 
@@ -293,7 +294,13 @@ def shot_timing(shot, fps, duration):
     end = number(shot['end'], start+.2, 86400)
     frames = round(end*fps)-round(start*fps)
     a = number(shot.get('source_in', 0), 0, duration)
-    b = number(shot.get('source_out', duration), a+.01, duration)
+    # Frame-quantised intermediates land a few milliseconds short of their nominal length.
+    # An out point within three output frames of the end reads to the tail; the last frame is cloned.
+    out = shot.get('source_out', duration)
+    if type(out) in (int, float) and out > duration:
+        require(out <= duration+3/fps, f"{shot['id']} 源出点 {out:g} 超过源长 {duration:.3f} 秒，最多可用 {duration:.3f} 秒")
+        out = duration
+    b = number(out, a+.01, duration)
     rate = (b-a)/(frames/fps)
     require(.5 <= rate <= 2, f"{shot['id']} 在 {fps}fps 下变速超过两倍 ({rate:.4f}x)，请拆镜或补充素材")
     return a, b, frames, rate
@@ -313,7 +320,7 @@ def render(file, out, preset, interpolate):
     height = width*16//9
     duration = number(shots[-1]['end'], .5, 86400)
     cmd = [FF, '-v', 'error', '-n']
-    filters, inputs, prev = [], [], 0
+    filters, inputs, prev, problems, trimmed = [], [], 0, [], []
     for i, shot in enumerate(shots):
         require(shot['start'] == prev, '镜头时间轴存在重叠或空隙')
         stop = number(shot['end'], prev+.2, duration)
@@ -322,7 +329,15 @@ def render(file, out, preset, interpolate):
         info = probe(source)
         require(info['video'], '镜头缺少视频')
         inputs.append(dict(id=shot['id'], sha256=sha256_file(source), **info))
-        a, b, frames, rate = shot_timing(shot, fps, info['video'])
+        # Report every unusable cut at once instead of stopping at the first one on each retry.
+        try:
+            a, b, frames, rate = shot_timing(shot, fps, info['video'])
+        except ValueError as error:
+            where = shot['source'] if str(error).startswith(shot['id']) else f'{shot["id"]}（{shot["source"]}）'
+            problems.append(f'{where}：{error}')
+            continue
+        if b != shot.get('source_out', b):
+            trimmed.append(dict(id=shot['id'], source_out=shot['source_out'], used=b))
         t = frames/fps
         cmd += ['-i', source]
         motion = f'minterpolate=fps={fps},' if interpolate else ''
@@ -333,6 +348,7 @@ def render(file, out, preset, interpolate):
         sound = (f'[{i}:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,aresample=48000,atempo={rate},'
                  if info['audio'] else 'anullsrc=r=48000:cl=stereo,')
         filters.append(sound+f'aformat=channel_layouts=stereo,apad,atrim=duration={t},afade=in:d=0.06,afade=out:st={t-.12}:d=0.1[a{i}]')
+    require(not problems, '以下镜头取段无效，请一次修正后重试：\n'+'\n'.join(problems))
     n = len(shots)
     filters.append(''.join(f'[v{i}][a{i}]' for i in range(n))+f'concat=n={n}:v=1:a=1[v][fx]')
     features = run(FF, '-hide_banner', '-filters')
@@ -365,7 +381,7 @@ def render(file, out, preset, interpolate):
     run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-t', str(duration),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
-    result = validate(out/'film.mp4', out, shots)
+    result = validate(out/'film.mp4', out, shots, dict(source_out_trimmed=trimmed) if trimmed else None)
     require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
     return result
 
@@ -640,8 +656,14 @@ def main():
         save(args.output, result)
     else:
         args.output.mkdir(parents=True)
-        info = (validate(args.path, args.output) if args.command == 'validate' else
-                render(args.path, args.output, args.preset, args.interpolate))
+        try:
+            info = (validate(args.path, args.output) if args.command == 'validate' else
+                    render(args.path, args.output, args.preset, args.interpolate))
+        except Exception:
+            # An empty folder would only block the retry under the same name.
+            if not any(args.output.iterdir()):
+                args.output.rmdir()
+            raise
         print(json.dumps(info, ensure_ascii=False))
 
 

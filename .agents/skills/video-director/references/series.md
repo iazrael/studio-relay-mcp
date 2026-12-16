@@ -37,11 +37,13 @@
 ```sh
 node tools/production.mjs status "$ep/制作/production.json"
 node tools/production.mjs run "$ep/制作/production.json"
-node tools/production.mjs resume "$ep/制作/production.json"
+node tools/production.mjs resume "$ep/制作/production.json" --continuous
 node tools/production.mjs video "$ep/制作/production.json"
+node tools/production.mjs ledger "$ep/制作/production.json" > "$ep/制作/任务台账.md"
 ```
 
 - status 查询已登记的原号并核对文件，显示 video_id 和本地视频台账校验结果。未登记的步骤不会提交。台账在 jobs/studio/。
-- run 按序执行，任一未完成或待审核即停，退出码 3。核对 job.result.path 的内容，审核通过后将该行 sha256 写到对应步骤的 approved_sha256。不得预填或自动批准。配音超时长时调整口播或确认新目标，单独检查可用 `python3 -B tools/videokit.py probe 音频文件 --target-seconds 60`。
+- run 按序执行，任一未完成或待审核即停，退出码 3。角色卡和每种新拍法的第一张照此先审；其余互相独立的步骤加 `--continuous` 连续提交，它只在未审核步骤被后续镜头依赖（角色卡）时停下。批次结束后统一核对 job.result.path 的内容，把通过步骤的文件 sha256 写到各自的 approved_sha256。不得预填或自动批准。配音超时长时调整口播或确认新目标，单独检查可用 `python3 -B tools/videokit.py probe 音频文件 --target-seconds 60`。
 - resume 先核实原参数，仅按暂停指令同号恢复一次，或补取已确认的产物。驱动超时保留最后一次任务状态。操作结果未知时核实原号。授权重做才增加该步骤 attempt 并清除审核值，角色卡换版需同步递增已执行的依赖镜头 attempt 并重审。
-- video 单独授权后执行。将已审核首帧原文件复制到 `$ep/制作/assets/`，在 `$ep/制作/project.json` 中把镜头 id 设为制作清单中的 shot，flow.start_frame 指向副本，flow.request_id 使用对应 video_id，source 写为 assets/视频编号.mp4。视频编号由 video_attempt 控制，默认 1。补拍只递增 video_attempt，原任务确认 complete 或 blocked 后运行 `node tools/production.mjs sync "$ep/制作/production.json"`，检查列出的编号变更。video 可追加 `--batch-size 5`，退出码 3 表示已分批暂停，复核后原命令续跑；`--cooldown-ms`（非负整数毫秒）控制相邻两次新提交的等待，默认随机 12–20 秒，0 表示不等待。驱动核对全部首帧指纹，按 24、30、60fps 预检后调用 flow-batch，续跑仍用 video。成片渲染统一输出到 `$ep/制作/renders/<preview|final>-N/`。
+- video 在本期预算内执行。将已审核首帧原文件复制到 `$ep/制作/assets/`，在 `$ep/制作/project.json` 中把镜头 id 设为制作清单中的 shot，flow.start_frame 指向副本，flow.request_id 使用对应 video_id，source 写为 assets/视频编号.mp4。视频编号由 video_attempt 控制，默认 1。补拍只递增 video_attempt，原任务确认 complete 或 blocked 后运行 `node tools/production.mjs sync "$ep/制作/production.json"`，检查列出的编号变更。video 可追加 `--batch-size 1` 先验一种新拍法，退出码 3 表示已分批暂停，复核后原命令续跑；`--cooldown-ms`（非负整数毫秒）控制相邻两次新提交的等待，默认不等待，因为串行生成本身相隔几十秒，驱动另有同平台 20 秒下限，被平台提示异常活动时再传 20000。驱动核对全部首帧指纹，按 24、30、60fps 预检后调用 flow-batch，续跑仍用 video。成片渲染统一输出到 `$ep/制作/renders/<preview|final>-N/`。
+- ledger 只读驱动台账，输出本期全部原号的状态、创建时间、生成耗时和按工具的对账表。驱动运行中也能用，不会改动任务状态。

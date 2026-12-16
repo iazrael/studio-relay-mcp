@@ -111,6 +111,27 @@ subtitles(dict(shots=[dict(start=0,end=1),dict(start=1,end=2,subtitle_y=1200)],
   assert.equal(readFileSync(join(dir,'film.srt'),'utf8').split('跨镜').length,2);
 });
 
+test('出点超出源长三帧内取到源尾并留记录，更远的问题一次列全且不留空目录',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t);
+  kit('init',path('movie'));
+  for(const name of ['a','b','c'])
+    execFileSync(ff,['-v','error','-f','lavfi','-i','color=s=180x320:r=24:d=1','-f','lavfi','-i','sine=d=1',
+      '-c:v','libx264','-c:a','aac',path(`movie/assets/${name}.mp4`)]);
+  const project=path('movie/project.json'),edit=JSON.parse(readFileSync(project));
+  const shot=(id,start,end,range={})=>({id,source:`assets/${id}.mp4`,start,end,...range});
+  const save=shots=>writeFileSync(project,JSON.stringify({...edit,shots}));
+  save([shot('a',0,1),shot('b',1,2,{source_in:0,source_out:1.03})]);
+  const info=JSON.parse(kit('render',project,path('out'),'--preset','preview'));
+  assert.deepEqual(info.source_out_trimmed,[{id:'b',source_out:1.03,used:1}]);
+  save([shot('a',0,1),shot('b',1,2,{source_in:0,source_out:1.5}),shot('c',2,3,{source_out:2})]);
+  assert.throws(()=>kit('render',project,path('bad')),error=>{
+    assert.match(error.stderr,/assets\/b\.mp4：b 源出点 1\.5 超过源长 1\.000 秒/);
+    assert.match(error.stderr,/assets\/c\.mp4：c 源出点 2 超过源长 1\.000 秒/);
+    return true;
+  });
+  assert.equal(existsSync(path('bad')),false);
+});
+
 test('首帧副本保留原图，透明 PNG 禁止转 JPEG',{skip:!filters},async t=>{
   const path=workspace(t), project=path('project.json');
   const shot={source:'assets/frame.mp4',jpeg:true,flow:{request_id:'frame',start_frame:'ref.png',prompt:'go',model:'Lite',aspect_ratio:'9:16',duration_seconds:8}};
@@ -280,6 +301,12 @@ test('视频批次支持 --cooldown-ms 参数与零间隔/正间隔多镜执行'
   },path('inputs'),Infinity,0);
   assert.deepEqual(calls,['c1','c2']);
   assert.ok(Date.now()-start<5000,'cooldownMs=0 should not sleep 12-20s');
+
+  const path3=workspace(t),project3=path3('project.json');
+  writeFileSync(project3,JSON.stringify({shots}));
+  const t3=Date.now();
+  await batch(project3,async(name,args)=>({job_id:args.request_id,kind:'flow_video',status:'complete',result:{path:source,clip_id:args.request_id}}),path3('inputs'));
+  assert.ok(Date.now()-t3<5000,'the default cooldown should not sleep');
 
   const path2=workspace(t), project2=path2('project.json');
   writeFileSync(project2,JSON.stringify({shots}));

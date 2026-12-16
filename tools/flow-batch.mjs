@@ -30,13 +30,13 @@ function checkVideo(path) {
 }
 
 export function batchOptions(count) {
-  const {values,positionals}=parseArgs({options:{'batch-size':{type:'string'},'cooldown-ms':{type:'string'}},allowPositionals:true});
+  const {values,positionals}=parseArgs({options:{'batch-size':{type:'string'},'cooldown-ms':{type:'string'},continuous:{type:'boolean'}},allowPositionals:true});
   const size=values['batch-size'], cooldown=values['cooldown-ms'];
   if(positionals.length!==count || (size!==undefined && (!/^[1-9]\d*$/.test(size) || !Number.isSafeInteger(Number(size)))))
     throw new Error('请检查命令参数，--batch-size 需为正整数。');
   if(cooldown!==undefined && (!/^\d+$/.test(cooldown) || !Number.isSafeInteger(Number(cooldown)) || Number(cooldown)>2147483647))
     throw new Error('请检查命令参数，--cooldown-ms 需为非负整数（上限 2147483647）。');
-  return {positionals,batchSize:size===undefined?undefined:Number(size),cooldownMs:cooldown===undefined?undefined:Number(cooldown)};
+  return {positionals,batchSize:size===undefined?undefined:Number(size),cooldownMs:cooldown===undefined?undefined:Number(cooldown),continuous:values.continuous===true};
 }
 
 export async function batch(project,call,inputs=join(root,'inputs'),batchSize=Infinity,cooldownMs=undefined) {
@@ -98,7 +98,8 @@ export async function batch(project,call,inputs=join(root,'inputs'),batchSize=In
       return call(name,input);
     },{beforeSubmit:async()=>{
       if(submitted) {
-        const delay=cooldownMs ?? (12000+Math.floor(Math.random()*8000));
+        // Serial generation already spaces submits by the clip length and the driver keeps a 20 s minimum.
+        const delay=cooldownMs ?? 0;
         if(delay>0) await sleep(delay);
       }
     },checkOutput:async(result,receipt)=>{
@@ -119,7 +120,8 @@ export async function batch(project,call,inputs=join(root,'inputs'),batchSize=In
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {positionals:[project],batchSize,cooldownMs}=batchOptions(1);
+  const {positionals:[project],batchSize,cooldownMs,continuous}=batchOptions(1);
+  if(continuous) throw new Error('--continuous 仅适用于 production.mjs 的 run 和 resume。');
   const client=new Client({name:'video-director',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],

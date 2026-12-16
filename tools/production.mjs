@@ -4,6 +4,7 @@ import { batch,batchOptions } from './flow-batch.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
@@ -56,7 +57,7 @@ function compile(input,managed) {
   });
 }
 
-export async function production(input,dir,mode,call,managed=false) {
+export async function production(input,dir,mode,call,managed=false,continuous=false) {
   const steps=compile(input,managed);
   z.enum(['run','resume','status']).parse(mode);
   const ledger=join(dir,'jobs','studio');
@@ -128,7 +129,10 @@ export async function production(input,dir,mode,call,managed=false) {
       row.review=step.approved_sha256===sha256?'approved':'required';
     }
     save();
-    if(mode!=='status' && row.review!=='approved') break;
+    // --continuous keeps submitting independent steps and leaves their review to the end of the batch.
+    // A card still stops the run: every later character shot is built on it.
+    const depended=steps.slice(index+1).some(later=>later.card===request_id);
+    if(mode!=='status' && row.review!=='approved' && (!continuous || depended)) break;
   }
   return rows;
 }
@@ -193,9 +197,42 @@ export async function videoBatch(dir,rows,call,batchSize,cooldownMs) {
   return batch(project,call,undefined,batchSize,cooldownMs);
 }
 
+// Read-only view of the driver ledger. Never open it through Store: its startup recovery rewrites job states.
+const LEDGER_STATES={complete:'成功',uncertain:'未确认',submitted:'已点击待确认',download_queued:'待补下载',download_held:'待补下载',
+  blocked:'提交前阻断',held:'暂停未提交',preparing:'进行中',queued:'排队中'};
+const LEDGER_SUBMITTED=['complete','uncertain','submitted','download_queued','download_held'];
+const seconds=ms=>ms===undefined?'':(ms/1000).toFixed(1);
+
+export function ledger(input,home=root) {
+  const {episode}=manifest.parse(input),prefix=episode+'-';
+  const file=join(home,'relay.sqlite');
+  if(!existsSync(file)) throw new Error('找不到驱动台账 '+file);
+  const db=new DatabaseSync(file,{readOnly:true});
+  let rows;
+  try {
+    rows=db.prepare('SELECT id,kind,state,result,error,created FROM jobs WHERE substr(id,1,?)=? ORDER BY rowid').all(prefix.length,prefix);
+  } finally { db.close(); }
+  if(!rows.length) throw new Error('驱动台账里没有 '+prefix+'* 的任务。');
+  const cell=text=>String(text??'').replaceAll(home+sep,'.studio/').replaceAll('|','\\|').replace(/\s*\n\s*/g,' ');
+  const generate=row=>JSON.parse(row.result??'{}')?.timings_ms?.generate;
+  const count=(kind,states)=>rows.filter(row=>row.kind===kind&&states.includes(row.state)).length;
+  const out=['## 任务台账','',`${prefix}* 共 ${rows.length} 个原号，由 \`node tools/production.mjs ledger\` 从驱动台账生成，勿手改。`,'',
+    '| 原号 | 工具 | 状态 | 创建 | 生成秒 | 说明 |','| --- | --- | --- | --- | ---: | --- |'];
+  for(const row of rows)
+    out.push(`| ${row.id} | ${row.kind} | ${LEDGER_STATES[row.state]??row.state} | ${new Date(row.created).toLocaleString('sv-SE',{hour12:false}).slice(5)} | ${seconds(generate(row))} | ${cell(row.error)} |`);
+  out.push('','| 工具 | 已提交 | 成功 | 未确认 | 提交前阻断 | 进行中 | 生成合计秒 |','| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+  for(const kind of new Set(rows.map(row=>row.kind)))
+    out.push(`| ${kind} | ${count(kind,LEDGER_SUBMITTED)} | ${count(kind,['complete'])} | ${count(kind,LEDGER_SUBMITTED)-count(kind,['complete'])} | ${count(kind,['blocked','held'])} | ${count(kind,['preparing','queued'])} | ${seconds(rows.filter(row=>row.kind===kind&&row.state==='complete').reduce((sum,row)=>sum+(generate(row)??0),0))} |`);
+  out.push('','已提交含未确认；提交前阻断没有点击生成，不计提交。生成秒只统计已成功的任务。','');
+  return out.join('\n');
+}
+
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {positionals:[mode,path],batchSize,cooldownMs}=batchOptions(2);
+  const {positionals:[mode,path],batchSize,cooldownMs,continuous}=batchOptions(2);
   if(mode!=='video' && (batchSize!==undefined || cooldownMs!==undefined)) throw new Error('--batch-size 和 --cooldown-ms 仅适用于 video。');
+  if(continuous && !['run','resume'].includes(mode)) throw new Error('--continuous 仅适用于 run 和 resume。');
+  if(mode==='ledger') console.log(ledger(read(path)));
+  else {
   const client=new Client({name:'production',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
   try {
     const plan=read(path);
@@ -211,10 +248,11 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       console.log(await syncVideoIds(plan,dir,call));
     } else {
       const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
-      const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed);
+      const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed,continuous);
       console.log(JSON.stringify(rows,null,2));
       if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs))?.paused) process.exitCode=3;
       if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
     }
   } finally { await client.close(); }
+  }
 }
