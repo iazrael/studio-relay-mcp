@@ -191,7 +191,9 @@ export async function videoBatch(dir,rows,call,batchSize,cooldownMs) {
       throw new Error('视频编号或首帧与审核清单不一致。');
     frames.delete(flow.request_id);
   }
-  if(!shots.length || frames.size) throw new Error('视频镜头清单不完整。');
+  // 静帧缓推、封面底图等本地素材步骤有 video_id 但没有 flow：只要求每个 flow 镜
+  // 都对上已审核首帧（上方逐镜校验已覆盖编号错配与指纹），不要求消化全部 video_id。
+  if(!shots.length) throw new Error('视频镜头清单不完整。');
   const release=fileURLToPath(new URL('./release.py',import.meta.url));
   execFileSync('python3',['-B',release,'preflight',project]);
   return batch(project,call,undefined,batchSize,cooldownMs);

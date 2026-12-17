@@ -57,6 +57,14 @@ async function unique(locator) {
 }
 const click=el=>el.click({timeout:waitMs});
 const fill=(el,value)=>el.fill(String(value),{timeout:waitMs});
+// 真机音色面板是 mat-dialog-container，关闭动画期间仍可见，会被通用弹窗守卫拦成
+// “未识别弹窗”（ep05 临时绕过未固化，ep06 复发）。commit 提交后等面板真正关闭，上限 5s
+// （复盘验收口径）；关闭卡住不在此抛错，交调用方 checkPage 弹窗守卫与 verifyOptions 判定。
+async function waitPanelClosed(page,def) {
+  if (!def.menu) return;
+  try { await page.locator(def.menu).filter({visible:true}).first().waitFor({state:'hidden',timeout:5000}); }
+  catch { /* 关闭卡住：由调用方判定。 */ }
+}
 
 async function valueOf(page,def) {
   const el=await one(page,def.read ?? def.control);
@@ -116,7 +124,10 @@ export async function applyOptions(page,bindings,values) {
           await inPanel(page,def,async()=>{
             if (['text','number'].includes(def.type)) await fill(await one(page,def.control),value);
             else await apply();
-            if (def.commit) await click(await one(page,def.commit));
+            if (def.commit) {
+              await click(await one(page,def.commit));
+              await waitPanelClosed(page,def);
+            }
           });
         }
       } else {
@@ -124,7 +135,10 @@ export async function applyOptions(page,bindings,values) {
           await apply();
           if (def.commit) {
             const commit=page.locator(def.commit).filter({visible:true});
-            if (await commit.count()) await click(await unique(commit));
+            if (await commit.count()) {
+              await click(await unique(commit));
+              await waitPanelClosed(page,def);
+            }
             else if (!same(def,await valueOf(page,def),value)) throw new Error('选项未生效。');
           }
           else if (def.open && def.dismiss) await click(await one(page,def.dismiss));

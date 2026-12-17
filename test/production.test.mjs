@@ -4,6 +4,7 @@ import { mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,readdirSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { production,videoBatch,syncVideoIds,ledger } from '../tools/production.mjs';
 
 function fixture(t) {
@@ -79,6 +80,29 @@ test('配音缺目标时长拒绝执行，视频错用首帧时零提交',async 
   const dir=join(file,'..');
   writeFileSync(join(dir,'project.json'),JSON.stringify({shots:[{flow:{request_id:'s01',start_frame:'card.png'}}]}));
   await assert.rejects(videoBatch(dir,[{video_id:'s01',review:'approved',sha256:'bad'}],()=>assert.fail()),/首帧/);
+});
+
+// 2026-12-16 第六期：静帧缓推/封面底图是合法的 production 步骤（有 video_id 无 flow），
+// 不应再要求全部 video_id 被 flow 消化；flow 镜仍须逐一对上已审核首帧。
+test('无 flow 的静帧步骤不阻塞视频批次，flow 镜仍校验首帧',async t=>{
+  const {file}=fixture(t);
+  const dir=join(file,'..');
+  const sha=createHash('sha256').update('picture').digest('hex');
+  const rows=[
+    {shot:'s01',video_id:'s01',review:'approved',sha256:sha},
+    {shot:'h03',video_id:'h03',review:'approved',sha256:'still'},
+  ];
+  writeFileSync(join(dir,'project.json'),JSON.stringify({shots:[
+    {id:'s01',flow:{request_id:'s01',start_frame:'card.png'}},
+  ]}));
+  // 静帧 h03 未被 flow 消化：不再报“视频镜头清单不完整”，而是进入后续 preflight
+  await assert.rejects(videoBatch(dir,rows,()=>assert.fail()),
+    err=>{assert.doesNotMatch(String(err.message),/视频镜头清单不完整/);return true;});
+  // flow 镜编号错配仍然拒绝
+  writeFileSync(join(dir,'project.json'),JSON.stringify({shots:[
+    {id:'s01',flow:{request_id:'h03',start_frame:'card.png'}},
+  ]}));
+  await assert.rejects(videoBatch(dir,rows,()=>assert.fail()),/视频编号或首帧/);
 });
 
 test('托管浏览器每步使用独立会话，跨审核的人物图绑定原卡',async t=>{

@@ -23,6 +23,11 @@ export async function runBatchJob(args,previous,call,{now=()=>performance.now(),
     job=await invoke('flow_video',args);
   }
   let downloadRequested=false;
+  if(previous && job.status==='uncertain' && job.download_retryable) {
+    // 生成完成但传输失败的任务（uncertain 且有产物证据）同样只补下载，不重新生成。
+    downloadRequested=true;
+    job=await invoke('job_retry_download',{request_id});
+  }
   if(previous && job.status==='paused') {
     // A completed receipt must never become a new generation, even with a restored DB.
     if(job.resume_action==='submit_same_request' && !previous.clip_id && !previous.sha256) {

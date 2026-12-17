@@ -71,3 +71,16 @@ test('原视频本地丢失或损坏，仅定向补下载一次，不重发生�
 test('批次拒绝缺少素材 ID 的完成结果',async()=>{
   await assert.rejects(runBatchJob(args,null,async()=>reply('complete',{result:{}})),/素材 ID 不符/);
 });
+
+// 2026-12-17 第六期 I11：生成完成但传输失败的任务（uncertain 且带产物证据）
+// 在批次续跑时也应只补下载一次，而不是停在 uncertain。
+test('uncertain 但有产物证据时只补下载一次，不重新生成',async()=>{
+  const calls=[];
+  const job=await runBatchJob(args,{args},async(name,input)=>{
+    calls.push(name);
+    if(name==='job_status') return reply('uncertain',{download_retryable:true});
+    return reply('complete',{result:{clip_id:'same'}});
+  });
+  assert.equal(job.status,'complete');
+  assert.deepEqual(calls,['job_status','job_retry_download']);
+});
