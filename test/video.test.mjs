@@ -99,7 +99,7 @@ test('原稿纠错、跨分钟字幕、无音轨、插帧、音画检查和防�
   assert.equal(result.trim(),'00:01:01,253');
 });
 
-test('跨镜字幕按镜头切换位置，SRT 保留完整句子',t=>{
+test('跨镜字幕按镜头切换位置，SRT 保留完整句子',{skip:!filters.includes(' ass ')},t=>{
   const dir=workspace(t)('.');
   execFileSync('python3',['-B','-c',`from tools.videokit import subtitles
 from pathlib import Path
