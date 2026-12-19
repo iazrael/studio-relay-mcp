@@ -110,10 +110,30 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       writeFileSync(file,JSON.stringify(row),{flag:'wx'});
       await invoke(tool,args);
     }
-    while(mode!=='status' && ['queued','preparing','submitted'].includes(row.job.status)) {
-      if(Date.now()>=deadline) { row.driver_error='timeout'; break; }
-      await sleep(Math.min(2500,deadline-Date.now()));
-      await invoke('job_status',query);
+    for(let released=false;mode!=='status';released=true) {
+      while(['queued','preparing','submitted'].includes(row.job.status)) {
+        if(Date.now()>=deadline) { row.driver_error='timeout'; break; }
+        await sleep(Math.min(2500,deadline-Date.now()));
+        await invoke('job_status',query);
+      }
+      const job=row.job;
+      if(released || managed || tool!=='draw' || (known && mode!=='resume') ||
+        job.status!=='paused' || job.pause_reason!=='tab_capacity' ||
+        job.resume_action!=='submit_same_request') break;
+      const {tabs}=await call('browser_tabs',{});
+      const idle=tabs.find(tab=>{
+        if(tab.tool!=='draw' || tab.phase!=='bound' || tab.active!==false || tab.state!=='complete' ||
+          !job.blocking_request_ids?.includes(tab.request_id)) return false;
+        const prior=steps.findIndex(item=>item.request_id===tab.request_id);
+        if(prior<0 || prior>=index || !rows[prior].sha256 || rows[prior].job.status!=='complete') return false;
+        const session=steps[prior].args.session;
+        return session && !steps.slice(index).some(item=>item.tool==='draw' && item.args.session===session);
+      });
+      if(!idle) break;
+      // The server checks all original image fingerprints, page history and queued dependencies.
+      const result=await call('browser_release_draw',{request_id:idle.request_id});
+      if(result.status!=='released' || result.request_id!==idle.request_id) break;
+      await invoke(tool,args);
     }
     if(row.job.status==='complete') {
       const {path,bytes}=row.job.result;

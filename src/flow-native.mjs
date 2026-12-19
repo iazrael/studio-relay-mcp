@@ -341,7 +341,8 @@ async function findTracked(page,r,rows,expected) {
   for(const [index,row] of rows.entries()) {
     if(index) {
       await page.goto(r.url,{waitUntil:'domcontentloaded',timeout:20000});
-      await checkNative(page,r,'flow_video');
+      await vis(page,card).first().waitFor({timeout:readyWait});
+      await assertProject(page,r);
     }
     const id=await openAsset(page,r,videoCard(page,row.image));
     if(compact(await bodyText(await one(page,'.prompt-text')))!==compact(expected)) continue;
@@ -378,7 +379,8 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
       await one(page,download);
     } else {
       if(!recovery.tag) throw new Error('原任务缺少唯一核对标记。');
-      await checkNative(page,r,'flow_video');
+      await vis(page,card).first().waitFor({timeout:readyWait});
+      await assertProject(page,r);
       const rows=(await gallery(page,{viewportOnly:true})).filter(row=>!row.image || !recovery.before.includes(fingerprint(row.image)));
       await findTracked(page,r,rows,trackedPrompt(args,recovery));
     }

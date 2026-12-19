@@ -61,3 +61,19 @@ test('Flow 项目检查忽略历史失败卡',async()=>{
   })};
   await checkNative(page,r,'flow_video');
 });
+
+test('视频补下载只等素材卡，仍拒绝空列表和错误项目',async()=>{
+  const {runNativeVideo}=await import('../src/flow-native.mjs');
+  const r={url:'https://flow.google.com/project/abc'};
+  const page={url:()=>r.url,locator:selector=>({
+    filter({hasText}) { return hasText ? {count:async()=>0} : this; },
+    first() { return this; },
+    async waitFor() { assert.match(selector,/flow-video-tile/); },
+    async evaluateAll() { return []; },
+    async count() { return 1; },
+  })};
+  const recover=()=>runNativeVideo({page,r,args:{prompt:'demo'},recovery:{tag:'one',before:[]}});
+  await assert.rejects(recover(),/尚未出现可核对的结果/);
+  page.url=()=>r.url+'-other';
+  await assert.rejects(recover(),/离开指定项目/);
+});

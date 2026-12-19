@@ -208,3 +208,23 @@ test('本地视频台账丢失时仍查询原号，拒绝跳过未决生成',asy
     return {job_id:old,kind:'flow_video',status:'uncertain'};
   }),/未确认/);
 });
+
+test('槽位不足只释放已完成且后续不再接力的本期闲置会话，原号续跑',async t=>{
+  for(const protect of ['active','reuse','none']) {
+    const {run,plan,complete}=fixture(t);
+    const [card]=await run((name,args)=>complete(args.request_id));
+    plan.steps[0].approved_sha256=card.sha256;
+    if(protect!=='reuse') plan.steps[1].args.session='next';
+    const calls=[];
+    const [_,shot]=await run(async(name,args)=>{
+      calls.push(name);
+      if(name==='browser_tabs') return {tabs:[{tool:'draw',state:'complete',phase:'bound',request_id:card.request_id,active:protect==='active'}]};
+      if(name==='browser_release_draw') return {status:'released',request_id:args.request_id};
+      if(name==='job_status'||calls.includes('browser_release_draw')) return complete(args.request_id);
+      return {kind:'draw',job_id:args.request_id,status:'paused',pause_reason:'tab_capacity',
+        resume_action:'submit_same_request',blocking_request_ids:[card.request_id]};
+    });
+    assert.equal(shot.job.status,protect==='none'?'complete':'paused');
+    assert.equal(calls.includes('browser_release_draw'),protect==='none');
+  }
+});
