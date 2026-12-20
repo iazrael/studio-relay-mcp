@@ -93,6 +93,16 @@
         "search": "input[aria-label=\"Search voices\"]",
         "choice": "button.voice-card-content .voice-name",
         "commit": "mat-dialog-container button[aria-label=\"Close panel\"]"
+      },
+      "style": {
+        "type": "text",
+        "open": "button[aria-label=\"Style\"]",
+        "control": "textarea[aria-label=\"Describe the voice style\"]",
+        "read": "button[aria-label=\"Style\"]",
+        "readAttribute": "title",
+        "menu": ".voice-style-dropdown-menu",
+        "commitKey": "Enter",
+        "dismissKey": "Escape"
       }
     }
   },

@@ -6,7 +6,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchDouble } from './double.mjs';
-import { applyOptions, verifyOptions } from '../src/options.mjs';
+import { optionBindings, applyOptions, verifyOptions } from '../src/options.mjs';
 
 test('picker 选项生效，commit 缺席不阻塞；相同值跳过选择',async()=>{
   const root=await mkdtemp(join(tmpdir(),'studio-options-unit-'));
@@ -167,4 +167,72 @@ test('面板关闭卡住时等满超时上限返回，不抛错',async()=>{
   assert.ok(elapsed>=timeoutMs,'必须真实等待 hidden 超时上限，实测 '+elapsed+'ms');
   assert.equal(await page.locator('.voice-menu').filter({visible:true}).count(),1,'面板未隐藏不得假装已关闭');
   await verifyOptions(page,bindings,{voice:'Puck'});
+});
+
+test('面板式文本选项支持 commitKey 与 dismissKey 提交关闭，拒绝非法按键',async()=>{
+  assert.throws(()=>optionBindings({options:{style:{type:'text',open:'#open',control:'#ta',read:'#open',commitKey:'Space'}}},'m'),/按键不受支持/);
+  const calls=[];
+  const state={menuVisible:false,draft:'',saved:'Style'};
+  const defs={
+    '#open':()=>({tag:'open',n:1,title:state.saved,onClick:()=>{state.menuVisible=true;}}),
+    '#ta':()=>({tag:'ta',n:state.menuVisible?1:0,onFill:v=>{state.draft=v;},onPress:k=>{calls.push(['press',k]);if(k==='Enter') state.saved=state.draft;}}),
+    '.style-menu':()=>({tag:'menu',n:state.menuVisible?1:0}),
+  };
+  const mk=get=>({
+    filter(){return mk(get);},
+    count:async()=>get().n,
+    first(){return mk(get);},
+    async waitFor(pred={}){
+      if((pred.state??'visible')==='visible'&&get().n<1) throw new Error('missing');
+      if(pred.state==='hidden'&&get().n>0) throw new Error('still visible');
+    },
+    async click(){calls.push(['click',get().tag]);get().onClick?.();},
+    async fill(v){calls.push(['fill',v]);get().onFill?.(v);},
+    async press(k){get().onPress?.(k);},
+    async getAttribute(attr){return attr==='title'?get().title:null;},
+  });
+  const page={
+    locator:selector=>mk(defs[selector]??(()=>({n:0}))),
+    keyboard:{async press(k){calls.push(['kbd',k]);if(k==='Escape') state.menuVisible=false;}},
+  };
+  const bindings=optionBindings({options:{style:{type:'text',open:'#open',control:'#ta',read:'#open',readAttribute:'title',menu:'.style-menu',commitKey:'Enter',dismissKey:'Escape'}}},'m');
+  await applyOptions(page,bindings,{style:'温柔知心老师，松弛自然'});
+  await verifyOptions(page,bindings,{style:'温柔知心老师，松弛自然'});
+  assert.equal(state.menuVisible,false);
+  assert.ok(calls.some(c=>c[0]==='press'&&c[1]==='Enter'));
+  assert.ok(calls.some(c=>c[0]==='kbd'&&c[1]==='Escape'));
+
+  // open + !read：值未变时不触发 commitKey，仅安全 dismissKey 关闭
+  assert.throws(()=>optionBindings({options:{style:{type:'text',open:'#open',control:'#ta',dismissKey:'Space'}}},'m'),/按键不受支持/);
+  calls.length=0;
+  state.draft='已有值';
+  const noReadDefs={
+    '#open':()=>({tag:'open',n:1,onClick:()=>{state.menuVisible=true;}}),
+    '#ta':()=>({tag:'ta',n:state.menuVisible?1:0,value:state.draft,onFill:v=>{state.draft=v;},onPress:k=>{calls.push(['press',k]);}}),
+    '.style-menu':()=>({tag:'menu',n:state.menuVisible?1:0}),
+  };
+  const mk2=get=>({
+    filter(){return mk2(get);},
+    count:async()=>get().n,
+    first(){return mk2(get);},
+    async waitFor(pred={}){
+      if((pred.state??'visible')==='visible'&&get().n<1) throw new Error('missing');
+      if(pred.state==='hidden'&&get().n>0) throw new Error('still visible');
+    },
+    async click(){calls.push(['click',get().tag]);get().onClick?.();},
+    async fill(v){calls.push(['fill',v]);get().onFill?.(v);},
+    async press(k){get().onPress?.(k);},
+    evaluate:async fn=>fn({value:get().value},false),
+  });
+  const page2={
+    locator:selector=>mk2(noReadDefs[selector]??(()=>({n:0}))),
+    keyboard:{async press(k){calls.push(['kbd',k]);if(k==='Escape') state.menuVisible=false;}},
+  };
+  const noReadBindings=optionBindings({options:{style:{type:'text',open:'#open',control:'#ta',menu:'.style-menu',commitKey:'Enter',dismissKey:'Escape'}}},'m');
+  await applyOptions(page2,noReadBindings,{style:'已有值'});
+  assert.equal(state.menuVisible,false);
+  assert.ok(!calls.some(c=>c[0]==='press'),'值未变化时不应误触发 commitKey');
+  assert.ok(calls.some(c=>c[0]==='kbd'&&c[1]==='Escape'));
+  await verifyOptions(page2,noReadBindings,{style:'已有值'});
+  assert.equal(state.menuVisible,false);
 });

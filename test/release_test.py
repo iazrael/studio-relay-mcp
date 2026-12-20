@@ -371,5 +371,61 @@ class CoverHelperTest(unittest.TestCase):
             self.assertTrue((out/'裁切-1080.jpg').is_file())
 
 
+class StillAndHoldTest(unittest.TestCase):
+    def test_preflight_still_and_hold_end(self):
+        project = dict(
+            target_lufs=-14,
+            shots=[
+                dict(id='s1', source='assets/a.png', end_source='assets/b.png',
+                     dissolve_at=2.0, dissolve_duration=0.5,
+                     motion=dict(zoom_start=1.0, zoom_end=1.04), start=0, end=5.0),
+                dict(id='s2', source='assets/c.jpg',
+                     motion=dict(zoom_start=1.05, zoom_end=1.0), start=5.0, end=10.0),
+                dict(id='s3', source='assets/v.mp4', start=10.0, end=16.8,
+                     source_in=0, source_out=5.7, hold_end=1.1,
+                     flow=dict(duration_seconds=8, prompt='smiling')),
+            ],
+        )
+        release.preflight(project)
+        bad_motion = dict(target_lufs=-14, shots=[
+            dict(id='s1', source='assets/a.png', motion=dict(zoom_start=0.8), start=0, end=3.0),
+        ])
+        with self.assertRaisesRegex(ValueError, '范围'):
+            release.preflight(bad_motion)
+        bad_hold = dict(target_lufs=-14, shots=[
+            dict(id='s1', source='assets/v.mp4', start=0, end=2.0, hold_end=1.9,
+                 flow=dict(duration_seconds=8, prompt='hold')),
+        ])
+        with self.assertRaisesRegex(ValueError, '尾帧定格过长'):
+            release.preflight(bad_hold)
+        bad_null_end = dict(target_lufs=-14, shots=[
+            dict(id='s1', source='assets/a.png', end_source=None, start=0, end=2.0),
+        ])
+        with self.assertRaisesRegex(ValueError, 'end_source'):
+            release.preflight(bad_null_end)
+
+    def test_unexpected_review_filters_only_declared_still_freezes(self):
+        shots = [
+            dict(id='s1', source='assets/v1.mp4', start=0.0, end=6.0),
+            dict(id='s2', source='assets/h03a.jpg', end_source='assets/h03b.jpg', start=6.0, end=13.0),
+            dict(id='s3', source='assets/v2.mp4', start=13.0, end=20.0, hold_end=1.1),
+        ]
+        # 已声明静帧区间内的 freeze_start/freeze_end 允许放行
+        ok_flags = ['lavfi.freezedetect.freeze_start: 6.1', 'lavfi.freezedetect.freeze_end: 12.9']
+        self.assertEqual(release._unexpected_review(ok_flags, shots, 20.0), [])
+        # 跨出静帧进入动态视频的停帧必须拦截
+        spill_flags = ['lavfi.freezedetect.freeze_start: 10.0', 'lavfi.freezedetect.freeze_end: 15.0']
+        self.assertTrue(release._unexpected_review(spill_flags, shots, 20.0))
+        # 动态视频内部停帧必须拦截
+        dyn_flags = ['lavfi.freezedetect.freeze_start: 1.0', 'lavfi.freezedetect.freeze_end: 3.5']
+        self.assertTrue(release._unexpected_review(dyn_flags, shots, 20.0))
+        # 黑屏和静音始终拦截
+        self.assertTrue(release._unexpected_review(['black_start:7.0'], shots, 20.0))
+        self.assertTrue(release._unexpected_review(['silence_start: 8.0'], shots, 20.0))
+        # EOF 未闭合 freeze_start：落在尾端 hold_end 区间放行，提前进入动态段拦截
+        self.assertEqual(release._unexpected_review(['lavfi.freezedetect.freeze_start: 18.95'], shots, 20.0), [])
+        self.assertTrue(release._unexpected_review(['lavfi.freezedetect.freeze_start: 15.0'], shots, 20.0))
+
+
 if __name__ == '__main__':
     unittest.main()

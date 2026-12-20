@@ -18,25 +18,30 @@ const attempt=z.number().int().min(1).max(999).default(1);
 const manifest=z.strictObject({episode:key,steps:z.array(z.strictObject({
   tool:z.enum(['draw','tts','lyria']),shot:key,attempt,video_attempt:attempt,
   role:z.enum(['card','character','scene']).optional(),card:key.optional(),
+  refs:z.array(key).max(4).optional(),
   target_seconds:z.number().min(.1).max(86400).optional(),
   approved_sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),
   args:z.record(z.string(),z.unknown()),timeout_ms:z.number().int().positive().max(86400000).default(900000)
-})).nonempty()});
+})).nonempty(),videos:z.array(z.strictObject({
+  shot:key,start_frame:key,end_frame:key.optional(),attempt,
+})).nonempty().optional()});
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const read=file=>JSON.parse(readFileSync(file,'utf8'));
 
 function compile(input,managed) {
-  const {episode,steps}=manifest.parse(input);
-  const cards=new Map(),seen=new Set(),sessions=new Set();
-  return steps.map(step=>{
-    const {tool,shot,role,card}=step;
+  const {episode,steps,videos}=manifest.parse(input);
+  const cards=new Map(),draws=new Map(),seen=new Set(),sessions=new Set();
+  const id=(kind,shot,n)=>[episode,kind,shot,'a'+String(n).padStart(2,'0')].join('-');
+  const compiled=steps.map(step=>{
+    const {tool,shot,role,card,refs}=step;
     if(seen.has(tool+'-'+shot)) throw new Error('重复镜头 '+shot);
     seen.add(tool+'-'+shot);
-    const id=(kind,n)=>[episode,kind,shot,'a'+String(n).padStart(2,'0')].join('-');
-    const request_id=id(tool,step.attempt);
+    const request_id=id(tool,shot,step.attempt);
     if('request_id' in step.args) throw new Error('任务编号由制作清单生成。');
     if((tool==='draw')!==Boolean(role) || Boolean(card)!==(role==='character'))
       throw new Error('生图须指定角色用途，人物镜头须关联角色卡。');
+    if(refs && tool!=='draw') throw new Error('只有生图步骤可以指定 refs。');
+    if(refs && new Set(refs).size!==refs.length) throw new Error('生图 refs 存在重复引用：'+shot);
     if((tool==='tts')!==(step.target_seconds!==undefined)) throw new Error('配音步骤须提供 target_seconds。');
     const args=studioInputs[tool].parse({...step.args,request_id});
     if(managed) {
@@ -44,29 +49,56 @@ function compile(input,managed) {
       if(sessions.has(tool+':'+args.session)) throw new Error('托管浏览器跨审核不能接续，请为每步指定独立会话或省略 session。');
       sessions.add(tool+':'+args.session);
     }
-    if(role==='card') cards.set(shot,args);
+    const deps=[];
+    const refJobs=[];
     if(card) {
       const anchor=cards.get(card);
       if(!anchor) throw new Error('缺少前置角色卡 '+card);
-      if(!args.session || args.session!==anchor.session) {
-        args.reference_jobs=[...new Set([anchor.request_id,...args.reference_jobs??[]])];
-        studioInputs.draw.parse(args);
-      }
+      deps.push(anchor.request_id);
+      if(!args.session || args.session!==anchor.session) refJobs.push(anchor.request_id);
     }
-    return {...step,card:cards.get(card)?.request_id,args,request_id,video_id:tool==='draw' && role!=='card'?id('video',step.video_attempt):undefined};
+    for(const ref of refs ?? []) {
+      const target=draws.get(ref);
+      if(!target) throw new Error('缺少前置生图参考 '+ref);
+      deps.push(target.request_id);
+      refJobs.push(target.request_id);
+    }
+    if(refJobs.length) {
+      args.reference_jobs=[...new Set([...refJobs,...args.reference_jobs??[]])];
+      studioInputs.draw.parse(args);
+    }
+    if(role==='card') cards.set(shot,args);
+    if(tool==='draw') draws.set(shot,args);
+    const uniqueDeps=[...new Set(deps)];
+    return {...step,card:cards.get(card)?.request_id,deps:uniqueDeps,args,request_id,
+      video_id:!videos && tool==='draw' && role!=='card'?id('video',shot,step.video_attempt):undefined};
   });
+  let compiledVideos;
+  if(videos) {
+    const seenVideos=new Set();
+    compiledVideos=videos.map(v=>{
+      if(seenVideos.has(v.shot)) throw new Error('重复视频镜头 '+v.shot);
+      seenVideos.add(v.shot);
+      if(!draws.has(v.start_frame)) throw new Error('视频首帧缺少前置生图 '+v.start_frame);
+      if(v.end_frame && !draws.has(v.end_frame)) throw new Error('视频尾帧缺少前置生图 '+v.end_frame);
+      return {...v,video_id:id('video',v.shot,v.attempt),
+        start_request_id:draws.get(v.start_frame).request_id,
+        end_request_id:v.end_frame?draws.get(v.end_frame).request_id:undefined};
+    });
+  }
+  return {steps:compiled,videos:compiledVideos};
 }
 
 export async function production(input,dir,mode,call,managed=false,continuous=false) {
-  const steps=compile(input,managed);
+  const {steps}=compile(input,managed);
   z.enum(['run','resume','status']).parse(mode);
   const ledger=join(dir,'jobs','studio');
   if(mode!=='status') mkdirSync(ledger,{recursive:true});
   if(existsSync(ledger) && realpathSync(ledger)!==join(realpathSync(dir),'jobs','studio'))
     throw new Error('制作台账目录不能是软链接。');
-  const rows=steps.map(({tool,shot,args,request_id,video_id,card,role})=>{
+  const rows=steps.map(({tool,shot,args,request_id,video_id,card,deps,role})=>{
     const file=join(ledger,request_id+'.json');
-    const digest=hash(JSON.stringify({tool,args,card,role}));
+    const digest=hash(JSON.stringify({tool,args,card,role,...(deps.length && (deps.length>1 || deps[0]!==card)?{deps}:{})}));
     const prior=existsSync(file)?read(file):null;
     if(prior && prior.digest!==digest) throw new Error(request_id+' 参数变化，请核实原任务。');
     const row={shot,request_id,video_id,digest,job:prior?.job,sha256:prior?.sha256};
@@ -150,16 +182,18 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
     }
     save();
     // --continuous keeps submitting independent steps and leaves their review to the end of the batch.
-    // A card still stops the run: every later character shot is built on it.
-    const depended=steps.slice(index+1).some(later=>later.card===request_id);
+    // Any step referenced by a later step (card or refs) still stops the run for approval first.
+    const depended=steps.slice(index+1).some(later=>later.deps.includes(request_id));
     if(mode!=='status' && row.review!=='approved' && (!continuous || depended)) break;
   }
   return rows;
 }
 
 export async function syncVideoIds(input,dir,call) {
-  const steps=compile(input,false).filter(step=>step.video_id);
-  const targets=new Map(steps.map(step=>[step.shot,step.video_id]));
+  const {steps,videos}=compile(input,false);
+  const targets=videos
+    ? new Map(videos.map(v=>[v.shot,v.video_id]))
+    : new Map(steps.filter(step=>step.video_id).map(step=>[step.shot,step.video_id]));
   const file=join(dir,'project.json');
   if(!lstatSync(file).isFile()) throw new Error('工程必须是普通文件。');
   const original=readFileSync(file,'utf8'),project=JSON.parse(original);
@@ -174,7 +208,7 @@ export async function syncVideoIds(input,dir,call) {
     if(old===next) continue;
     if(Number(old.split('-a').at(-1))>=Number(next.split('-a').at(-1)) ||
       existsSync(join(dir,'jobs',next+'.json')) || existsSync(join(dir,'assets',next+'.mp4')))
-      throw new Error('请递增 video_attempt 并使用未占用的新编号。');
+      throw new Error('请递增 attempt / video_attempt 并使用未占用的新编号。');
     const record=join(dir,'jobs',old+'.json');
     const prior=existsSync(record)?read(record):null;
     if(prior && prior.args?.request_id!==old) throw new Error('原视频台账不一致。');
@@ -185,7 +219,7 @@ export async function syncVideoIds(input,dir,call) {
     shot.flow.request_id=next;
     shot.source='assets/'+next+'.mp4';
   }
-  if(targets.size) throw new Error('工程缺少制作清单中的镜头。');
+  if(videos && targets.size) throw new Error('工程缺少制作清单中的视频镜头。');
   if(changes.length) {
     if(readFileSync(file,'utf8')!==original) throw new Error('同步期间工程发生变化。');
     const backup=file+'.before-sync-'+hash(original).slice(0,16);
@@ -198,18 +232,52 @@ export async function syncVideoIds(input,dir,call) {
   return changes;
 }
 
-export async function videoBatch(dir,rows,call,batchSize,cooldownMs) {
+export async function videoBatch(dir,rows,call,batchSize,cooldownMs,input) {
   const project=join(dir,'project.json'),base=realpathSync(dir)+sep;
   if(rows.some(row=>row.review!=='approved')) throw new Error('请先完成配音和首帧审核。');
-  const frames=new Map(rows.filter(row=>row.video_id).map(row=>[row.video_id,row]));
+  const checkLocalFrame=(relPath,expectedSha,label)=>{
+    if(!relPath) throw new Error('缺少'+label+'或与审核清单不一致。');
+    const abs=realpathSync(resolve(dir,relPath));
+    if(!abs.startsWith(base) || hash(readFileSync(abs))!==expectedSha)
+      throw new Error('视频编号或'+label+'与审核清单不一致。');
+  };
   const shots=read(project).shots.filter(shot=>shot.flow);
-  for(const {id,flow} of shots) {
-    const frame=frames.get(flow.request_id);
-    if(!frame || frame.shot!==id || !flow.start_frame ||
-      !realpathSync(resolve(dir,flow.start_frame)).startsWith(base) ||
-      hash(readFileSync(resolve(dir,flow.start_frame)))!==frame.sha256)
-      throw new Error('视频编号或首帧与审核清单不一致。');
-    frames.delete(flow.request_id);
+  const compiledVideos=input ? compile(input,false).videos : undefined;
+  if(compiledVideos) {
+    const byRequest=new Map(rows.map(row=>[row.request_id,row]));
+    const videoMap=new Map(compiledVideos.map(v=>[v.video_id,v]));
+    for(const {id,flow} of shots) {
+      const spec=videoMap.get(flow.request_id);
+      if(!spec || spec.shot!==id) throw new Error('视频编号或首帧与审核清单不一致。');
+      const startRow=byRequest.get(spec.start_request_id);
+      if(!startRow?.sha256) throw new Error('视频编号或首帧与审核清单不一致。');
+      checkLocalFrame(flow.start_frame,startRow.sha256,'首帧');
+      if(spec.end_frame) {
+        const endRow=byRequest.get(spec.end_request_id);
+        if(!endRow?.sha256 || !flow.end_frame) throw new Error('视频编号或尾帧与审核清单不一致。');
+        checkLocalFrame(flow.end_frame,endRow.sha256,'尾帧');
+      } else if(flow.end_frame) {
+        throw new Error('视频尾帧未在制作清单中声明。');
+      }
+      videoMap.delete(flow.request_id);
+    }
+    if(videoMap.size) throw new Error('工程缺少制作清单中的视频镜头。');
+  } else {
+    const frames=new Map(rows.filter(row=>row.video_id).map(row=>[row.video_id,row]));
+    const approvedShas=new Set(rows.filter(row=>row.sha256 && row.review==='approved').map(row=>row.sha256));
+    for(const {id,flow} of shots) {
+      const frame=frames.get(flow.request_id);
+      if(!frame || frame.shot!==id || !flow.start_frame ||
+        !realpathSync(resolve(dir,flow.start_frame)).startsWith(base) ||
+        hash(readFileSync(resolve(dir,flow.start_frame)))!==frame.sha256)
+        throw new Error('视频编号或首帧与审核清单不一致。');
+      if(flow.end_frame) {
+        const endAbs=realpathSync(resolve(dir,flow.end_frame));
+        if(!endAbs.startsWith(base) || !approvedShas.has(hash(readFileSync(endAbs))))
+          throw new Error('视频尾帧与审核清单不一致。');
+      }
+      frames.delete(flow.request_id);
+    }
   }
   // 静帧缓推、封面底图等本地素材步骤有 video_id 但没有 flow：只要求每个 flow 镜
   // 都对上已审核首帧（上方逐镜校验已覆盖编号错配与指纹），不要求消化全部 video_id。
@@ -272,7 +340,7 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
       const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
       const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed,continuous);
       console.log(JSON.stringify(rows,null,2));
-      if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs))?.paused) process.exitCode=3;
+      if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs,plan))?.paused) process.exitCode=3;
       if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
     }
   } finally { await client.close(); }

@@ -17,6 +17,11 @@ WATERMARK_CONFIG = Path(__file__).resolve().parents[1]/'projects/watermarks.json
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
+IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
+
+
+def is_image(path):
+    return Path(path).suffix.lower() in IMAGE_EXTS
 
 
 def run(*args, cwd=None):
@@ -27,8 +32,11 @@ def probe(path):
     info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', path))
     v = next((s for s in info['streams'] if s['codec_type'] == 'video' and not s['disposition']['attached_pic']), {})
     audio = next((s for s in info['streams'] if s['codec_type'] == 'audio'), {})
-    return dict(duration=float(info['format']['duration']), video=float(v.get('duration', info['format']['duration'])) if v else None,
-                audio=float(audio.get('duration', info['format']['duration'])) if audio else None,
+    fmt_dur = float(info['format']['duration']) if 'duration' in info.get('format', {}) else None
+    vid_dur = float(v['duration']) if 'duration' in v else fmt_dur
+    aud_dur = float(audio['duration']) if 'duration' in audio else fmt_dur
+    return dict(duration=fmt_dur, video=vid_dur if v else None,
+                audio=aud_dur if audio else None,
                 width=v.get('width'), height=v.get('height'), fps=v.get('avg_frame_rate'))
 
 
@@ -255,7 +263,8 @@ def validate(path, out, shots=None, extra=None):
                            '-af', 'silencedetect=n=-45dB:d=2,ebur128=peak=true:framelog=verbose',
                            '-f', 'null', '-'], stderr=subprocess.PIPE, text=True)
     require(proc.returncode == 0, proc.stderr[-1200:])
-    flags = [s.split('] ')[-1] for s in proc.stderr.splitlines() if re.search('black_start|freeze_start|silence_start', s)]
+    flags = [s.split('] ')[-1] for s in proc.stderr.splitlines()
+             if re.search('black_start|freeze_start|freeze_end|silence_start', s)]
     info.update(review=flags, loudness=re.findall(r'I:\s+(\S+) LUFS', proc.stderr)[-1],
                 peak=re.findall(r'Peak:\s+(\S+) dBFS', proc.stderr)[-1])
     if shots is None and path.name == 'film.mp4' and (path.parent/'edit.json').is_file():
@@ -289,10 +298,43 @@ def check_voice(actual, target):
     require(actual and abs(actual-target) <= target*.05, f'配音 {actual}s 不符合目标 {target}s ±5%，请调整口播或确认新时长')
 
 
+def still_timing(shot, fps):
+    start = number(shot['start'], 0, 86400)
+    end = number(shot['end'], start+.2, 86400)
+    frames = round(end*fps)-round(start*fps)
+    t = frames/fps
+    require('source_in' not in shot and 'source_out' not in shot and 'hold_end' not in shot,
+            f"{shot['id']} 图片静帧不支持 source_in、source_out 或 hold_end")
+    motion = shot.get('motion')
+    z0, z1 = 1.0, 1.0
+    if motion is not None:
+        require(isinstance(motion, dict) and set(motion) <= {'zoom_start', 'zoom_end'},
+                f"{shot['id']} motion 仅支持 zoom_start 与 zoom_end")
+        z0 = number(motion.get('zoom_start', 1.0), 1.0, 2.0)
+        z1 = number(motion.get('zoom_end', 1.0), 1.0, 2.0)
+    dissolve_at, dissolve_duration = None, None
+    if 'end_source' in shot:
+        end_source = shot['end_source']
+        require(isinstance(end_source, str) and is_image(end_source), f"{shot['id']} end_source 须为图片路径")
+        dissolve_duration = number(shot.get('dissolve_duration', min(0.5, t/2)), 0.05, max(0.05, t-.05))
+        dissolve_at = number(shot.get('dissolve_at', max(0.0, (t-dissolve_duration)/2)),
+                             0.0, max(0.0, t-dissolve_duration))
+    else:
+        require('dissolve_at' not in shot and 'dissolve_duration' not in shot,
+                f"{shot['id']} 未设置 end_source，不能配置 dissolve_at 或 dissolve_duration")
+    return frames, t, z0, z1, dissolve_at, dissolve_duration
+
+
 def shot_timing(shot, fps, duration):
     start = number(shot['start'], 0, 86400)
     end = number(shot['end'], start+.2, 86400)
     frames = round(end*fps)-round(start*fps)
+    require('end_source' not in shot and 'dissolve_at' not in shot and 'dissolve_duration' not in shot and 'motion' not in shot,
+            f"{shot['id']} 视频镜头不支持静帧叠化或 motion 参数")
+    hold_end = number(shot.get('hold_end', 0), 0, 86400)
+    hold_frames = round(hold_end*fps)
+    play_frames = frames - hold_frames
+    require(play_frames >= max(1, round(.2*fps)), f"{shot['id']} 尾帧定格过长，动态区间至少需 0.2 秒")
     a = number(shot.get('source_in', 0), 0, duration)
     # Frame-quantised intermediates land a few milliseconds short of their nominal length.
     # An out point within three output frames of the end reads to the tail; the last frame is cloned.
@@ -301,9 +343,18 @@ def shot_timing(shot, fps, duration):
         require(out <= duration+3/fps, f"{shot['id']} 源出点 {out:g} 超过源长 {duration:.3f} 秒，最多可用 {duration:.3f} 秒")
         out = duration
     b = number(out, a+.01, duration)
-    rate = (b-a)/(frames/fps)
+    rate = (b-a)/(play_frames/fps)
     require(.5 <= rate <= 2, f"{shot['id']} 在 {fps}fps 下变速超过两倍 ({rate:.4f}x)，请拆镜或补充素材")
     return a, b, frames, rate
+
+
+def _still_filter(in_idx, width, height, frames, fps, z0, z1):
+    base = (f'[{in_idx}:v]scale={width*2}:{height*2}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,'
+            f'pad={width*2}:{height*2}:(ow-iw)/2:(oh-ih)/2,setsar=1')
+    denom = max(frames-1, 1)
+    zoom = f'{z0:.6f}+({z1-z0:.6f})*on/{denom}' if z0 != z1 else f'{z0:.6f}'
+    return (f"{base},zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS")
 
 
 def render(file, out, preset, interpolate):
@@ -321,14 +372,45 @@ def render(file, out, preset, interpolate):
     duration = number(shots[-1]['end'], .5, 86400)
     cmd = [FF, '-v', 'error', '-n']
     filters, inputs, prev, problems, trimmed = [], [], 0, [], []
+    in_idx = 0
     for i, shot in enumerate(shots):
         require(shot['start'] == prev, '镜头时间轴存在重叠或空隙')
         stop = number(shot['end'], prev+.2, duration)
         prev = stop
         source = asset(shot['source'])
         info = probe(source)
+        if is_image(source):
+            require(info['width'] and info['height'], '静帧图片无法解码')
+            inputs.append(dict(id=shot['id'], source=shot['source'], sha256=sha256_file(source), **info))
+            try:
+                frames, t, z0, z1, dissolve_at, dissolve_duration = still_timing(shot, fps)
+            except ValueError as error:
+                where = shot['source'] if str(error).startswith(shot['id']) else f'{shot["id"]}（{shot["source"]}）'
+                problems.append(f'{where}：{error}')
+                continue
+            idx_a = in_idx
+            in_idx += 1
+            cmd += ['-i', source]
+            if 'end_source' in shot:
+                end_src = asset(shot['end_source'])
+                end_info = probe(end_src)
+                require(end_info['width'] and end_info['height'], '叠化尾图无法解码')
+                inputs.append(dict(id=shot['id'], role='end_source', source=shot['end_source'],
+                                   sha256=sha256_file(end_src), **end_info))
+                idx_b = in_idx
+                in_idx += 1
+                cmd += ['-i', end_src]
+                filters.append(_still_filter(idx_a, width, height, frames, fps, z0, z1) + f',format=rgba[va{i}]')
+                filters.append(_still_filter(idx_b, width, height, frames, fps, z0, z1)
+                               + f',format=rgba,fade=t=in:st={dissolve_at:.4f}:d={dissolve_duration:.4f}:alpha=1[vb{i}]')
+                filters.append(f'[va{i}][vb{i}]overlay=shortest=1:format=auto,trim=end_frame={frames},format=yuv420p[v{i}]')
+            else:
+                filters.append(_still_filter(idx_a, width, height, frames, fps, z0, z1)
+                               + f',trim=end_frame={frames},format=yuv420p[v{i}]')
+            filters.append(f'anullsrc=r=48000:cl=stereo,aformat=channel_layouts=stereo,atrim=duration={t}[a{i}]')
+            continue
         require(info['video'], '镜头缺少视频')
-        inputs.append(dict(id=shot['id'], sha256=sha256_file(source), **info))
+        inputs.append(dict(id=shot['id'], source=shot['source'], sha256=sha256_file(source), **info))
         # Report every unusable cut at once instead of stopping at the first one on each retry.
         try:
             a, b, frames, rate = shot_timing(shot, fps, info['video'])
@@ -339,15 +421,21 @@ def render(file, out, preset, interpolate):
         if b != shot.get('source_out', b):
             trimmed.append(dict(id=shot['id'], source_out=shot['source_out'], used=b))
         t = frames/fps
+        hold_end = float(shot.get('hold_end', 0))
+        play_t = (frames - round(hold_end*fps)) / fps
+        idx = in_idx
+        in_idx += 1
         cmd += ['-i', source]
         motion = f'minterpolate=fps={fps},' if interpolate else ''
-        filters.append(f'[{i}:v]trim=start={a}:end={b},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
-                       f'{motion}fps={fps},tpad=stop_mode=clone:stop_duration=0.5,trim=end_frame={frames},'
+        pad_dur = hold_end + 0.5
+        filters.append(f'[{idx}:v]trim=start={a}:end={b},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
+                       f'{motion}fps={fps},tpad=stop_mode=clone:stop_duration={pad_dur:.3f},trim=end_frame={frames},'
                        f'scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,'
                        f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]')
-        sound = (f'[{i}:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,aresample=48000,atempo={rate},'
+        sound = (f'[{idx}:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS,aresample=48000,atempo={rate},'
                  if info['audio'] else 'anullsrc=r=48000:cl=stereo,')
-        filters.append(sound+f'aformat=channel_layouts=stereo,apad,atrim=duration={t},afade=in:d=0.06,afade=out:st={t-.12}:d=0.1[a{i}]')
+        fade_out_st = max(0.0, play_t - .12)
+        filters.append(sound+f'aformat=channel_layouts=stereo,apad,atrim=duration={t},afade=in:d=0.06,afade=out:st={fade_out_st:.3f}:d=0.1[a{i}]')
     require(not problems, '以下镜头取段无效，请一次修正后重试：\n'+'\n'.join(problems))
     n = len(shots)
     filters.append(''.join(f'[v{i}][a{i}]' for i in range(n))+f'concat=n={n}:v=1:a=1[v][fx]')
@@ -368,9 +456,9 @@ def render(file, out, preset, interpolate):
         cmd += ['-i', path]
         gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
         fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
-        filters.append(f'[{n}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain}dB{fade}[{name}]')
+        filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain}dB{fade}[{name}]')
         labels += f'[{name}]'
-        n += 1
+        in_idx += 1
     normalize = ''
     if 'target_lufs' in p:
         target = number(p['target_lufs'], -35, -10)

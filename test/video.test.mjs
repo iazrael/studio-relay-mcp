@@ -314,3 +314,65 @@ test('视频批次支持 --cooldown-ms 参数与零间隔/正间隔多镜执行'
   await batch(project2,async(name,args)=>({job_id:args.request_id,kind:'flow_video',status:'complete',result:{path:source,clip_id:args.request_id}}),path2('inputs'),Infinity,80);
   assert.ok(Date.now()-t2>=65,'cooldownMs=80 should delay second submission');
 });
+
+test('flow-batch 支持 end_frame 校验与静帧图片源放行',{skip:!filters},async t=>{
+  const path=workspace(t), project=path('project.json'), clipFile=path('clip.mp4');
+  clip(clipFile);
+  const mkImg=(name,color)=>execFileSync(ff,['-v','error','-y','-f','lavfi','-i',`color=${color}:s=64x64,format=rgb24`,'-frames:v','1',path(name)]);
+  mkImg('start.png','red');
+  mkImg('end.png','blue');
+  mkImg('still.png','green');
+  const shot={id:'s1',source:'assets/s1.mp4',jpeg:true,
+    flow:{request_id:'s1',start_frame:'start.png',end_frame:'end.png',prompt:'go',model:'Lite',aspect_ratio:'9:16',duration_seconds:8}};
+  writeFileSync(project,JSON.stringify({shots:[shot,{id:'s2',source:'still.png',end_source:'end.png'}]}));
+  let sent;
+  await batch(project,async(name,args)=>{
+    sent=args;
+    return {job_id:'s1',kind:'flow_video',status:'complete',result:{path:clipFile,clip_id:'c1'}};
+  },path('inputs'));
+  assert.match(sent.start_frame,/^[0-9a-f]{64}\.jpg$/);
+  assert.match(sent.end_frame,/^[0-9a-f]{64}\.jpg$/);
+  assert.notEqual(sent.start_frame,sent.end_frame);
+  assert.ok(existsSync(path('inputs/'+sent.end_frame)));
+  // 修改尾帧内容后应触发参数变化拦截；静帧 end_source 误填 mp4 拒绝
+  mkImg('end.png','yellow');
+  await assert.rejects(batch(project,()=>assert.fail(),path('inputs')),/参数有变化/);
+  writeFileSync(project,JSON.stringify({shots:[{id:'s2',source:'still.png',end_source:'clip.mp4'}]}));
+  await assert.rejects(batch(project,()=>assert.fail(),path('inputs')),/图片格式无效/);
+});
+
+test('videokit 支持单静帧缓推拉、双静帧叠化与动态镜尾帧定格 hold_end',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t);
+  kit('init',path('movie'));
+  const imgA=path('movie/assets/a.png'), imgB=path('movie/assets/b.png'), vid=path('movie/assets/v.mp4'), voice=path('movie/assets/voice.wav');
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=red:s=180x320,format=rgb24','-frames:v','1',imgA]);
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=blue:s=180x320,format=rgb24','-frames:v','1',imgB]);
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','testsrc2=s=180x320:r=24:d=1','-f','lavfi','-i','sine=d=1',
+    '-c:v','libx264','-c:a','aac',vid]);
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','sine=f=660:d=3.4',voice]);
+  const project=path('movie/project.json'), base=JSON.parse(readFileSync(project));
+  const shots=[
+    {id:'dissolve',source:'assets/a.png',end_source:'assets/b.png',dissolve_at:0.4,dissolve_duration:0.2,
+      motion:{zoom_start:1.0,zoom_end:1.04},start:0,end:1.0},
+    {id:'still',source:'assets/b.png',motion:{zoom_start:1.05,zoom_end:1.0},start:1.0,end:2.0},
+    {id:'hold',source:'assets/v.mp4',start:2.0,end:3.5,source_in:0,source_out:1.0,hold_end:0.5},
+  ];
+  writeFileSync(project,JSON.stringify({...base,target_lufs:-14,voiceover:'assets/voice.wav',shots}));
+  const info=JSON.parse(kit('render',project,path('out'),'--preset','preview'));
+  assert.ok(Math.abs(info.video-3.5)<=0.1);
+  // 校验双静帧叠化：0.1s 偏红、0.85s 偏蓝
+  const sample=sec=>execFileSync(ff,['-v','error','-ss',String(sec),'-i',path('out/film.mp4'),'-frames:v','1','-vf','scale=4:4','-pix_fmt','rgb24','-f','rawvideo','-']);
+  const pEarly=sample(0.1), pLate=sample(0.85);
+  assert.ok(pEarly[0]>150 && pEarly[2]<80,'叠化前应为红图 A');
+  assert.ok(pLate[2]>150 && pLate[0]<80,'叠化后应为蓝图 B');
+  // 校验 edit.json 记录了 end_source
+  const edit=JSON.parse(readFileSync(path('out/edit.json'),'utf8'));
+  assert.ok(edit.inputs.some(item=>item.id==='dissolve' && item.role==='end_source'));
+  // 非法参数拒绝：单静帧配 dissolve_at 或 hold_end 过长
+  writeFileSync(project,JSON.stringify({...base,target_lufs:-14,shots:[{id:'bad',source:'assets/a.png',dissolve_at:0.2,start:0,end:1}]}));
+  assert.throws(()=>kit('render',project,path('bad1'),'--preset','preview'),/dissolve_at/);
+  writeFileSync(project,JSON.stringify({...base,target_lufs:-14,shots:[{id:'bad',source:'assets/v.mp4',start:0,end:1,hold_end:0.95}]}));
+  assert.throws(()=>kit('render',project,path('bad2'),'--preset','preview'),/尾帧定格过长/);
+  writeFileSync(project,JSON.stringify({...base,target_lufs:-14,shots:[{id:'bad',source:'assets/a.png',end_source:null,start:0,end:1}]}));
+  assert.throws(()=>kit('render',project,path('bad3'),'--preset','preview'),/end_source/);
+});

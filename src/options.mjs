@@ -19,9 +19,12 @@ export function optionBindings(recipe,modelId) {
     for (const field of ['read','menu','choice','search','open','commit','dismiss']) {
       if (def[field]!==undefined && !sel(def[field])) throw new Error('网页选项 '+key+' 的定位无效。');
     }
+    for (const field of ['commitKey','dismissKey']) {
+      if (def[field]!==undefined && !['Enter','Escape','Tab'].includes(def[field])) throw new Error('网页选项 '+key+' 的按键不受支持。');
+    }
     if (def.models!==undefined && (!Array.isArray(def.models) || !def.models.every(x=>typeof x==='string'))) throw new Error('网页选项 '+key+' 的模型列表无效。');
     if (Object.hasOwn(def,'default') && !scalar(def.default,labels[def.type])) throw new Error('网页选项 '+key+' 的默认值类型不正确。');
-    if (def.open && !def.read && !def.dismiss) throw new Error('面板式选项 '+key+' 必须配置安全关闭控件。');
+    if (def.open && !def.read && !def.dismiss && !def.dismissKey) throw new Error('面板式选项 '+key+' 必须配置安全关闭控件。');
     if (def.type==='picker' && !def.read) throw new Error('选择器 '+key+' 必须配置选中值的读回定位。');
     if (def.readAttribute!==undefined && !['value','aria-label','data-value','title'].includes(def.readAttribute)) throw new Error('网页选项 '+key+' 的读回属性不受支持。');
   }
@@ -112,36 +115,62 @@ export async function applyOptions(page,bindings,values) {
     try {
       const apply=async()=>{
         const found=await valueOf(page,def);
-        if (same(def,found,value)) return;
+        if (same(def,found,value)) return false;
         if (def.type==='toggle') {
           if (found!==true && found!==false) throw new Error('无法确认开关当前状态。');
           await click(await one(page,def.control));
         } else if (['select','picker'].includes(def.type)) await selectOption(page,def,value);
-        else await fill(await one(page,def.control),value);
+        else {
+          const target=await one(page,def.control);
+          await fill(target,value);
+          if (def.commitKey) await target.press(def.commitKey,{timeout:waitMs});
+        }
+        return true;
       };
       if (def.open && def.read) {
         if (!same(def,await valueOf(page,def),value)) {
           await inPanel(page,def,async()=>{
-            if (['text','number'].includes(def.type)) await fill(await one(page,def.control),value);
+            if (['text','number'].includes(def.type)) {
+              const target=await one(page,def.control);
+              await fill(target,value);
+              if (def.commitKey) await target.press(def.commitKey,{timeout:waitMs});
+            }
             else await apply();
             if (def.commit) {
               await click(await one(page,def.commit));
+              await waitPanelClosed(page,def);
+            } else if (def.dismiss) {
+              await click(await one(page,def.dismiss));
+              await waitPanelClosed(page,def);
+            } else if (def.dismissKey) {
+              await page.keyboard.press(def.dismissKey);
+              await waitPanelClosed(page,def);
+            } else if (def.commitKey) {
               await waitPanelClosed(page,def);
             }
           });
         }
       } else {
         await inPanel(page,def,async()=>{
-          await apply();
+          const changed=await apply();
           if (def.commit) {
             const commit=page.locator(def.commit).filter({visible:true});
             if (await commit.count()) {
               await click(await unique(commit));
               await waitPanelClosed(page,def);
+              return;
             }
-            else if (!same(def,await valueOf(page,def),value)) throw new Error('选项未生效。');
+            if (!same(def,await valueOf(page,def),value)) throw new Error('选项未生效。');
           }
-          else if (def.open && def.dismiss) await click(await one(page,def.dismiss));
+          if (def.open && def.dismiss) {
+            await click(await one(page,def.dismiss));
+            await waitPanelClosed(page,def);
+          } else if (def.open && def.dismissKey) {
+            await page.keyboard.press(def.dismissKey);
+            await waitPanelClosed(page,def);
+          } else if (changed && def.commitKey) {
+            await waitPanelClosed(page,def);
+          }
         });
       }
     } catch {
@@ -157,7 +186,8 @@ export async function verifyOptions(page,bindings,values) {
       if (!def) throw new Error('missing binding');
       const actual=def.open && !def.read ? await inPanel(page,def,async()=>{
         const result=await valueOf(page,def);
-        if (def.dismiss) await click(await one(page,def.dismiss));
+        if (def.dismiss) { await click(await one(page,def.dismiss)); await waitPanelClosed(page,def); }
+        else if (def.dismissKey) { await page.keyboard.press(def.dismissKey); await waitPanelClosed(page,def); }
         return result;
       }) : await valueOf(page,def);
       if (same(def,actual,value)) continue;

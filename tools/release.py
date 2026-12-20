@@ -10,8 +10,8 @@ import subprocess
 import tempfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from videokit import (FF, PRESETS, WATERMARK_CONFIG, number, probe, require, save, sha256_file, shot_timing, subtitles,
-                      validate, watermark_plan)
+from videokit import (FF, PRESETS, WATERMARK_CONFIG, is_image, number, probe, require, save, sha256_file, shot_timing,
+                      still_timing, subtitles, validate, watermark_plan)
 
 EPISODE_DIR_RE = re.compile(r'^第(\d{2,})期-\S')
 ALLOWED_ROOT_ENTRIES = {'策划', '策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
@@ -43,6 +43,51 @@ def _rel(path, base):
     return path.resolve().relative_to(base.resolve()).as_posix()
 
 
+def _unexpected_review(flags, shots, duration):
+    if not flags:
+        return []
+    # Merge declared static intervals (image stills + explicit hold_end tails).
+    declared = []
+    for shot in shots:
+        if is_image(shot.get('source', '')):
+            declared.append((float(shot['start']), float(shot['end'])))
+        elif shot.get('hold_end'):
+            end = float(shot['end'])
+            declared.append((max(float(shot['start']), end - float(shot['hold_end'])), end))
+    declared.sort()
+    merged = []
+    for a, b in declared:
+        if merged and a <= merged[-1][1] + 0.15:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+
+    def covered(a, b):
+        return any(lo - 0.15 <= a and b <= hi + 0.15 for lo, hi in merged)
+
+    unexpected, pending_freeze = [], None
+    for item in flags:
+        m_start = re.search(r'freeze_start:\s*([0-9.]+)', item)
+        if m_start:
+            if pending_freeze is not None and not covered(pending_freeze[0], duration):
+                unexpected.append(pending_freeze[1])
+            pending_freeze = (float(m_start[1]), item)
+            continue
+        m_end = re.search(r'freeze_end:\s*([0-9.]+)', item)
+        if m_end:
+            if pending_freeze is not None:
+                if not covered(pending_freeze[0], float(m_end[1])):
+                    unexpected.append(pending_freeze[1])
+                pending_freeze = None
+            else:
+                unexpected.append(item)
+            continue
+        unexpected.append(item)
+    if pending_freeze is not None and not covered(pending_freeze[0], duration):
+        unexpected.append(pending_freeze[1])
+    return unexpected
+
+
 def preflight(p, edit=None):
     require('target_lufs' in p, '发布工程缺少 target_lufs')
     number(p['target_lufs'], -35, -10)
@@ -50,10 +95,15 @@ def preflight(p, edit=None):
     if edit is None and (p.get('captions') or p.get('overlays')):
         with tempfile.TemporaryDirectory() as d:
             subtitles(p, Path(d))
+    primary_inputs = [item for item in edit['inputs'] if item.get('role') != 'end_source' and 'track' not in item] if edit else []
     for index, shot in enumerate(p['shots']):
         flow = shot.get('flow', {})
-        if edit:
-            shot_timing(shot, PRESETS[edit['preset']][1], edit['inputs'][index]['video'])
+        if is_image(shot.get('source', '')):
+            fps_list = [PRESETS[edit['preset']][1]] if edit else [fps for _, fps in PRESETS.values()]
+            for fps in fps_list:
+                still_timing(shot, fps)
+        elif edit:
+            shot_timing(shot, PRESETS[edit['preset']][1], primary_inputs[index]['video'])
         elif 'duration_seconds' in flow:
             for _, fps in PRESETS.values():
                 shot_timing(shot, fps, number(flow['duration_seconds'], 3, 15))
@@ -322,7 +372,8 @@ def audit(args):
     preflight(p, edit)
     copy_path = pub/'发布文案.md'
     covers = check_copy(copy_path, require_landscape=getattr(args, 'require_landscape', False))
-    files = [s['source'] for s in p['shots']] + [p[k] for k in ('voiceover', 'bgm') if k in p]
+    files = ([src for s in p['shots'] for src in ([s['source'], s['end_source']] if 'end_source' in s else [s['source']])]
+             + [p[k] for k in ('voiceover', 'bgm') if k in p])
     for name, record in zip(files, edit['inputs'], strict=True):
         path = (work/name).resolve()
         require(path.is_relative_to(work) and path.is_file(), '素材路径无效 '+name)
@@ -349,7 +400,8 @@ def audit(args):
     out.mkdir(parents=True)
     report = validate(film, out, p['shots'])
     matched = verify_render(edit, original, report)
-    require(not report['review'] and abs(report['video']-p['shots'][-1]['end']) <= .1, '请复核技术报告')
+    unexpected = _unexpected_review(report['review'], p['shots'], float(p['shots'][-1]['end']))
+    require(not unexpected and abs(report['video']-p['shots'][-1]['end']) <= .1, '请复核技术报告')
     require(abs(float(report['loudness'])-p['target_lufs']) <= 1 and
             float(report['peak']) <= p.get('peak_db', -1.5)+.1, '响度或峰值超出容差')
     with Image.open(args.card) as source:

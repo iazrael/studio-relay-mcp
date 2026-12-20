@@ -42,7 +42,7 @@
 - `select`：原生下拉按显示名称选择；自定义下拉按可见名称精确匹配 `option`。若页面未用该角色，可设置 `choice` 指向**选项名称节点**。使用 `menu` 可以把搜索范围限制在目标菜单。
 - `picker`：多一步打开选择面板，必须提供 `read` 读取当前值。可配 `search` 填音色名、`menu` 限定弹层、`choice` 定位每个音色的名称节点。重名时不代选，也不会点试听或新建音色。
 - `toggle`：读真实复选状态或 `aria-checked` / `aria-pressed`，再决定是否点击；只接受布尔值。
-- `text` / `number`：填写可编辑控件。若需打开编辑面板，可配 `open`、保存 `commit`、安全退出 `dismiss`。外层有显示当前值时配置 `read`；没有常驻读回时，`dismiss` 用于读回后关面板。也可用已知属性（如 `data-value`）配置 `readAttribute`。
+- `text` / `number`：填写可编辑控件。若需打开编辑面板，可配 `open`、保存 `commit`（或按键 `commitKey`，支持 `Enter`/`Escape`/`Tab`）、安全退出 `dismiss`（或按键 `dismissKey`）。外层有显示当前值时配置 `read`；没有常驻读回时，`dismiss` / `dismissKey` 用于读回后关面板。也可用已知属性（如 `title`、`data-value`）配置 `readAttribute`。
 - `models` 限制该绑定适用的模型 ID；`default` 会每任务显式设回，适合那些网页自己记住上次值的控件。**没传且没配默认值的设置不修改**，仍以该网页当前状态为准。对联网搜索等状态，建议明确设置 `false` 默认值。固定默认值也会在任务入队时记录。
 - 改了配置后重启 MCP；`list_options` 确认映射已加载。用一条不含隐私的简单请求做首次验收。没有校准、选项不存在或有歧义、读回不匹配时，任务不会点击生成。
 

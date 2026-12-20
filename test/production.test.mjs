@@ -228,3 +228,89 @@ test('槽位不足只释放已完成且后续不再接力的本期闲置会话�
     assert.equal(calls.includes('browser_release_draw'),protect==='none');
   }
 });
+
+test('refs 支持多参考图与同机位改态依赖，--continuous 对被依赖图自动停审',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'prod-refs-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f1=join(dir,'c1.png'), f2=join(dir,'c2.png'), f3=join(dir,'i06.png'), f4=join(dir,'i07.png');
+  for(const [f,c] of [[f1,'c1'],[f2,'c2'],[f3,'i6'],[f4,'i7']]) writeFileSync(f,c);
+  const files={C01:f1,C02:f2,I06:f3,I07_end:f4};
+  const plan={episode:'ep09',steps:[
+    {shot:'C01',tool:'draw',role:'card',args:{prompt:'阿科'}},
+    {shot:'C02',tool:'draw',role:'card',args:{prompt:'微观卡'}},
+    {shot:'I06',tool:'draw',role:'scene',refs:['C02'],args:{prompt:'蓬松绒格'}},
+    {shot:'I07_end',tool:'draw',role:'scene',refs:['C02','I06'],args:{prompt:'压扁绒格'}},
+  ]};
+  const calls=[];
+  const call=async(name,args)=>{
+    if(name==='draw') calls.push([args.request_id,args.reference_jobs]);
+    const shot=args.request_id.split('-')[2];
+    const p=files[shot];
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:p,bytes:readFileSync(p).length}};
+  };
+  // C01 未被依赖，C02 被 I06 依赖 -> --continuous 停在 C02
+  const r1=await production(plan,dir,'run',call,false,true);
+  assert.deepEqual(calls.map(c=>c[0]),['ep09-draw-C01-a01','ep09-draw-C02-a01']);
+  plan.steps[0].approved_sha256=r1[0].sha256;
+  plan.steps[1].approved_sha256=r1[1].sha256;
+  // I06 被 I07_end 依赖 -> --continuous 停在 I06
+  const r2=await production(plan,dir,'resume',call,false,true);
+  assert.deepEqual(calls.at(-1),['ep09-draw-I06-a01',['ep09-draw-C02-a01']]);
+  plan.steps[2].approved_sha256=r2[2].sha256;
+  await production(plan,dir,'resume',call,false,true);
+  assert.deepEqual(calls.at(-1),['ep09-draw-I07_end-a01',['ep09-draw-C02-a01','ep09-draw-I06-a01']]);
+  // 非法引用（未前置或非 draw）报错
+  await assert.rejects(production({episode:'ep09',steps:[{shot:'bad',tool:'tts',target_seconds:5,refs:['C01'],args:{text:'hi'}}]},dir,'run',call),/refs/);
+  await assert.rejects(production({episode:'ep09',steps:[{shot:'bad',tool:'draw',role:'scene',refs:['missing'],args:{prompt:'x'}}]},dir,'run',call),/缺少前置生图参考/);
+});
+
+test('videos 首尾帧映射支持共享过渡帧复用、尾帧指纹校验与 syncVideoIds 同步',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'prod-videos-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'assets'));
+  const files={I01:'i01.png',I02:'i02.png',I02_end:'i02e.png',H03a:'h03a.png'};
+  const shas={};
+  for(const [k,name] of Object.entries(files)) {
+    writeFileSync(join(dir,'assets',name),k+'-bytes');
+    shas[k]=createHash('sha256').update(k+'-bytes').digest('hex');
+  }
+  const plan={
+    episode:'ep09',
+    steps:Object.keys(files).map(shot=>({shot,tool:'draw',role:'scene',args:{prompt:shot},approved_sha256:shas[shot]})),
+    videos:[
+      {shot:'S01',start_frame:'I01',end_frame:'I02',attempt:1},
+      {shot:'S02',start_frame:'I02',end_frame:'I02_end',attempt:1},
+    ],
+  };
+  const rows=Object.keys(files).map(shot=>({shot,request_id:`ep09-draw-${shot}-a01`,review:'approved',sha256:shas[shot]}));
+  // 合法共享帧：I02 同时是 S01 尾帧和 S02 首帧，H03a 是静帧不进 flow
+  const projectFile=join(dir,'project.json');
+  const makeProject=(s02End='assets/i02e.png')=>({
+    target_lufs:-14,
+    shots:[
+      {id:'S01',start:0,end:6,source:'assets/ep09-video-S01-a01.mp4',
+        flow:{request_id:'ep09-video-S01-a01',model:'Veo',aspect_ratio:'9:16',duration_seconds:8,
+          start_frame:'assets/i01.png',end_frame:'assets/i02.png',prompt:'pull'}},
+      {id:'S02',start:6,end:12,source:'assets/ep09-video-S02-a01.mp4',
+        flow:{request_id:'ep09-video-S02-a01',model:'Veo',aspect_ratio:'9:16',duration_seconds:8,
+          start_frame:'assets/i02.png',end_frame:s02End,prompt:'fluff'}},
+      {id:'S03',start:12,end:15,source:'assets/h03a.png'},
+    ],
+  });
+  // 尾帧指纹错配 -> 零提交拦截
+  writeFileSync(projectFile,JSON.stringify(makeProject('assets/i01.png')));
+  await assert.rejects(videoBatch(dir,rows,()=>assert.fail(),undefined,undefined,plan),/尾帧/);
+  // 正常配置通过首尾帧校验（继续进入 preflight/batch，在假图片无法解码或 flow 调用阶段停下而非首尾帧报错）
+  writeFileSync(projectFile,JSON.stringify(makeProject()));
+  await assert.rejects(videoBatch(dir,rows,async()=>({job_id:'ep09-video-S01-a01',kind:'flow_video',status:'blocked'}),undefined,undefined,plan),
+    err=>{assert.doesNotMatch(String(err.message),/视频编号|首帧|尾帧/);return true;});
+  // syncVideoIds 只递增 S02 attempt 并忽略静帧 H03a
+  plan.videos[1].attempt=2;
+  const changes=await syncVideoIds(plan,dir,async(name,input)=>({job_id:input.request_id,kind:'flow_video',status:'blocked'}));
+  assert.deepEqual(changes,[{shot:'S02',old:'ep09-video-S02-a01',next:'ep09-video-S02-a02'}]);
+  assert.equal(JSON.parse(readFileSync(projectFile,'utf8')).shots[1].flow.request_id,'ep09-video-S02-a02');
+  // videos 不允许空数组；未在 videos 中声明的 flow.end_frame 必须拒绝
+  await assert.rejects(production({...plan,videos:[]},dir,'status',()=>assert.fail()),/too_small|>=1/);
+  const noEndPlan={...plan,videos:[{shot:'S01',start_frame:'I01',attempt:1},{shot:'S02',start_frame:'I02',end_frame:'I02_end',attempt:2}]};
+  await assert.rejects(videoBatch(dir,rows,()=>assert.fail(),undefined,undefined,noEndPlan),/未在制作清单中声明/);
+});

@@ -23,10 +23,22 @@ function storeOnce(path,data) {
   if(!existsSync(path)) writeFileSync(path,data,{flag:'wx'});
   if(hash(readFileSync(path))!==hash(data)) throw new Error('素材冲突，保留原文件：'+path);
 }
+const IMAGE_EXTS=['png','jpg','jpeg','webp'];
+function checkImage(path) {
+  const ext=path.split('.').pop().toLowerCase();
+  if(!IMAGE_EXTS.includes(ext)) throw new Error('静帧图片格式无效。');
+  const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',path]));
+  if(!probe.streams.some(s=>s.codec_type==='video' && Number(s.width)>0 && Number(s.height)>0)) throw new Error('未检测到有效图片。');
+}
 function checkVideo(path) {
   const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-of','json',path]));
   if(!probe.streams.some(s=>s.codec_type==='video' && Number(s.duration)>0)) throw new Error('未检测到有效视频。');
   execFileSync('ffmpeg',['-v','error','-xerror','-i',path,'-f','null','-']);
+}
+function checkMedia(path) {
+  const ext=path.split('.').pop().toLowerCase();
+  if(IMAGE_EXTS.includes(ext)) return checkImage(path);
+  return checkVideo(path);
 }
 
 export function batchOptions(count) {
@@ -51,28 +63,36 @@ export async function batch(project,call,inputs=join(root,'inputs'),batchSize=In
   }
   const requests=new Map();
   let submitted=0;
+  const stageFrame=(relPath,jpeg,label)=>{
+    const frame=local(dir,relPath);
+    const ext=frame.split('.').pop().toLowerCase();
+    if(!IMAGE_EXTS.includes(ext)) throw new Error(label+'格式无效。');
+    let data=readFileSync(frame);
+    if(jpeg) {
+      const fmt=execFileSync('ffprobe',['-v','error','-show_entries','stream=pix_fmt','-of','csv=p=0',frame],{encoding:'utf8'}).trim();
+      if(!/^(rgb24|bgr24|gray|yuvj?\d+p)$/.test(fmt)) throw new Error('可能包含透明度，请关闭 jpeg。');
+      data=execFileSync('ffmpeg',['-v','error','-i',frame,'-frames:v','1','-q:v','2','-f','mjpeg','-'],{maxBuffer:20*1024*1024});
+    }
+    const name=hash(data)+'.'+(jpeg?'jpg':ext);
+    storeOnce(join(inputs,name),data);
+    return name;
+  };
   for(const shot of shots) {
     if(!shot.flow) {
-      checkVideo(local(dir,shot.source));
+      checkMedia(local(dir,shot.source));
+      if(shot.end_source) checkImage(local(dir,shot.end_source));
       continue;
     }
-    const args=flowInput.parse({track_result:true,...shot.flow,start_frame:shot.flow.start_frame?.split('/').pop()});
+    const args=flowInput.parse({
+      track_result:true,...shot.flow,
+      start_frame:shot.flow.start_frame?.split('/').pop(),
+      end_frame:shot.flow.end_frame?.split('/').pop(),
+    });
     const id=args.request_id;
     if(typeof id!=='string' || !/^[a-zA-Z0-9][\w-]{0,79}$/.test(id) || requests.has(id)
       || shot.source!=='assets/'+id+'.mp4') throw new Error('请使用唯一请求号并指定 assets/<request_id>.mp4。');
-    if(args.start_frame) {
-      const frame=local(dir,shot.flow.start_frame);
-      const ext=frame.split('.').pop().toLowerCase();
-      if(!['png','jpg','jpeg','webp'].includes(ext)) throw new Error('首帧格式无效。');
-      let data=readFileSync(frame);
-      if(shot.jpeg) {
-        const fmt=execFileSync('ffprobe',['-v','error','-show_entries','stream=pix_fmt','-of','csv=p=0',frame],{encoding:'utf8'}).trim();
-        if(!/^(rgb24|bgr24|gray|yuvj?\d+p)$/.test(fmt)) throw new Error('可能包含透明度，请关闭 jpeg。');
-        data=execFileSync('ffmpeg',['-v','error','-i',frame,'-frames:v','1','-q:v','2','-f','mjpeg','-'],{maxBuffer:20*1024*1024});
-      }
-      args.start_frame=hash(data)+'.'+(shot.jpeg?'jpg':ext);
-      storeOnce(join(inputs,args.start_frame),data);
-    }
+    if(args.start_frame) args.start_frame=stageFrame(shot.flow.start_frame,shot.jpeg,'首帧');
+    if(args.end_frame) args.end_frame=stageFrame(shot.flow.end_frame,shot.jpeg,'尾帧');
     const record=join(jobs,id+'.json'), output=join(dir,shot.source);
     const prev=existsSync(record)?read(record):null;
     if(prev && JSON.stringify(prev.args)!==JSON.stringify(args)) throw new Error(id+' 参数有变化，请为新版本指定新编号。');
