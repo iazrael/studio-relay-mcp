@@ -27,7 +27,7 @@
 
 <header class="topbar">
   <h1 class="topbar__title">任务中心</h1>
-  <span class="topbar__note">本机 · 只读 · 不触发生成</span>
+  <span class="topbar__note" id="topbar-note">本机 · 只读 · 不触发生成</span>
   <nav class="topbar__actions" aria-label="页面切换">
     <a class="btn btn--ghost topbar__link" href="/">素材浏览</a>
   </nav>
@@ -40,6 +40,7 @@
   <section class="board" aria-label="任务列表">
     <div class="metabar">
       <p class="metabar__text" id="meta-text">正在读取任务库…</p>
+      <span class="sse-chip" id="sse-status" hidden></span>
       <button type="button" class="btn btn--ghost btn--sm" id="slots-toggle" aria-expanded="false" aria-controls="slots-panel">
         执行槽位
       </button>
@@ -77,6 +78,32 @@
 </main>
 
 <div class="scrim" id="scrim" hidden></div>
+
+<!-- 操作确认：普通动作确认后果；studio_reconcile 第二步人工核对摘要与指纹 -->
+<dialog class="confirm" id="action-dialog" aria-labelledby="action-dialog-title">
+  <div class="confirm__body">
+    <h2 class="confirm__title" id="action-dialog-title"></h2>
+    <p class="confirm__text" id="action-dialog-text" hidden></p>
+    <pre class="confirm__summary" id="action-dialog-summary" hidden></pre>
+    <p class="confirm__fingerprint" id="action-dialog-fingerprint" hidden></p>
+    <p class="confirm__warning" id="action-dialog-warning" hidden>恢复会继续提交生成，可能消耗平台额度。</p>
+  </div>
+  <div class="confirm__actions">
+    <button type="button" class="btn ui-press" id="action-dialog-cancel">取消</button>
+    <button type="button" class="btn btn--primary ui-press" id="action-dialog-confirm">确认执行</button>
+  </div>
+</dialog>
+
+<!-- 任务详情媒体放大（复用 style.css 的 lightbox 结构） -->
+<dialog class="lightbox" id="media-lightbox" aria-labelledby="media-lightbox-title">
+  <div class="lightbox__bar">
+    <p class="lightbox__title" id="media-lightbox-title"></p>
+    <button type="button" class="btn btn--ghost btn--icon" id="media-lightbox-close" aria-label="关闭放大图">
+      <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+    </button>
+  </div>
+  <div class="lightbox__body"><img id="media-lightbox-img" alt=""></div>
+</dialog>
 
 <p class="visually-hidden" role="status" id="live"></p>
 

@@ -479,6 +479,17 @@ function renderPreview() {
     meta.append(el('dt', null, '类型'), el('dd', null, KIND_LABEL[asset.kind] ?? asset.kind));
     const verChip = el('dd', 'ver-chip', versionLabel(versionOf(asset.path)));
     meta.append(el('dt', null, '版本'), verChip);
+    // 服务端给出的关联任务（taskIds）；服务端没给就一行都不显示，不按文件名猜
+    if (Array.isArray(asset.taskIds) && asset.taskIds.length) {
+      const tasks = el('dd', 'asset-tasks');
+      for (const id of asset.taskIds) {
+        const link = el('a', 'asset-task-link ui-press', id);
+        link.href = `/tasks.html?task=${encodeURIComponent(id)}`;
+        link.title = `在任务中心查看任务 ${id}`;
+        tasks.append(link);
+      }
+      meta.append(el('dt', null, '关联任务'), tasks);
+    }
     scroll.append(meta);
   }
   pane.append(bar, scroll);

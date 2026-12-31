@@ -570,3 +570,15 @@ img, video { display: block; }
   .media-stage > img, .media-stage > video { animation: none; }
   .preview, .scrim { animation: none !important; }
 }
+
+/* ── 素材反查任务：素材预览里的关联任务链接，跳任务中心 ── */
+.asset-tasks { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.asset-task-link {
+  display: inline-block; max-width: 100%;
+  font-family: var(--font-mono); font-size: 12px;
+  color: var(--accent); text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px; padding: 2px 10px;
+  overflow-wrap: anywhere;
+}
+.asset-task-link:hover { background: var(--accent-fill); color: var(--accent); }

@@ -1,8 +1,9 @@
-/* 制作工作台 · 任务中心（第二批 · 只读）
-   数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots。
-   核心约束：页面只读，不提供任何写操作或重试按钮；
-   待核对（uncertain）与下载失败（download_held/download_queued）分开呈现；
-   筛选、搜索在已加载数据上本地进行；详情按编号单独拉取（序号守卫防串页）。 */
+/* 制作工作台 · 任务中心（第二批）
+   数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
+   以及下半部分的 GET /api/events（SSE 失效通知）、task.actions、task.media、POST /api/tasks/:id/actions。
+   核心约束：操作完全由服务端 task.actions 驱动（缺失或空即只读），逐项人工确认后才执行；
+   studio_reconcile 先核对展示摘要，人工确认后才带指纹走第二步；
+   操作在途禁重复，失败不自动重放；刷新保留筛选、分页和焦点。 */
 
 'use strict';
 
@@ -32,6 +33,22 @@ const STATE_LABEL = {
   complete: '已完成', uncertain: '待核对', blocked: '待人工确认', held: '已挂起',
   download_held: '下载失败', download_queued: '补下载中', queued: '排队中',
   preparing: '准备中', submitted: '已提交',
+};
+
+/* 服务端动作：标签与后果说明。resume 会继续提交生成（消耗额度），其余只核对或补下载。 */
+const ACTION_LABEL = {
+  studio_reconcile: '核对原页（Studio）',
+  flow_reconcile: '核对原任务（Flow）',
+  job_retry_download: '补下载（Studio）',
+  flow_download: '补下载（Flow）',
+  resume: '恢复提交',
+};
+const ACTION_CONSEQUENCE = {
+  studio_reconcile: '第一步只核对原网页并返回摘要，不生成；人工确认摘要后才按原编号补下载。',
+  flow_reconcile: '按原任务编号核对状态并只补下载已有产物，不重新生成。',
+  job_retry_download: '只补下载已确认的产物，不重新生成。',
+  flow_download: '只补下载已确认的产物，不重新生成。',
+  resume: '用原工具、原编号和相同参数继续提交，会继续生成。',
 };
 
 const state = {
@@ -75,6 +92,24 @@ async function fetchJson(url, signal) {
   return body;
 }
 
+/* 服务端动作：同源 POST + JSON 请求体；失败非 2xx 取 {error}，成功返回 {message,fingerprint?,summary?}。 */
+async function postAction(id, payload) {
+  let res;
+  try {
+    res = await fetch(`/api/tasks/${encodeURIComponent(id)}/actions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。');
+  }
+  let body = null;
+  try { body = await res.json(); } catch { /* 非 JSON 错误体走通用提示 */ }
+  if (!res.ok) throw new Error(body?.error || `操作失败（HTTP ${res.status}）`);
+  return body ?? {};
+}
+
 const announce = (text) => { $('#live').textContent = text; };
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -87,6 +122,20 @@ function formatClock(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso ?? '—';
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '未知大小';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 'B';
+  for (const next of units) {
+    if (value < 1024) break;
+    value /= 1024;
+    unit = next;
+  }
+  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+  return `${rounded} ${unit}`;
 }
 
 /* ── 交互套件：按压反馈（interaction-kit.js 移植） ───────── */
@@ -165,18 +214,21 @@ function buildStateBlock(detail, title, isFailure, retryAction, retryLabel = '�
 
 let tasksToken = 0;
 // 首页始终一次拉满上限（limit=2000，小库无副作用）；截断库的筛选/搜索在服务端做。
-function serverQuery() {
-  const params = new URLSearchParams({ limit: '2000' });
-  if (!state.serverMode) return params.toString();
+function serverParams({ offset = 0, limit = 2000 } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (offset > 0) params.set('offset', String(offset));
+  if (!state.serverMode) return params;
   if (state.filter !== 'all') params.set('class', state.filter);
   const q = state.q.trim();
   if (q) params.set('q', q);
-  return params.toString();
+  return params;
 }
+const serverQuery = () => serverParams().toString();
 
-async function loadTasks({ silent = false } = {}) {
+async function loadTasks({ silent = false, keepPagination = false } = {}) {
   const token = ++tasksToken;
   const query = serverQuery();
+  const wantCount = keepPagination ? state.tasks.length : 0;
   if (!silent) {
     state.tasksStatus = 'loading';
     renderList();
@@ -184,20 +236,34 @@ async function loadTasks({ silent = false } = {}) {
   try {
     const data = await fetchJson(`/api/tasks?${query}`);
     if (token !== tasksToken) return;
-    state.tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    let tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    let total = data.total ?? tasks.length;
+    // 实时刷新保留已翻页内容：按已加载长度续拉剩余页，SSE 合并刷新不把用户拉回第一页
+    while (keepPagination && tasks.length > 0 && tasks.length < Math.min(wantCount, total)) {
+      const moreQuery = serverParams({ offset: tasks.length, limit: Math.min(2000, wantCount - tasks.length) }).toString();
+      const more = await fetchJson(`/api/tasks?${moreQuery}`);
+      if (token !== tasksToken) return;
+      if (!Array.isArray(more.tasks) || !more.tasks.length) break;
+      tasks = tasks.concat(more.tasks);
+      total = more.total ?? total;
+    }
+    state.tasks = tasks;
     state.counts = data.counts ?? {};
     state.classCounts = data.classCounts ?? {};
     state.meta = data.meta ?? null;
-    state.total = data.total ?? state.tasks.length;
+    state.total = total;
     state.serverMode = state.serverMode || data.truncated === true;   // 粘滞：库大小只增不减
     state.tasksStatus = 'ready';
     renderMeta();
     renderRecoveryStrip();
     renderFilterLabels();
     // 首次落地才得知是截断库、且期间用户已改筛选/搜索：立即按当前条件重拉，不落地旧条件的数据
-    if (state.serverMode && serverQuery() !== query) { loadTasks({ silent: true }); return; }
+    if (state.serverMode && serverQuery() !== query) {
+      loadTasks({ silent: true, keepPagination });   // 实时刷新同样补拉，且保留已翻页内容
+      return;
+    }
     renderList();
-    announce(`已加载 ${state.tasks.length} / ${state.total} 个任务`);
+    if (!silent || keepPagination) announce(`已加载 ${state.tasks.length} / ${state.total} 个任务`);
   } catch (err) {
     if (err.name === 'AbortError' || token !== tasksToken) return;
     state.tasksStatus = 'error';
@@ -257,10 +323,12 @@ async function loadSlots({ silent = false } = {}) {
 }
 
 let detailToken = 0;
-async function loadDetail(id) {
+async function loadDetail(id, { silent = false } = {}) {
   const token = ++detailToken;
-  state.detailStatus = 'loading';
-  renderDetail();
+  if (!silent) {
+    state.detailStatus = 'loading';
+    renderDetail();
+  }
   try {
     const data = await fetchJson(`/api/tasks/${encodeURIComponent(id)}`);
     if (token !== detailToken) return;              // 快速切换：旧响应不落地
@@ -269,6 +337,10 @@ async function loadDetail(id) {
     state.detailStatus = 'ready';
   } catch (err) {
     if (err.name === 'AbortError' || token !== detailToken) return;
+    if (silent && state.detailStatus === 'ready') {
+      announce(`详情刷新失败：${err.message}`);      // 静默刷新失败：保留已展示内容，不闪错误页
+      return;
+    }
     state.detailError = err.message;
     state.detailStatus = 'error';
   }
@@ -399,6 +471,10 @@ function buildBadge(item) {
 
 function renderList() {
   const stage = $('#stage');
+  // 刷新会整体重建列表：记住焦点位置，重建后放回同一行/同一按钮，实时刷新不抢走焦点
+  const active = stage.contains(document.activeElement) ? document.activeElement : null;
+  const anchorRowId = active?.closest?.('.task-row[data-id]')?.dataset.id ?? null;
+  const anchorMore = Boolean(active?.classList?.contains('task-more'));
   stage.replaceChildren();
   if (state.tasksStatus === 'loading') {
     const list = el('ul', 'task-list');
@@ -441,6 +517,8 @@ function renderList() {
     wrap.append(more);
     stage.append(wrap);
   }
+  if (anchorRowId) stage.querySelector(`.task-row[data-id="${CSS.escape(anchorRowId)}"]`)?.focus();
+  else if (anchorMore) stage.querySelector('.task-more')?.focus();
 }
 
 function buildTaskRow(task) {
@@ -573,8 +651,246 @@ function buildDetailSection(title, body) {
   return wrap;
 }
 
+/* ── 服务端动作：逐项确认后执行，在途禁重复，失败不自动重放 ── */
+
+const actionState = {
+  busy: null,       // 在途动作名（同时只允许一个）；null = 空闲
+  step2: null,      // {id,fingerprint,summary} 待人工确认的 studio_reconcile 第二步
+  status: null,     // {tone:'pending'|'ok'|'error', title, detail} 最近一次执行结果，保留给人工看
+};
+
+let actionsNoted = false;
+function noteActionsAvailable() {
+  if (actionsNoted) return;
+  actionsNoted = true;
+  const note = $('#topbar-note');
+  // 手机顶栏放不下长句：额度警示在恢复动作的确认框里逐项说明
+  if (note) note.textContent = '本机 · 操作需确认';
+}
+
+function actionStatusNode() {
+  const status = actionState.status;
+  if (!status) return null;
+  const box = el('div', `action-status action-status--${status.tone}`);
+  box.id = 'action-status';
+  box.tabIndex = -1;
+  const head = el('p', 'action-status__head');
+  head.append(icon(status.tone === 'error' ? 'alert' : status.tone === 'ok' ? 'check' : 'clock'));
+  head.append(el('span', null, status.title));
+  box.append(head);
+  if (status.detail) box.append(el('p', 'action-status__detail', status.detail));
+  return box;
+}
+
+function buildDetailActions(task) {
+  const wrap = el('div', 'detail__section task-actions');
+  wrap.append(el('h3', 'detail__heading', '可用操作'));
+  const row = el('div', 'task-actions__row');
+  for (const action of task.actions) {
+    const waitingStep2 = action === 'studio_reconcile' && actionState.step2?.id === task.id;
+    const btn = el('button', 'btn ui-press', waitingStep2 ? '查看核对摘要…' : ACTION_LABEL[action] ?? action);
+    btn.type = 'button';
+    btn.dataset.action = action;
+    if (actionState.busy) btn.disabled = true;      // 任一操作在途：全部禁用，杜绝重复提交
+    btn.addEventListener('click', () => onActionButton(task.id, action));
+    row.append(btn);
+  }
+  wrap.append(row);
+  const status = actionStatusNode();
+  if (status) wrap.append(status);
+  return wrap;
+}
+
+async function onActionButton(id, action) {
+  if (actionState.busy) return;
+  if (actionDialog.open) return;                          // 确认框已开：忽略重复点击
+  // 已有核对摘要：重开确认框继续第二步，不重复发第一步核对
+  if (action === 'studio_reconcile' && actionState.step2?.id === id) {
+    openReconcileConfirm(id);
+    return;
+  }
+  const ok = await confirmDialog({
+    title: `确认「${ACTION_LABEL[action] ?? action}」`,
+    text: `对象：${id}。${ACTION_CONSEQUENCE[action] ?? '按服务端定义执行该操作。'}`,
+    warning: action === 'resume',
+  });
+  if (!ok) return;
+  performAction(id, action);
+}
+
+async function performAction(id, action, fingerprint = null) {
+  if (actionState.busy) return;
+  actionState.busy = action;
+  actionState.status = { tone: 'pending', title: `正在执行「${ACTION_LABEL[action] ?? action}」…`, detail: null };
+  renderDetail();
+  try {
+    const res = await postAction(id, { action, confirmed: true, ...(fingerprint ? { fingerprint } : {}) });
+    if (action === 'studio_reconcile' && !fingerprint && res.fingerprint) {
+      // 第一步只读核对完成：展示摘要等人工确认，指纹随后自动带回，不用手抄
+      actionState.busy = null;
+      actionState.step2 = { id, fingerprint: res.fingerprint, summary: res.summary ?? '' };
+      renderDetail();
+      announce('核对完成，请查看摘要并人工确认');
+      openReconcileConfirm(id);
+      return;
+    }
+    actionState.busy = null;
+    actionState.step2 = null;
+    actionState.status = { tone: 'ok', title: res.message ?? '操作完成', detail: res.summary ?? null };
+    renderDetail();
+    $('#action-status')?.focus();
+    announce(res.message ?? '操作完成');
+    if (state.selectedId === id) loadDetail(id, { silent: true });   // 操作改变了状态：静默刷新详情
+    loadTasks({ silent: true, keepPagination: true });
+    loadSlots({ silent: true });
+  } catch (err) {
+    actionState.busy = null;
+    actionState.step2 = null;                               // 指纹作废：要重试就从第一步重新核对
+    actionState.status = {
+      tone: 'error',
+      title: `操作失败：${err.message}`,
+      detail: '不会自动重试；请核对服务端与原任务状态后，再手动决定是否重试。',
+    };
+    renderDetail();
+    $('#action-status')?.focus();
+    announce(`操作失败：${err.message}`);
+  }
+}
+
+async function openReconcileConfirm(id) {
+  const step = actionState.step2;
+  if (!step || step.id !== id) return;
+  const ok = await confirmDialog({
+    title: '核对摘要确认',
+    text: '请对照原网页确认以下摘要无误；确认后按原编号只补下载，不会重新生成。',
+    summary: step.summary || '（服务端未返回摘要文本）',
+    fingerprint: step.fingerprint,
+    confirmLabel: '确认无误，补下载',
+  });
+  if (!ok) return;                                          // 取消：保留摘要可再次查看，不发第二步
+  performAction(id, 'studio_reconcile', step.fingerprint);
+}
+
+/* ── 操作确认框：普通动作确认后果；studio_reconcile 第二步核对摘要与指纹 ── */
+
+const actionDialog = $('#action-dialog');
+let settleDialog = null;
+function confirmDialog({ title, text, summary, fingerprint, warning = false, confirmLabel = '确认执行' }) {
+  return new Promise((resolve) => {
+    $('#action-dialog-title').textContent = title;
+    const textNode = $('#action-dialog-text');
+    textNode.textContent = text ?? '';
+    textNode.hidden = !text;
+    const summaryNode = $('#action-dialog-summary');
+    summaryNode.textContent = summary ?? '';
+    summaryNode.hidden = !summary;
+    const fpNode = $('#action-dialog-fingerprint');
+    fpNode.replaceChildren();
+    fpNode.hidden = !fingerprint;
+    if (fingerprint) {
+      const code = el('code', null, String(fingerprint).slice(0, 12));
+      code.title = String(fingerprint);                     // 完整指纹在提示里，界面只展示前 12 位
+      fpNode.append('核对指纹 ', code, '（确认后自动带回服务端，无需手抄）');
+    }
+    $('#action-dialog-warning').hidden = !warning;
+    $('#action-dialog-confirm').textContent = confirmLabel;
+    settleDialog = (value) => {
+      settleDialog = null;
+      actionDialog.close();
+      resolve(value);
+    };
+    $('#action-dialog-cancel').onclick = () => settleDialog?.(false);
+    $('#action-dialog-confirm').onclick = () => settleDialog?.(true);
+    actionDialog.oncancel = (e) => { e.preventDefault(); settleDialog?.(false); };
+    actionDialog.showModal();
+    $('#action-dialog-cancel').focus();                     // 默认焦点在安全侧（取消）
+  });
+}
+actionDialog.addEventListener('click', (e) => { if (e.target === actionDialog) settleDialog?.(false); });
+
+/* ── 详情媒体：产物与参考图（服务端 task.media，缺失或空则不渲染） ── */
+
+const MEDIA_ROLE_LABEL = { result: '产物', reference: '参考图' };
+
+function buildDetailMedia(media) {
+  const wrap = el('div', 'detail__section');
+  wrap.append(el('h3', 'detail__heading', '产物与参考图'));
+  const list = el('ul', 'media-list');
+  for (const item of media) list.append(buildMediaItem(item));
+  wrap.append(list);
+  return wrap;
+}
+
+function buildMediaItem(item) {
+  const li = el('li', 'media-item');
+  const head = el('p', 'media-item__head');
+  const role = el('span', `media-item__role${item.role === 'result' ? ' media-item__role--result' : ''}`,
+    MEDIA_ROLE_LABEL[item.role] ?? item.role ?? '媒体');
+  const name = el('span', 'media-item__name', item.name ?? item.path ?? '');
+  name.title = item.path ?? item.name ?? '';
+  head.append(role, name);
+  if (Number.isFinite(item.bytes)) head.append(el('span', 'media-item__bytes', formatBytes(item.bytes)));
+  li.append(head);
+  const body = el('div', 'media-item__body');
+  if (item.kind === 'image') {
+    const zoom = el('button', 'media-item__zoom');
+    zoom.type = 'button';
+    zoom.setAttribute('aria-label', `放大查看 ${item.name ?? '图片'}`);
+    const img = el('img');
+    img.src = item.url;
+    img.alt = item.name ?? '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    zoom.append(img);
+    zoom.addEventListener('click', () => openMediaLightbox(item));
+    body.append(zoom);
+  } else if (item.kind === 'video') {
+    const video = el('video');
+    video.src = item.url;
+    video.controls = true;
+    video.preload = 'metadata';
+    video.playsInline = true;
+    body.append(video);
+  } else if (item.kind === 'audio') {
+    const audio = el('audio');
+    audio.src = item.url;
+    audio.controls = true;
+    body.append(audio);
+  } else {
+    const link = el('a', 'media-item__file', item.name ?? '打开文件');
+    link.href = item.url;
+    body.append(link);
+  }
+  watchMediaError(body, item);
+  li.append(body);
+  return li;
+}
+
+/* 媒体无法加载：就地说明，不伪装成正常内容 */
+function watchMediaError(body, item) {
+  const media = body.querySelector('img, video, audio');
+  if (!media) return;
+  media.addEventListener('error', () => {
+    const box = el('p', 'media-item__error');
+    box.append(icon('alert'), el('span', null, '媒体无法预览，文件可能已移动或损坏。'));
+    body.replaceChildren(box);
+  });
+}
+
+const mediaLightbox = $('#media-lightbox');
+function openMediaLightbox(item) {
+  $('#media-lightbox-title').textContent = item.name ?? '图片';
+  const img = $('#media-lightbox-img');
+  img.src = item.url;
+  img.alt = item.name ?? '';
+  mediaLightbox.showModal();
+}
+mediaLightbox.addEventListener('click', (e) => { if (e.target === mediaLightbox) mediaLightbox.close(); });
+$('#media-lightbox-close').addEventListener('click', () => mediaLightbox.close());
+
 function renderDetail() {
   const pane = $('#detail');
+  const paneHadFocus = pane.contains(document.activeElement);
   pane.replaceChildren();
 
   const bar = el('div', 'detail__bar');
@@ -598,6 +914,12 @@ function renderDetail() {
     const task = state.detail;
     scroll.append(buildBanner(task));
 
+    // 操作完全由服务端 actions 驱动：缺失或空数组即只读，页面不发明任何按钮
+    if (Array.isArray(task.actions) && task.actions.length) {
+      scroll.append(buildDetailActions(task));
+      noteActionsAvailable();
+    }
+
     const meta = el('dl', 'kv detail__meta');
     const addRow = (label, value) => {
       meta.append(el('dt', null, label));
@@ -613,6 +935,8 @@ function renderDetail() {
     if (task.plan?.thinkingLevel) addRow('思考等级', task.plan.thinkingLevel);
     if (task.plan?.timeoutMs) addRow('生成超时', `${task.plan.timeoutMs} ms`);
     scroll.append(meta);
+
+    if (Array.isArray(task.media) && task.media.length) scroll.append(buildDetailMedia(task.media));
 
     if (task.slots?.length) scroll.append(buildDetailSlots(task.slots));
 
@@ -638,8 +962,8 @@ function renderDetail() {
     }
   }
   pane.append(scroll);
-  // 浮层打开时详情内容异步重建会丢焦点：不在详情内就放回关闭按钮
-  if (document.body.dataset.detail === 'open' && !pane.contains(document.activeElement)) {
+  // 重建会丢焦点：浮层开着、或焦点本来就在详情里（如操作后被重建），放回关闭按钮
+  if (!pane.contains(document.activeElement) && (paneHadFocus || document.body.dataset.detail === 'open')) {
     $('.detail__close')?.focus();
   }
 }
@@ -758,6 +1082,8 @@ $('#refresh').addEventListener('click', async () => {
 $('#scrim').addEventListener('click', () => closeDetail());
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  // 原生 dialog（确认框/放大图）先吃 Esc：只关自己，不连带关掉详情浮层
+  if (actionDialog.open || mediaLightbox.open) return;
   closeDetail();
 });
 
@@ -768,10 +1094,87 @@ function handleBreakpointChange() {
 mqDesktop.addEventListener('change', handleBreakpointChange);
 window.addEventListener('resize', () => placeSegmentedIndicator(false));
 
+/* ── 实时失效通知：GET /api/events（SSE）────────────────
+   默认 message 事件只当“数据已变化”的失效信号：去抖合并后静默刷新（保留筛选、分页、焦点）；
+   断线时浏览器自动重连，重连成功立即补查一次；服务不支持（如旧只读服务）则降级为手动刷新。 */
+
+let sse = null;
+let sseStatus = 'off';            // off 未启用 | up 已连接 | down 断线重连中 | unsupported 服务不支持
+let invalidateTimer = 0;
+
+function renderSseStatus() {
+  const chip = $('#sse-status');
+  chip.replaceChildren();
+  chip.hidden = sseStatus === 'up' || sseStatus === 'off';
+  if (sseStatus === 'down') {
+    chip.className = 'sse-chip sse-chip--down';
+    chip.append(icon('clock'), el('span', null, '实时连接断开，重连中'));
+  } else if (sseStatus === 'unsupported') {
+    chip.className = 'sse-chip';
+    chip.append(el('span', null, '实时通知不可用，可手动刷新'));
+  }
+}
+
+function refreshAfterInvalidate() {
+  clearTimeout(invalidateTimer);
+  invalidateTimer = setTimeout(() => {
+    const jobs = [loadTasks({ silent: true, keepPagination: true }), loadSlots({ silent: true })];
+    if (state.selectedId) jobs.push(loadDetail(state.selectedId, { silent: true }));
+    Promise.all(jobs).catch(() => {});    // 各加载函数已自行处理错误并提示
+  }, 300);
+}
+
+function connectEvents() {
+  if (typeof EventSource === 'undefined') { sseStatus = 'unsupported'; renderSseStatus(); return; }
+  sse = new EventSource('/api/events');
+  sse.onopen = () => {
+    const reconnected = sseStatus === 'down';
+    sseStatus = 'up';
+    renderSseStatus();
+    if (reconnected) {                    // 重连补查：断线期间错过的变更不丢
+      refreshAfterInvalidate();
+      announce('实时连接已恢复，已补查最新状态');
+    }
+  };
+  sse.onmessage = () => refreshAfterInvalidate();
+  sse.onerror = () => {
+    if (sse.readyState === EventSource.CLOSED) {
+      sseStatus = 'unsupported';          // 服务没有 /api/events：不重连，保留手动刷新
+      renderSseStatus();
+      sse.close();
+      sse = null;
+    } else {
+      sseStatus = 'down';                 // 连接中断，浏览器自动重连
+      renderSseStatus();
+    }
+  };
+}
+
 /* ── 启动 ─────────────────────────────────────────────── */
+
+// 素材反查跳转：/tasks.html?task=<编号> → 用编号做搜索词定位任务并打开详情
+const wantedTask = (() => {
+  const raw = new URLSearchParams(location.search).get('task');
+  return raw && /^[A-Za-z0-9_-]{1,200}$/.test(raw) ? raw : null;
+})();
+if (wantedTask) {
+  state.q = wantedTask;
+  $('#task-search').value = wantedTask;
+}
 
 renderList();
 renderDetail();
 placeSegmentedIndicator(false);
-loadTasks();
+const firstLoad = loadTasks();
 loadSlots({ silent: true });
+connectEvents();
+if (wantedTask) {
+  firstLoad.then(() => {
+    const row = document.querySelector(`.task-row[data-id="${CSS.escape(wantedTask)}"]`);
+    if (row) { selectTask(wantedTask, row); return; }
+    // 列表里没有（不存在或被截断排除）：直接按编号拉详情，结果如实呈现
+    state.selectedId = wantedTask;
+    loadDetail(wantedTask);
+    if (!mqDesktop.matches) openDetail(null);
+  });
+}
