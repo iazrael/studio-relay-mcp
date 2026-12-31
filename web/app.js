@@ -155,6 +155,12 @@ function renderProjects() {
     const btn = el('button', 'project-item ui-press', project.name);
     btn.type = 'button';
     btn.dataset.id = project.id;
+    const episode = /^第(\d+)期[-－](.+)$/.exec(project.name);
+    if (episode) {
+      btn.replaceChildren(el('span', 'visually-hidden', project.name),
+        el('span', 'project-number', episode[1]), el('span', 'project-name', episode[2]));
+      btn.setAttribute('aria-label', project.name);
+    }
     btn.setAttribute('aria-current', String(project.id === state.projectId));
     btn.addEventListener('click', () => selectProject(project.id));
     item.append(btn);
@@ -358,7 +364,7 @@ function buildThumbFallback(kind, text) {
   return box;
 }
 function buildKindChip(kind) {
-  const chip = el('span', 'card__kind');
+  const chip = el('span', 'card__kind card__kind--' + kind);
   chip.append(icon(KIND_ICON[kind]), el('span', null, KIND_LABEL[kind] ?? kind));
   return chip;
 }
@@ -457,7 +463,7 @@ function renderPreview() {
   const scroll = el('div', 'preview__scroll');
   const asset = state.assets.find((a) => a.id === state.selectedId) || null;
   if (!asset) {
-    scroll.append(el('p', 'preview__empty', '未选择素材'));
+    scroll.append(el('p', 'preview__empty', '选择左侧素材，在这里预览'));
   } else {
     const title = el('h2', 'preview__title');
     title.append(icon(KIND_ICON[asset.kind]), el('span', null, asset.name));

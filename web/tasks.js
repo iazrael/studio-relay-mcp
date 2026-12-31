@@ -25,7 +25,7 @@ const icon = (name, cls = 'icon') => {
 };
 
 const CLASS_LABEL = {
-  review: '待核对', download: '下载失败', resubmit: '待重提',
+  review: '待核对', download: '下载失败', resubmit: '待人工确认',
   resume: '已挂起', active: '进行中', done: '已完成',
 };
 const BADGE_ICON = { review: 'alert', download: 'download', resubmit: 'refresh', resume: 'clock', done: 'check' };
