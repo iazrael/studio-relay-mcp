@@ -1,0 +1,697 @@
+/* 制作工作台 · 浏览页
+   数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
+   核心约束：切换项目不显示旧请求的结果（序号守卫 + abort）；
+   空态、目录离线、筛选无结果、媒体无法解码各自有说明和恢复操作；
+   键盘可完成选择、播放（原生控件）和返回。 */
+
+'use strict';
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+};
+const icon = (name, cls = 'icon') => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.append(use);
+  return svg;
+};
+
+const KIND_LABEL = { image: '图片', video: '视频', audio: '音频' };
+const KIND_ICON = { image: 'image', video: 'video', audio: 'audio' };
+const SOURCE_VERSION = 'source';
+const SOURCE_LABEL = '原始素材';
+
+const state = {
+  projects: [],
+  projectId: null,
+  assets: [],
+  assetsStatus: 'idle',      // idle | loading | ready | error
+  assetsError: '',
+  q: '',
+  kind: 'all',
+  version: 'all',
+  selectedId: null,
+};
+
+const mqDesktop = matchMedia('(min-width: 1120px)');
+const mqNarrow = matchMedia('(max-width: 767px)');
+
+/* ── 工具 ─────────────────────────────────────────────── */
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '未知大小';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 'B';
+  for (const next of units) {
+    if (value < 1024) break;
+    value /= 1024;
+    unit = next;
+  }
+  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+  return `${rounded} ${unit}`;
+}
+
+/* path 前缀 制作/renders/ 或 发布/ 识别输出；其余为原始素材 */
+function versionOf(path) {
+  const parts = String(path).split('/');
+  if (parts[0] === '制作' && parts[1] === 'renders') return parts[2] || 'renders';
+  if (parts[0] === '发布') return parts.length > 2 ? parts[1] : '发布';
+  return SOURCE_VERSION;
+}
+const versionLabel = (version) => (version === SOURCE_VERSION ? SOURCE_LABEL : version);
+
+async function fetchJson(url, signal) {
+  let res;
+  try {
+    res = await fetch(url, { signal });
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    throw new Error('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。');
+  }
+  let body = null;
+  try { body = await res.json(); } catch { /* 非 JSON 错误体则走通用提示 */ }
+  if (!res.ok) {
+    throw new Error(body?.error || `请求失败（HTTP ${res.status}）`);
+  }
+  return body;
+}
+
+const announce = (text) => { $('#live').textContent = text; };
+
+/* ── 交互套件：按压反馈（interaction-kit.js 移植） ───────── */
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const MIN_PRESS_MS = 90;
+
+function pressScale(el) {
+  if (el.classList.contains('ui-press--surface')) return '0.985';
+  const r = el.getBoundingClientRect();
+  const s = Math.min(Math.max(1 - 8 / (r.width + r.height), 0.9), 0.985);
+  return s.toFixed(4);
+}
+function pressOn(el, x, y) {
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') return;
+  const r = el.getBoundingClientRect();
+  el.style.setProperty('--ui-press-scale', pressScale(el));
+  if (x != null) {
+    el.style.setProperty('--ui-px', `${((x - r.left) / r.width * 100).toFixed(1)}%`);
+    el.style.setProperty('--ui-py', `${((y - r.top) / r.height * 100).toFixed(1)}%`);
+  } else {
+    el.style.setProperty('--ui-px', '50%');
+    el.style.setProperty('--ui-py', '50%');
+  }
+  el._pressAt = performance.now();
+  clearTimeout(el._pressTimer);
+  el.setAttribute('data-pressed', '');
+}
+function pressOff(el) {
+  if (!el || !el.hasAttribute('data-pressed')) return;
+  const wait = Math.max(0, MIN_PRESS_MS - (performance.now() - (el._pressAt || 0)));
+  clearTimeout(el._pressTimer);
+  el._pressTimer = setTimeout(() => el.removeAttribute('data-pressed'), wait);
+}
+(function initPress() {
+  let active = null;
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target.closest?.('.ui-press');
+    if (!target) return;
+    active = target;
+    pressOn(target, e.clientX, e.clientY);
+  }, { passive: true });
+  window.addEventListener('pointerup', () => { pressOff(active); active = null; }, { passive: true });
+  window.addEventListener('pointercancel', () => { pressOff(active); active = null; }, { passive: true });
+  document.addEventListener('keydown', (e) => {
+    if (e.repeat || !(e.key === ' ' || e.key === 'Enter')) return;
+    const target = e.target.closest?.('.ui-press');
+    if (target) pressOn(target);
+  });
+  document.addEventListener('keyup', (e) => {
+    if (!(e.key === ' ' || e.key === 'Enter')) return;
+    pressOff(e.target.closest?.('.ui-press'));
+  });
+  document.addEventListener('focusout', (e) => pressOff(e.target.closest?.('.ui-press')));
+})();
+
+/* ── 期数列表 ─────────────────────────────────────────── */
+
+function renderProjects() {
+  const list = $('#project-list');
+  const stateBox = $('#projects-state');
+  stateBox.hidden = true;
+  stateBox.replaceChildren();
+  list.replaceChildren();
+  for (const project of state.projects) {
+    const item = el('li');
+    const btn = el('button', 'project-item ui-press', project.name);
+    btn.type = 'button';
+    btn.dataset.id = project.id;
+    btn.setAttribute('aria-current', String(project.id === state.projectId));
+    btn.addEventListener('click', () => selectProject(project.id));
+    item.append(btn);
+    list.append(item);
+  }
+}
+
+function renderProjectsSkeleton() {
+  const list = $('#project-list');
+  list.replaceChildren();
+  for (let i = 0; i < 4; i += 1) list.append(el('li', 'skeleton-row'));
+}
+
+function renderProjectsError(message) {
+  const box = $('#projects-state');
+  box.replaceChildren(
+    buildStateBlock(message, '期数列表加载失败', true, () => loadProjects()),
+  );
+  box.hidden = false;
+}
+
+let projectsToken = 0;
+let projectsAbort = null;
+async function loadProjects() {
+  const token = ++projectsToken;
+  projectsAbort?.abort();
+  projectsAbort = new AbortController();
+  renderProjectsSkeleton();
+  try {
+    const data = await fetchJson('/api/projects', projectsAbort.signal);
+    if (token !== projectsToken) return;
+    state.projects = Array.isArray(data.projects) ? data.projects : [];
+    if (!state.projects.length) {
+      renderProjects();
+      const box = $('#projects-state');
+      box.replaceChildren(buildStateBlock('服务没有返回任何期数，请确认 projects 目录。', '没有找到期数', false, null));
+      box.hidden = false;
+      const stage = $('#stage');
+      stage.replaceChildren(buildStateBlock('服务没有返回任何期数，请确认 projects 目录。', '没有找到期数', false, () => loadProjects()));
+      renderCount(0);
+      return;
+    }
+    renderProjects();
+    if (!state.projectId) selectProject(state.projects[0].id, { initial: true });
+  } catch (err) {
+    if (err.name === 'AbortError' || token !== projectsToken) return;
+    renderProjects();
+    renderProjectsError(err.message);
+    announce(`期数列表加载失败：${err.message}`);
+  }
+}
+
+/* ── 素材与筛选 ───────────────────────────────────────── */
+
+function visibleAssets() {
+  const q = state.q.trim().toLowerCase();
+  return state.assets.filter((asset) => {
+    if (q && !asset.name.toLowerCase().includes(q)) return false;
+    if (state.kind !== 'all' && asset.kind !== state.kind) return false;
+    if (state.version !== 'all' && versionOf(asset.path) !== state.version) return false;
+    return true;
+  });
+}
+
+function renderVersionOptions() {
+  const select = $('#version');
+  const versions = [];
+  for (const asset of state.assets) {
+    const version = versionOf(asset.path);
+    if (!versions.includes(version)) versions.push(version);
+  }
+  select.replaceChildren();
+  select.append(buildOption('all', '全部'));
+  for (const version of versions) select.append(buildOption(version, versionLabel(version)));
+  if (!versions.includes(state.version)) state.version = 'all';
+  select.value = state.version;
+}
+function buildOption(value, label) {
+  const option = el('option', null, label);
+  option.value = value;
+  return option;
+}
+
+function renderCount(shown) {
+  const total = state.assets.length;
+  $('#asset-count').textContent = state.assetsStatus === 'ready'
+    ? (shown === total ? `${total} 个素材` : `显示 ${shown} / ${total} 个`)
+    : '';
+}
+
+function renderGrid() {
+  const stage = $('#stage');
+  stage.replaceChildren();
+  if (state.assetsStatus === 'loading') { stage.append(buildSkeleton()); return; }
+  if (state.assetsStatus === 'error') {
+    stage.append(buildStateBlock(state.assetsError, '素材目录读取失败', true, () => loadAssets(state.projectId)));
+    renderCount(0);
+    return;
+  }
+  if (state.assetsStatus === 'idle') return;
+
+  const items = visibleAssets();
+  renderCount(items.length);
+  if (!state.assets.length) {
+    stage.append(buildStateBlock('这一期还没有收录素材。', '暂无素材', false, null));
+    return;
+  }
+  if (!items.length) {
+    stage.append(buildStateBlock('换个搜索词，或清除类型、版本筛选。', '没有符合筛选的素材', false, () => clearFilters(), '清除筛选'));
+    return;
+  }
+
+  const grid = el('ul', 'grid');
+  grid.setAttribute('aria-label', '素材列表');
+  for (const asset of items) grid.append(buildCard(asset));
+  stage.append(grid);
+  syncRovingTabindex(grid);
+}
+
+function buildSkeleton() {
+  const grid = el('ul', 'grid');
+  grid.dataset.skeleton = 'true';
+  grid.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 12; i += 1) {
+    const li = el('li', 'card');
+    li.append(el('div', 'skeleton-thumb'), el('div', 'skeleton-line'), el('div', 'skeleton-line'));
+    grid.append(li);
+  }
+  return grid;
+}
+
+function buildStateBlock(detail, title, isFailure, retryAction, retryLabel = '重试') {
+  const block = el('div', `state-block${isFailure ? '' : ' state-block--quiet'}`);
+  const head = el('p', 'state-block__head');
+  if (isFailure) head.append(icon('alert'));
+  head.append(el('span', null, title));
+  block.append(head, el('p', 'state-block__detail', detail));
+  if (retryAction) {
+    const btn = el('button', 'btn ui-press', retryLabel);
+    btn.type = 'button';
+    btn.addEventListener('click', retryAction);
+    block.append(btn);
+  }
+  return block;
+}
+
+function buildCard(asset) {
+  const li = el('li');
+  const card = el('button', 'card ui-press ui-press--surface');
+  card.type = 'button';
+  card.dataset.id = asset.id;
+  card.setAttribute('aria-pressed', String(asset.id === state.selectedId));
+  card.classList.toggle('is-selected', asset.id === state.selectedId);
+  card.addEventListener('click', () => selectAsset(asset.id, card));
+
+  const thumb = el('div', 'card__thumb');
+  if (asset.kind === 'image') {
+    const img = el('img');
+    img.src = asset.url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.addEventListener('load', () => img.classList.add('is-loaded'));
+    img.addEventListener('error', () => {
+      img.replaceWith(buildThumbFallback('image', '无法预览'));
+    });
+    thumb.append(img);
+  } else if (asset.kind === 'video') {
+    const video = el('video');
+    video.src = `${asset.url}#t=0.1`;
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.setAttribute('tabindex', '-1');
+    video.addEventListener('loadeddata', () => video.classList.add('is-loaded'));
+    video.addEventListener('error', () => {
+      video.replaceWith(buildThumbFallback('video', '无法预览'));
+    });
+    thumb.append(video);
+  } else {
+    thumb.append(buildThumbFallback('audio', null));
+  }
+  thumb.append(buildKindChip(asset.kind), buildCheckMark());
+  card.append(thumb);
+
+  const meta = el('div', 'card__meta');
+  meta.append(el('p', 'card__name', asset.name));
+  const sub = el('p', 'card__sub');
+  const ver = el('span', 'card__ver', versionLabel(versionOf(asset.path)));
+  ver.title = versionLabel(versionOf(asset.path));
+  sub.append(ver, el('span', 'card__size', formatBytes(asset.bytes)));
+  meta.append(sub);
+  card.append(meta);
+  li.append(card);
+  return li;
+}
+function buildThumbFallback(kind, text) {
+  const box = el('div', 'card__thumb-fallback');
+  box.append(icon(kind));
+  if (text) box.append(el('span', 'visually-hidden', text));
+  return box;
+}
+function buildKindChip(kind) {
+  const chip = el('span', 'card__kind');
+  chip.append(icon(KIND_ICON[kind]), el('span', null, KIND_LABEL[kind] ?? kind));
+  return chip;
+}
+function buildCheckMark() {
+  const mark = el('span', 'card__check');
+  mark.append(icon('check'));
+  return mark;
+}
+
+function clearFilters() {
+  state.q = '';
+  $('#search').value = '';
+  setKind('all');
+  state.version = 'all';
+  $('#version').value = 'all';
+  renderGrid();
+}
+
+/* ── 素材加载（序号守卫：旧响应一律丢弃） ───────────────── */
+
+let assetsToken = 0;
+let assetsAbort = null;
+async function loadAssets(projectId) {
+  const token = ++assetsToken;
+  assetsAbort?.abort();
+  assetsAbort = new AbortController();
+  state.assetsStatus = 'loading';
+  state.selectedId = null;
+  renderGrid();
+  renderPreview();
+  try {
+    const data = await fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets`, assetsAbort.signal);
+    if (token !== assetsToken) return;              // 快速切换：旧响应不落地
+    state.assets = Array.isArray(data.assets) ? data.assets : [];
+    state.assetsStatus = 'ready';
+    renderVersionOptions();
+    renderGrid();
+    announce(`${state.assets.length} 个素材已加载`);
+  } catch (err) {
+    if (err.name === 'AbortError' || token !== assetsToken) return;
+    state.assetsStatus = 'error';
+    state.assetsError = err.message;
+    renderGrid();
+    announce(`素材加载失败：${err.message}`);
+  }
+}
+
+function selectProject(id, { initial = false } = {}) {
+  if (state.projectId === id) {
+    if (!mqNarrow.matches) return;
+    body.dataset.view = 'assets';
+    placeSegmentedIndicator(false);
+    return;
+  }
+  const project = state.projects.find((p) => p.id === id);
+  if (!project) return;
+  state.projectId = id;
+  state.version = 'all';
+  renderProjects();
+  $('#current-project').textContent = project.name;
+  closePreview({ immediate: true, skipFocus: true });
+  if (mqNarrow.matches && !initial) {
+    body.dataset.view = 'assets';
+    placeSegmentedIndicator(false);
+  }
+  loadAssets(id);
+}
+
+function selectAsset(id, opener) {
+  state.selectedId = id;
+  for (const card of document.querySelectorAll('.card[data-id]')) {
+    const selected = card.dataset.id === id;
+    card.classList.toggle('is-selected', selected);
+    card.setAttribute('aria-pressed', String(selected));
+  }
+  renderPreview();
+  if (!mqDesktop.matches) openPreview(opener);
+}
+
+/* ── 预览 ─────────────────────────────────────────────── */
+
+function renderPreview() {
+  const pane = $('#preview');
+  pane.replaceChildren();
+
+  const bar = el('div', 'preview__bar');
+  const back = el('button', 'btn btn--ghost ui-press preview__close');
+  back.type = 'button';
+  back.append(icon('back'), el('span', null, '返回'));
+  back.addEventListener('click', () => closePreview());
+  const projectName = el('p', 'preview__bar-project', currentProjectName());
+  bar.append(back, projectName);
+
+  const scroll = el('div', 'preview__scroll');
+  const asset = state.assets.find((a) => a.id === state.selectedId) || null;
+  if (!asset) {
+    scroll.append(el('p', 'preview__empty', '未选择素材'));
+  } else {
+    const title = el('h2', 'preview__title');
+    title.append(icon(KIND_ICON[asset.kind]), el('span', null, asset.name));
+    scroll.append(title, buildMediaStage(asset));
+
+    if (asset.kind === 'image') {
+      const actions = el('div', 'preview__actions');
+      const zoom = el('button', 'btn ui-press');
+      zoom.type = 'button';
+      zoom.append(icon('expand'), el('span', null, '放大查看'));
+      zoom.addEventListener('click', () => openLightbox(asset));
+      actions.append(zoom);
+      scroll.append(actions);
+    }
+
+    const meta = el('dl', 'preview__meta');
+    meta.append(el('dt', null, '路径'), buildPathDd(asset));
+    meta.append(el('dt', null, '大小'), el('dd', null, formatBytes(asset.bytes)));
+    meta.append(el('dt', null, '类型'), el('dd', null, KIND_LABEL[asset.kind] ?? asset.kind));
+    const verChip = el('dd', 'ver-chip', versionLabel(versionOf(asset.path)));
+    meta.append(el('dt', null, '版本'), verChip);
+    scroll.append(meta);
+  }
+  pane.append(bar, scroll);
+}
+
+function buildPathDd(asset) {
+  const dd = el('dd');
+  const code = el('code', null, asset.path);
+  dd.append(code);
+  return dd;
+}
+
+function buildMediaStage(asset) {
+  const stage = el('div', 'media-stage');
+  if (asset.kind === 'image') {
+    const img = el('img');
+    img.src = asset.url;
+    img.alt = asset.name;
+    watchMediaError(img, stage, asset, () => { img.src = asset.url; });
+    stage.append(img);
+  } else if (asset.kind === 'video') {
+    const video = el('video');
+    video.src = asset.url;
+    video.controls = true;
+    video.preload = 'metadata';
+    video.playsInline = true;
+    watchMediaError(video, stage, asset, () => video.load());
+    stage.append(video);
+  } else {
+    const wrap = el('div', 'media-stage__audio-wrap');
+    const glyph = el('div', 'media-stage__audio-glyph');
+    glyph.append(icon('audio'), el('span', null, asset.name));
+    const audio = el('audio');
+    audio.src = asset.url;
+    audio.controls = true;
+    watchMediaError(audio, stage, asset, () => audio.load());
+    wrap.append(glyph, audio);
+    stage.append(wrap);
+  }
+  return stage;
+}
+
+/* 媒体无法解码：遮罩说明 + 重试，不把失败伪装成空状态 */
+function watchMediaError(media, stage, asset, retry) {
+  media.addEventListener('error', () => {
+    stage.querySelector('.media-error')?.remove();
+    const actions = stage.closest('.preview__scroll')?.querySelector('.preview__actions');
+    if (actions) actions.hidden = true;   // 解不开的图没有可放大的内容
+    const box = el('div', 'media-error');
+    box.append(icon('alert'), el('p', null, '媒体无法解码，文件可能损坏或格式不受支持。'));
+    const btn = el('button', 'btn ui-press');
+    btn.type = 'button';
+    btn.append(icon('refresh'), el('span', null, '重试'));
+    btn.addEventListener('click', () => {
+      if (actions) actions.hidden = false;
+      box.remove();
+      retry();
+    });
+    box.append(btn);
+    stage.append(box);
+  });
+}
+
+const currentProjectName = () => state.projects.find((p) => p.id === state.projectId)?.name ?? '';
+
+/* ── 预览浮层（窄屏 / 中屏） ───────────────────────────── */
+
+let previewOpener = null;
+function openPreview(opener) {
+  previewOpener = opener ?? null;
+  body.dataset.preview = 'open';
+  $('#scrim').hidden = false;
+  $('.preview__close')?.focus();
+}
+function closePreview({ immediate = false, skipFocus = false } = {}) {
+  if (body.dataset.preview !== 'open') return;
+  const finish = () => {
+    body.dataset.preview = 'closed';
+    $('#scrim').hidden = true;
+    if (!skipFocus && previewOpener?.isConnected) previewOpener.focus();
+    previewOpener = null;
+  };
+  if (immediate || reduceMotion.matches) { finish(); return; }
+  body.dataset.preview = 'closing';
+  const pane = $('#preview');
+  const done = (e) => {
+    if (e.target !== pane) return;
+    pane.removeEventListener('animationend', done);
+    finish();
+  };
+  pane.addEventListener('animationend', done);
+  setTimeout(() => { pane.removeEventListener('animationend', done); finish(); }, 260);
+}
+
+/* ── 放大图 ───────────────────────────────────────────── */
+
+const lightbox = $('#lightbox');
+function openLightbox(asset) {
+  $('#lightbox-title').textContent = asset.name;
+  const img = $('#lightbox-img');
+  img.src = asset.url;
+  img.alt = asset.name;
+  lightbox.showModal();
+}
+lightbox.addEventListener('click', (e) => { if (e.target === lightbox) lightbox.close(); });
+$('#lightbox-close').addEventListener('click', () => lightbox.close());
+
+/* ── 工具行事件 ───────────────────────────────────────── */
+
+const body = document.body;
+let searchTimer = 0;
+$('#search').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const value = e.target.value;
+  searchTimer = setTimeout(() => {
+    state.q = value;
+    renderGrid();
+  }, 120);
+});
+
+const segmented = $('#kind-filter');
+function setKind(kind) {
+  state.kind = kind;
+  for (const btn of segmented.querySelectorAll('button')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.kind === kind));
+  }
+  placeSegmentedIndicator(false);
+}
+segmented.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-kind]');
+  if (btn) { setKind(btn.dataset.kind); renderGrid(); }
+});
+segmented.addEventListener('keydown', (e) => {
+  const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+  if (!dir) return;
+  const buttons = [...segmented.querySelectorAll('button[data-kind]')];
+  const current = buttons.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+  const next = buttons[(current + dir + buttons.length) % buttons.length];
+  e.preventDefault();
+  setKind(next.dataset.kind);
+  renderGrid();
+  next.focus();
+});
+function placeSegmentedIndicator(animate) {
+  const indicator = segmented.querySelector('.segmented__indicator');
+  const current = segmented.querySelector('button[aria-pressed="true"]') || segmented.querySelector('button');
+  if (!current) return;
+  if (!animate) indicator.style.transition = 'none';
+  segmented.style.setProperty('--seg-x', `${current.offsetLeft}px`);
+  segmented.style.setProperty('--seg-w', `${current.offsetWidth}px`);
+  if (!animate) { void indicator.offsetWidth; indicator.style.transition = ''; }
+}
+$('#version').addEventListener('change', (e) => {
+  state.version = e.target.value;
+  renderGrid();
+});
+
+/* ── 网格键盘导航：方向键移动即选中，Enter/Space 原生点击 ── */
+
+function syncRovingTabindex(grid) {
+  const cards = [...grid.querySelectorAll('.card')];
+  if (!cards.length) return;
+  const selected = cards.find((c) => c.classList.contains('is-selected'));
+  for (const card of cards) card.tabIndex = card === selected || (!selected && card === cards[0]) ? 0 : -1;
+}
+function gridColumns(grid) {
+  const top = grid.querySelector('.card')?.offsetTop;
+  if (top == null) return 1;
+  return [...grid.querySelectorAll('.card')].filter((c) => c.offsetTop === top).length || 1;
+}
+$('#stage').addEventListener('keydown', (e) => {
+  const card = e.target.closest?.('.card');
+  const grid = card?.closest('.grid');
+  if (!card || !grid) return;
+  const cards = [...grid.querySelectorAll('.card')];
+  const index = cards.indexOf(card);
+  const cols = gridColumns(grid);
+  let next = -1;
+  if (e.key === 'ArrowRight') next = Math.min(index + 1, cards.length - 1);
+  else if (e.key === 'ArrowLeft') next = Math.max(index - 1, 0);
+  else if (e.key === 'ArrowDown') next = Math.min(index + cols, cards.length - 1);
+  else if (e.key === 'ArrowUp') next = Math.max(index - cols, 0);
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = cards.length - 1;
+  else return;
+  e.preventDefault();
+  const target = cards[next];
+  target.focus();
+  selectAsset(target.dataset.id, target);
+});
+
+/* ── 返回与全局键盘 ───────────────────────────────────── */
+
+$('#back-to-projects').addEventListener('click', () => {
+  body.dataset.view = 'projects';
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (lightbox.open) return;                       // 原生 dialog 先处理
+  if (body.dataset.preview === 'open') { closePreview(); return; }
+  if (mqNarrow.matches && body.dataset.view === 'assets') body.dataset.view = 'projects';
+});
+$('#scrim').addEventListener('click', () => closePreview());
+
+function handleBreakpointChange() {
+  if (mqDesktop.matches) closePreview({ immediate: true });
+  placeSegmentedIndicator(false);
+}
+mqDesktop.addEventListener('change', handleBreakpointChange);
+window.addEventListener('resize', () => placeSegmentedIndicator(false));
+
+/* ── 启动 ─────────────────────────────────────────────── */
+
+renderProjectsSkeleton();
+renderGrid();
+renderPreview();
+placeSegmentedIndicator(false);
+loadProjects();

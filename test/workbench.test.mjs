@@ -1,0 +1,327 @@
+// 工作台素材服务（tools/workbench.mjs）的临时目录验证：项目与素材列表、编号播放、
+// 单段 Range/416、Host 与跨域限制、断盘 503、静态白名单。契约见 docs/实施/制作工作台.md 第一批 A。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { request } from 'node:http';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createWorkbench, decodeAssetId, parseRange } from '../tools/workbench.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+const ISSUE10 = '第10期-测试十';
+const ISSUE02 = '第02期-测试二';
+const MEDIA16 = Buffer.from('0123456789ABCDEF'); // 16 字节，方便 Range 断言
+const MP4_ID = Buffer.from(`${ISSUE10}/制作/assets/a.mp4`, 'utf8').toString('base64url');
+
+async function makeWorkspace(base) {
+  const projects = join(base, 'projects');
+  const web = join(base, 'web');
+  const outside = join(base, 'outside');
+  await mkdir(web, { recursive: true });
+  await mkdir(join(projects, ISSUE10, '制作/assets'), { recursive: true });
+  await mkdir(join(projects, ISSUE10, '制作/renders/preview-1'), { recursive: true });
+  await mkdir(join(projects, ISSUE10, '发布/母版'), { recursive: true });
+  await mkdir(join(projects, ISSUE02, '制作'), { recursive: true });
+  await mkdir(join(projects, '角色库/x'), { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(projects, ISSUE10, '制作/assets/a.mp4'), MEDIA16);
+  await writeFile(join(projects, ISSUE10, '制作/assets/pic.png'), Buffer.from('<png>'));
+  await writeFile(join(projects, ISSUE10, '制作/assets/voice.wav'), Buffer.from('RIFF'));
+  await writeFile(join(projects, ISSUE10, '制作/renders/preview-1/film.mp4'), Buffer.from('render'));
+  await writeFile(join(projects, ISSUE10, '发布/母版/final.mp4'), Buffer.from('master'));
+  await writeFile(join(projects, ISSUE10, '制作/production.json'), '{}');
+  await writeFile(join(projects, ISSUE10, '制作/assets/.hidden.png'), 'x');
+  await writeFile(join(outside, 'linked.png'), 'linked');
+  await symlink(join(outside, 'linked.png'), join(projects, ISSUE10, '制作/assets/link.png'));
+  await writeFile(join(outside, 'inner.mp4'), 'x');
+  await symlink(outside, join(projects, '第04期-链接期')); // 整期是链接：不收录
+  await writeFile(join(projects, '角色库/x/face.png'), 'x');
+  await writeFile(join(projects, '.DS_Store'), 'x');
+  await writeFile(join(projects, ISSUE02, '制作/notes.md'), 'x');
+  await writeFile(join(web, 'index.html'), '<!doctype html>工作台');
+  await writeFile(join(web, 'app.js'), 'console.log(1)');
+  await writeFile(join(web, 'style.css'), 'body{}');
+  return { projects, web };
+}
+
+async function withServer(projectsRoot, webRoot, run) {
+  const workbench = createWorkbench({ projectsRoot, staticDir: webRoot, port: 0, host: '127.0.0.1' });
+  await workbench.start();
+  const origin = `http://127.0.0.1:${workbench.server.address().port}`;
+  try {
+    return await run(origin, workbench);
+  } finally {
+    await workbench.close();
+  }
+}
+
+const rawRequest = (originPort, path, { method = 'GET', headers = {} } = {}) => new Promise((resolve, reject) => {
+  const req = request({ host: '127.0.0.1', port: originPort, path, method, headers }, res => {
+    const chunks = [];
+    res.on('data', chunk => chunks.push(chunk));
+    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+  });
+  req.on('error', reject);
+  req.end();
+});
+
+const assetsUrl = (origin, id) => `${origin}/api/projects/${encodeURIComponent(id)}/assets`;
+
+test('默认契约：127.0.0.1:4173，根指向 projects/ 与 web/', () => {
+  const workbench = createWorkbench({});
+  assert.equal(workbench.host, '127.0.0.1');
+  assert.equal(workbench.port, 4173);
+  assert.equal(workbench.root, join(REPO_ROOT, 'projects'));
+  assert.equal(workbench.webDir, join(REPO_ROOT, 'web'));
+});
+
+test('项目列表：只含第NN期真实目录并按期数倒序', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-projects-'));
+  const { projects, web } = await makeWorkspace(base);
+  await withServer(projects, web, async origin => {
+    const res = await fetch(`${origin}/api/projects`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.projects.map(project => project.id), [ISSUE10, ISSUE02]);
+    for (const project of body.projects) {
+      assert.deepEqual(Object.keys(project).sort(), ['id', 'name']);
+      assert.equal(project.name, project.id);
+    }
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('素材列表：递归收录常用媒体，跳过隐藏项、符号链接与非媒体', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-assets-'));
+  const { projects, web } = await makeWorkspace(base);
+  await withServer(projects, web, async origin => {
+    const res = await fetch(assetsUrl(origin, ISSUE10));
+    assert.equal(res.status, 200);
+    const { assets } = await res.json();
+    const paths = assets.map(asset => asset.path);
+    // path 相对当期：不带期数前缀；只按收录规则出现的路径，且与 path 排序一致
+    assert.deepEqual(paths, [...paths].sort());
+    assert.ok(paths.every(path => !path.startsWith(ISSUE10)));
+    assert.deepEqual(paths.filter(path => path.includes('assets')), [
+      '制作/assets/a.mp4',
+      '制作/assets/pic.png',
+      '制作/assets/voice.wav',
+    ]);
+    assert.ok(paths.includes('制作/renders/preview-1/film.mp4'));
+    assert.ok(paths.includes('发布/母版/final.mp4'));
+    for (const path of paths) {
+      assert.ok(!path.includes('.DS_Store') && !path.endsWith('production.json'), path);
+    }
+    // 输出用 path 前缀识别（契约口径）
+    assert.equal(paths.filter(path => path.startsWith('制作/renders/') || path.startsWith('发布/')).length, 2);
+    const kinds = Object.fromEntries(assets.map(asset => [asset.kind, asset.kind]));
+    assert.deepEqual(kinds, { image: 'image', video: 'video', audio: 'audio' });
+    const byPath = Object.fromEntries(assets.map(asset => [asset.path, asset]));
+    assert.equal(byPath['制作/assets/a.mp4'].bytes, MEDIA16.length);
+    assert.equal(byPath['制作/assets/a.mp4'].name, 'a.mp4');
+    // 编号 URL 安全、可逆（内部定位仍带期数），且 url 就是本服务媒体路径
+    for (const asset of assets) {
+      assert.match(asset.id, /^[A-Za-z0-9_-]+$/);
+      assert.deepEqual(Object.keys(asset).sort(), ['bytes', 'id', 'kind', 'name', 'path', 'url']);
+      assert.equal(Buffer.from(asset.id, 'base64url').toString('utf8'), `${ISSUE10}/${asset.path}`);
+      assert.equal(asset.url, `/media/${asset.id}`);
+    }
+    const mp4 = byPath['制作/assets/a.mp4'];
+    const media = await fetch(`${origin}${mp4.url}`);
+    assert.equal(media.status, 200);
+    assert.equal(await media.text(), MEDIA16.toString());
+    // 被链接顶替的整期与角色库均不可访问
+    const linked = await fetch(assetsUrl(origin, '第04期-链接期'));
+    assert.equal(linked.status, 404);
+    const empty = await fetch(assetsUrl(origin, ISSUE02));
+    assert.deepEqual(await empty.json(), { assets: [] });
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('媒体播放：200、HEAD、单段 Range 与 416', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-range-'));
+  const { projects, web } = await makeWorkspace(base);
+  await withServer(projects, web, async origin => {
+    const url = `${origin}/media/${MP4_ID}`;
+    const full = await fetch(url);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get('content-type'), 'video/mp4');
+    assert.equal(full.headers.get('accept-ranges'), 'bytes');
+    assert.equal(full.headers.get('content-length'), '16');
+    const head = await rawRequest(new URL(origin).port, `/media/${MP4_ID}`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers['content-length'], '16');
+    assert.equal(head.body.length, 0);
+    const cases = [
+      ['bytes=0-4', 206, 'bytes 0-4/16', '01234'],
+      ['bytes=12-', 206, 'bytes 12-15/16', 'CDEF'],
+      ['bytes=-4', 206, 'bytes 12-15/16', 'CDEF'],
+      ['bytes=0-99', 206, 'bytes 0-15/16', MEDIA16.toString()],
+      ['bytes=abc', 200, null, MEDIA16.toString()],
+      ['bytes=0-1,3-4', 200, null, MEDIA16.toString()],
+      ['bytes=-', 200, null, MEDIA16.toString()],
+    ];
+    for (const [range, status, contentRange, text] of cases) {
+      const res = await fetch(url, { headers: { Range: range } });
+      assert.equal(res.status, status, range);
+      assert.equal(res.headers.get('content-range'), contentRange, range);
+      assert.equal(await res.text(), text, range);
+    }
+    for (const range of ['bytes=16-', 'bytes=-0', 'bytes=5-2']) {
+      const res = await fetch(url, { headers: { Range: range } });
+      assert.equal(res.status, 416, range);
+      assert.equal(res.headers.get('content-range'), 'bytes */16');
+      const body = await res.json();
+      assert.match(body.error, /范围/);
+    }
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('未知编号与路径越界：一律 404 中文错误', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-unknown-'));
+  const { projects, web } = await makeWorkspace(base);
+  const bad = rel => `/media/${Buffer.from(rel, 'utf8').toString('base64url')}`;
+  await withServer(projects, web, async origin => {
+    const unknown = await fetch(`${origin}/media/${Buffer.from('01020304', 'hex').toString('base64url')}`);
+    assert.equal(unknown.status, 404);
+    assert.match((await unknown.json()).error, /素材/);
+    for (const rel of [
+      `${ISSUE10}/制作/assets/nope.mp4`,       // 规则合规但文件不存在
+      `${ISSUE10}/制作/assets/.hidden.png`,    // 隐藏项未收录
+      `${ISSUE10}/制作/assets/link.png`,       // 符号链接未收录
+      '品牌/logo.png',                          // 非期数目录
+      '../outside/linked.png',                  // 目录穿越
+      `${ISSUE10}/../../etc/passwd.png`,        // 多级穿越
+      `${ISSUE10}/production.json`,             // 非媒体
+    ]) {
+      const res = await fetch(origin + bad(rel));
+      assert.equal(res.status, 404, rel);
+      assert.match((await res.json()).error, /素材/, rel);
+    }
+    const noProject = await fetch(assetsUrl(origin, '第99期-不存在'));
+    assert.equal(noProject.status, 404);
+    assert.match((await noProject.json()).error, /项目/);
+    const badEncode = await fetch(`${origin}/api/projects/%E7%AC/assets`);
+    assert.equal(badEncode.status, 400);
+    const noPath = await fetch(`${origin}/nope`);
+    assert.equal(noPath.status, 404);
+    assert.equal(noPath.headers.get('content-type'), 'application/json; charset=utf-8');
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('限制本机 Host 并拒绝跨域 Origin', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-host-'));
+  const { projects, web } = await makeWorkspace(base);
+  await withServer(projects, web, async origin => {
+    const port = new URL(origin).port;
+    const foreignHost = await rawRequest(port, '/api/projects', { headers: { Host: 'evil.example:1234' } });
+    assert.equal(foreignHost.status, 403);
+    assert.match(JSON.parse(foreignHost.body).error, /本机/);
+    const foreignOrigin = await rawRequest(port, '/api/projects', {
+      headers: { Host: `127.0.0.1:${port}`, Origin: 'http://evil.example:80' },
+    });
+    assert.equal(foreignOrigin.status, 403);
+    assert.match(JSON.parse(foreignOrigin.body).error, /跨域/);
+    const sameOrigin = await rawRequest(port, '/api/projects', {
+      headers: { Host: `127.0.0.1:${port}`, Origin: origin },
+    });
+    assert.equal(sameOrigin.status, 200);
+    const localhost = await rawRequest(port, '/api/projects', { headers: { Host: `localhost:${port}` } });
+    assert.equal(localhost.status, 200);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('断盘：根链接悬空时接口与媒体都返回 503 提示重连', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-offline-'));
+  const volume = join(base, 'volume');
+  const projects = join(base, 'projects'); // 链接到可拔掉的临时卷
+  const web = join(base, 'web');
+  await mkdir(join(volume, '第01期-断盘/制作'), { recursive: true });
+  await writeFile(join(volume, '第01期-断盘/制作/a.mp4'), 'abc');
+  await mkdir(web, { recursive: true });
+  await symlink(volume, projects);
+  await withServer(projects, web, async origin => {
+    const before = await fetch(`${origin}/api/projects`);
+    assert.equal(before.status, 200);
+    const assets = await (await fetch(assetsUrl(origin, '第01期-断盘'))).json();
+    const mediaId = assets.assets[0].id;
+    assert.equal((await fetch(`${origin}/media/${mediaId}`)).status, 200);
+    await rm(volume, { recursive: true, force: true }); // 模拟拔盘
+    const after = await fetch(`${origin}/api/projects`);
+    assert.equal(after.status, 503);
+    assert.match((await after.json()).error, /外接盘|重新连接/);
+    const offlineAssets = await fetch(assetsUrl(origin, '第01期-断盘'));
+    assert.equal(offlineAssets.status, 503);
+    const offlineMedia = await fetch(`${origin}/media/${mediaId}`);
+    assert.equal(offlineMedia.status, 503);
+    assert.match((await offlineMedia.json()).error, /外接盘|重新连接/);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('静态文件：仅限约定三件，方法与路径错误返回 JSON', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-static-'));
+  const { projects, web } = await makeWorkspace(base);
+  await withServer(projects, web, async origin => {
+    const page = await fetch(`${origin}/`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(await page.text(), '<!doctype html>工作台');
+    for (const [path, type, body] of [['/index.html', 'text/html; charset=utf-8', '<!doctype html>工作台'],
+      ['/app.js', 'text/javascript; charset=utf-8', 'console.log(1)'],
+      ['/style.css', 'text/css; charset=utf-8', 'body{}']]) {
+      const res = await fetch(origin + path);
+      assert.equal(res.status, 200, path);
+      assert.equal(res.headers.get('content-type'), type, path);
+      assert.equal(await res.text(), body, path);
+    }
+    const leaked = await fetch(`${origin}/package.json`);
+    assert.equal(leaked.status, 404);
+    const head = await rawRequest(new URL(origin).port, '/', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.body.length, 0);
+    const postApi = await rawRequest(new URL(origin).port, '/api/projects', { method: 'POST' });
+    assert.equal(postApi.status, 405);
+    assert.equal(postApi.headers.allow, 'GET');
+    const deleteMedia = await rawRequest(new URL(origin).port, `/media/${MP4_ID}`, { method: 'DELETE' });
+    assert.equal(deleteMedia.status, 405);
+    assert.equal(deleteMedia.headers.allow, 'GET, HEAD');
+    const putUnknown = await rawRequest(new URL(origin).port, '/nope', { method: 'PUT' });
+    assert.equal(putUnknown.status, 404);
+    const postPage = await rawRequest(new URL(origin).port, '/', { method: 'POST' });
+    assert.equal(postPage.status, 405);
+    assert.equal(postPage.headers.allow, 'GET, HEAD');
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('纯函数：Range 边界与编号解码口径', () => {
+  assert.deepEqual(parseRange('bytes=0-15', 16), { start: 0, end: 15 });
+  assert.deepEqual(parseRange('bytes=-16', 16), { start: 0, end: 15 });
+  assert.deepEqual(parseRange('bytes=-99', 16), { start: 0, end: 15 });
+  assert.deepEqual(parseRange(' bytes=2-3 ', 16), { start: 2, end: 3 });
+  assert.equal(parseRange('bytes=', 16), null);
+  assert.equal(parseRange('bytes=0-4,6-7', 16), null);
+  for (const header of ['bytes=-0', 'bytes=16-', 'bytes=5-2']) {
+    assert.deepEqual(parseRange(header, 16), { invalid: true });
+  }
+  assert.deepEqual(parseRange('bytes=0-', 16), { start: 0, end: 15 });
+  assert.deepEqual(parseRange('bytes=0-', 0), { invalid: true });
+  const decode = rel => decodeAssetId(Buffer.from(rel, 'utf8').toString('base64url'));
+  assert.equal(decode(`${ISSUE10}/制作/assets/a.mp4`)?.mime, 'video/mp4');
+  assert.deepEqual(decode(`${ISSUE10}/制作/assets/pic.png`).parts.length, 4);
+  for (const rel of [
+    '../outside/linked.png', '/abs.png', 'a//b.png', '品牌/logo.png',
+    `${ISSUE10}/notes.md`, `${ISSUE10}/.hidden.png`, `${ISSUE10}/ok.mp4/`, 'bad id',
+  ]) {
+    assert.equal(decode(rel), null, rel);
+  }
+  assert.equal(decodeAssetId('aGkh'), null);
+});

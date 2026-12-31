@@ -1,6 +1,8 @@
 # 文档索引
 > 基准：b4b74db / 2026-12-13
 
+- [制作工作台设计](设计/制作工作台.md) 说明素材预览、分镜制作与 CloudCLI 接入。
+- [制作工作台开发任务](实施/制作工作台.md) 列出分批任务和验收条件。
 - [配置](configuration.md) 说明本地设置。
 - [网页选项](web-options.md) 说明选项绑定与校准。
 - [AI Studio 双槽准入](architecture/ai-studio-tab-slots.md) 说明标签页归属、提交保护与重启恢复。
