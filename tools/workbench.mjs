@@ -29,9 +29,13 @@ const ISSUE_RE = /^第(\d+)期-/;
 // 约定静态文件白名单：两批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
+  ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
+  'ai.html': 'text/html; charset=utf-8',
+  'ai.js': 'text/javascript; charset=utf-8',
+  'ai.css': 'text/css; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
@@ -585,6 +589,7 @@ async function handle(req, res, ctx) {
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
+  if (segments[0] === 'api' && segments[1] === 'ai' && ctx.aiDemo) return ctx.aiDemo(req, res);
   if (segments[0] === 'api') {
     if (segments.length === 4 && segments[1] === 'tasks' && segments[3] === 'actions') {
       if (req.method !== 'POST') return methodError(res, 'POST');
@@ -726,7 +731,7 @@ export function createWorkbench(options = {}) {
     });
   });
   const ctx = {
-    root, webDir, dbPath, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
+    root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     actualPort: () => server.address()?.port ?? port,
   };
   return {
