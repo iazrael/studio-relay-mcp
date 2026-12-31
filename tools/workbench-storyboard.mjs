@@ -4,7 +4,9 @@
 // 或同名猜：
 // - 镜头列表 draft.shots 优先，缺失时降级 project.shots 并告警；
 // - draft 镜头与工程记录按唯一相等 id 关联，取其 source 与 flow 佐证；
-// - 视频候选按 production 记录的显式 shot 字段挂接，记录按显式 id/video_id 编号；
+// - 视频候选按 production 记录的显式 shot 字段挂接；编号只认显式 id/video_id（两者
+//   冲突即弃），缺省时以 shot 值为编号。同一编号指向不同镜头属歧义，全部不挂接并
+//   告警（不先到先得）；同镜同编号去重，不同候选按记录顺序保留；
 // - 文件来源只采信显式 source 相对路径；显式为空记缺文件，显式不安全记来源不可用，
 //   均不再自动替换（留待人工指定）。
 // 歧义（编号重复、引用未知镜头）保留镜头并告警。字幕按时间区间相交展示，不推断旁白；
@@ -115,7 +117,9 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     return {id, source, start, end, duration, captionTexts, narration: '', prompt, referenceIds, locked: false, candidateIds: []};
   });
 
-  // production 记录：接受 {videos:[…]} 或顶层数组；候选按显式 shot 引用挂接。
+  // production 记录：接受 {videos:[…]} 或顶层数组。编号只认显式 id/video_id（两者冲突
+  // 即弃，不先到先得），缺省时以显式 shot 值为编号；候选按编号分组后挂接：同一编号
+  // 指向不同镜头属歧义，全部不挂接并告警；同镜同编号去重，不同候选按记录顺序保留。
   let records = null;
   if (Array.isArray(production)) records = production;
   else if (object(production)) {
@@ -123,17 +127,37 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     else warnings.push('production.videos 缺失或形态不明');
   } else if (production !== undefined && production !== null) warnings.push('production 形态不明，已忽略');
   if (records) {
+    const resolved = [];
     records.forEach((record, index) => {
       if (!object(record)) { warnings.push(`视频记录形态不明：第 ${index + 1} 项，已忽略`); return; }
-      const candidateId = ['id', 'video_id'].map(key => typeof record[key] === 'string' ? record[key].trim() : '').find(Boolean) ?? '';
-      if (!candidateId) { warnings.push(`视频记录缺编号：第 ${index + 1} 项`); return; }
-      const shotRef = typeof record.shot === 'string' ? record.shot.trim() : '';
-      if (!shotRef) { warnings.push(`视频记录缺镜头引用：${candidateId}`); return; }
-      const targets = shots.filter(shot => shot.id === shotRef);
-      if (!targets.length) { warnings.push(`视频记录引用未知镜头：${candidateId}→${shotRef}`); return; }
-      if (targets.length > 1) { warnings.push(`镜头编号重复，视频记录未挂接：${candidateId}→${shotRef}`); return; }
-      targets[0].candidateIds.push(candidateId);
+      const field = key => typeof record[key] === 'string' ? record[key].trim() : '';
+      const [id, videoId, shotRef] = [field('id'), field('video_id'), field('shot')];
+      if (id && videoId && id !== videoId) { warnings.push(`视频记录编号冲突，未挂接：${id}≠${videoId}`); return; }
+      const explicit = id || videoId;
+      if (!explicit && !shotRef) { warnings.push(`视频记录缺编号：第 ${index + 1} 项`); return; }
+      if (!shotRef) { warnings.push(`视频记录缺镜头引用：${explicit}`); return; }
+      resolved.push({candidateId: explicit || shotRef, shotRef});
     });
+    const groups = new Map();
+    for (const item of resolved) {
+      const group = groups.get(item.candidateId) ?? [];
+      if (!group.length) groups.set(item.candidateId, group);
+      group.push(item);
+    }
+    const refLabel = (candidateId, ref) => candidateId === ref ? candidateId : `${candidateId}→${ref}`;
+    for (const [candidateId, group] of groups) {
+      const refs = [...new Set(group.map(item => item.shotRef))];
+      if (refs.length > 1) {
+        warnings.push(`视频记录编号歧义，未挂接：${group.map(item => refLabel(candidateId, item.shotRef)).join('、')}`);
+        continue;
+      }
+      const [ref] = refs;
+      const targets = shots.filter(shot => shot.id === ref);
+      if (!targets.length) { warnings.push(`视频记录引用未知镜头：${refLabel(candidateId, ref)}`); continue; }
+      if (targets.length > 1) { warnings.push(`镜头编号重复，视频记录未挂接：${refLabel(candidateId, ref)}`); continue; }
+      targets[0].candidateIds.push(candidateId);
+      for (let extra = group.length - 1; extra > 0; extra--) warnings.push(`视频记录重复，已去重：${refLabel(candidateId, ref)}`);
+    }
     shots.forEach((shot, index) => {
       if (!shot.candidateIds.length) warnings.push(`无视频记录：${shot.id || `第 ${index + 1} 项（缺编号）`}`);
     });
