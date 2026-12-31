@@ -582,6 +582,7 @@ async function serveStatic(res, webDir, rawPathname, isHead) {
 }
 
 async function handle(req, res, ctx) {
+  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
   const port = ctx.actualPort();
   if (!checkHost(req.headers.host, port)) return sendError(res, 403, '仅限本机访问。');
   if (!checkOrigin(req.headers.origin, port) || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) return sendError(res, 403, '禁止跨域读取。');
@@ -624,19 +625,15 @@ async function handle(req, res, ctx) {
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }
     }
-    if (segments.length >= 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft'
-        && (segments.length === 4 || (segments.length === 5 && segments[4] === 'unlock'))) {
-      // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写接口由
-      // STUDIO_WORKBENCH_WRITE 控制默认关闭，语义见 tools/workbench-draft.mjs。
+    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft') {
+      // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写入仅认
+      // STUDIO_WORKBENCH_WRITE=1（含解锁命令，语义见 tools/workbench-draft.mjs）。
       const id = decodeSegment(segments[2]);
       if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
-      const allow = segments.length === 4 ? 'GET, PUT' : 'POST';
-      if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST') return methodError(res, allow);
+      if (req.method !== 'GET' && req.method !== 'PUT') return methodError(res, 'GET, PUT');
       const rootReal = await openRoot(ctx.root);
       const knownProject = (await listProjects(rootReal)).some(project => project.id === id.value);
-      const out = await handleStoryboardDraft(req, ctx.draft, rootReal, {
-        projectId: id.value, action: segments[4], knownProject,
-      });
+      const out = await handleStoryboardDraft(req, ctx.draft, rootReal, {projectId: id.value, knownProject});
       if (out.allow) res.setHeader('Allow', out.allow);
       return sendJson(res, out.status, out.body);
     }
@@ -735,8 +732,8 @@ export function createWorkbench(options = {}) {
   const dbPath = resolve(options.dbPath ?? TASK_DB_DEFAULT);
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4173;
-  // 分镜草稿写入默认关闭（4A2 提案）：显式传 writeEnabled 或设 STUDIO_WORKBENCH_WRITE=1 才挂写接口。
-  const writeEnabled = options.writeEnabled ?? process.env.STUDIO_WORKBENCH_WRITE === '1';
+  // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
+  const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
   const server = createServer((req, res) => {
     handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
@@ -752,6 +749,7 @@ export function createWorkbench(options = {}) {
   const ctx = {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
+    closing: false,
     actualPort: () => server.address()?.port ?? port,
   };
   let closing = null;
@@ -767,11 +765,16 @@ export function createWorkbench(options = {}) {
       });
     },
     close() {
-      // 幂等：结束事件流、释放草稿写锁后关服务；重复调用安全（重复 close 不再抛错）。
-      for (const stream of ctx.eventStreams) stream.end();
-      closing ??= Promise.resolve(ctx.draft.releaseAll())
-        .catch(err => console.error('释放草稿写锁失败：', err.name))
-        .then(() => new Promise(done => server.close(() => done())));
+      // 幂等，顺序固定：1) 标记停单（新请求 503）→ 2) 结束事件流 → 3) 等在途/排队
+      // 草稿写结束 → 4) 停止监听并等在途请求 → 5) 最后释放草稿写锁。
+      closing ??= (async () => {
+        ctx.closing = true;
+        for (const stream of ctx.eventStreams) stream.end();
+        await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
+        await new Promise(done => server.close(() => done()));
+        await Promise.resolve(ctx.draft.releaseAll())
+          .catch(err => console.error('释放草稿写锁失败：', err.name));
+      })();
       return closing;
     },
   };

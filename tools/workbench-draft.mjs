@@ -1,29 +1,39 @@
-// 制作工作台 · 分镜草稿持久化（第四批 4A3，按已批准的 4A2 提案实现）。
+// 制作工作台 · 分镜草稿持久化（第四批 4A3，按 main bf49c04 已批准的 4A2 方案实现）。
 // 本模块只做逻辑与请求体解析，返回 {status, body, allow?} 由 workbench.mjs 统一发送。
-// 存储与并发约定（docs/实施/制作工作台.md 4A2 提案第 1-6 条）：
-// - 独立草稿只有 <期数>/制作/workbench-draft.json 一个文件（单文件整存整取），另有
-//   同目录写锁 workbench-draft.lock 与保存用临时文件；draft.json、project.json、
+// 契约（docs/实施/制作工作台.md 4A2 独立草稿方案）：
+// - 每期只有 <期数>/制作/workbench-draft.json 一个草稿文件（单文件整存整取），另有
+//   同目录写锁 workbench-draft.lock 与保存临时文件；draft.json、project.json、
 //   production.json、媒体与发布文件一律不回写。
-// - 服务默认只读；STUDIO_WORKBENCH_WRITE=1（或 createWorkbench({writeEnabled:true})）
-//   才接受写请求。写开关关闭、另一实例持有写锁、草稿文件无法解析时降级只读并在
-//   writable 字段说明，不用缓存冒充保存成功。
-// - GET 无草稿返回 404，但附服务端重建的源分镜快照、三来源文件指纹（大小+SHA-256）
-//   与可写状态，供首存使用；未知项目是纯 404，与此区分。
-// - PUT 携带 baseVersion（磁盘持久化版本，区别于内存会话 revision）；首存为 0，且必
-//   须回执首存时看到的来源指纹；再存以磁盘草稿记录的指纹为基线。版本过期或来源漂移
-//   一律 409 并带当前磁盘版本与重算指纹，磁盘原稿不动。
+// - 默认只读；仅 STUDIO_WORKBENCH_WRITE=1 且取得写锁才允许保存。目录只读、断盘、
+//   另一实例持锁、草稿无法解析、路径含链接、来源漂移时都降级只读并在 writable
+//   说明原因，不用缓存冒充保存成功。
+// - GET 无草稿返回 404，附服务端重建的源分镜快照、三来源文件指纹（大小+SHA-256，
+//   按字段比对不依赖键序）与可写状态；未知项目是纯 404。已有草稿返回磁盘版本、
+//   内容、最新指纹与重建分镜；来源漂移时标只读冲突（conflict.kind=source_drift，
+//   conflict.baseline 为旧基线），供人工比较，不暗示刷新能解决。
+// - PUT 携带持久化版本 baseRevision（与页面内存 revision 分开），首存为 0 且必须
+//   回执首存时看到的来源指纹。版本过期或来源漂移一律 409 并带当前磁盘版本与重算
+//   指纹，磁盘原稿与基线不动。解锁是同一资源上的独立 PUT 命令
+//   {action:'unlock', shotId, confirmed:true, baseRevision}，不与 doc 打包，同样
+//   受漂移拦截；服务端按磁盘锁状态拒绝改写、移动或借保存解锁锁定镜头。
 // - 服务端只认原始工程与已存草稿：镜头集合与 source/start/end/captionTexts/
-//   candidateIds 与服务端口径不一致即 400（不接受伪造路径、原始字段或候选）；缺号、
-//   重号镜头过不了校验，保持只读。锁定镜头禁止借保存改写或移动；解锁是独立的 POST
-//   命令，显式确认并携带当前持久化版本，不与内容改动打包。
-// - 同一期的写请求按项目串行化：排队后重读磁盘、比对、再「临时文件+原子改名」，失败
-//   删除临时文件保留上一版。跨进程靠写锁单写者：先到者持锁，后到实例不写（403）；
-//   持锁进程死亡后其余实例可接管（同进程另一实例视为持有，不做接管）。已知残留竞态：
-//   两个实例同时接管同一把死进程锁时理论上可能双双成功，概率与后果见交付说明。
+//   candidateIds 与服务端口径不一致即 400；缺号、重号镜头过不了校验，保持只读
+//   （writable.reason=storyboard_readonly）。
+// - 同一期写请求按项目串行化：排队后重读磁盘、比对、再「临时文件+fsync+原子改名」，
+//   失败删除临时文件保留上一版。跨进程写锁：link 原子获取；陈旧锁（持锁进程已死）
+//   用 rename 到监狱路径做原子接管，同一时刻只有一个接管者；写前复核锁内容确为
+//   本实例 token，失效即停止写（不凭内存放行）；释放与清理只删自己的文件，非
+//   ENOENT 故障按错误码脱敏记录。已知残留竞态：接管者取得锁后的极小窗口内文件被
+//   外部破坏时，靠写前复核兜底停写。
 // - 错误响应只含面向人的中文说明，不包含服务器绝对路径。
+// - 威胁模型口径：projects 根本身是受信外接盘链接；期目录由白名单（listProjects）跳过
+//   符号链接后选定，其后制作目录、来源、草稿、写锁一律不跟随子链接。同一本机用户的
+//   进程在白名单检查之后篡改目录（如换成本用户自己的链接）不属于本服务的威胁模型，
+//   与素材服务既有口径一致。
+import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { link, open, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { link, lstat, open, readdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { buildStoryboard } from './workbench-storyboard.mjs';
 import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
 
@@ -33,14 +43,15 @@ const DRAFT_DIR = '制作';
 const DRAFT_FORMAT = 1;
 const BODY_LIMIT = 256 * 1024;
 const SOURCE_FILES = [['draft', 'draft.json'], ['project', 'project.json'], ['production', 'production.json']];
-const PUT_FIELDS = ['baseVersion', 'sources', 'doc'];
-const UNLOCK_FIELDS = ['shotId', 'baseVersion', 'confirmed'];
+const SAVE_FIELDS = ['baseRevision', 'sources', 'doc'];
+const UNLOCK_FIELDS = ['action', 'shotId', 'confirmed', 'baseRevision'];
 const DISK_FIELDS = ['format', 'version', 'projectId', 'savedAt', 'sources', 'doc'];
 const IMMUTABLE_LABELS = {
   source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
 };
 const EDITABLE_OF = shot => ({duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
 const WRITE_LOCKED = {writable: {enabled: false, reason: 'write_locked'}};
+const DRIFT_MESSAGE = '工程来源文件已变化，草稿转为只读冲突：请人工比较旧草稿与最新来源，刷新或重试都不会恢复保存，服务不会自动覆盖或改基线。';
 
 export class WorkbenchDraftError extends Error {
   constructor(status, message, extra = undefined) {
@@ -58,10 +69,18 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const fingerShape = value =>
   object(value) && safeInteger(value.bytes) && value.bytes >= 0
   && typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/.test(value.sha256);
+// 指纹按字段比对，不依赖 JSON 键序；null 与缺文件等价。
+const fingerEqual = (a, b) => {
+  const left = a ?? null;
+  const right = b ?? null;
+  if (left === null || right === null) return left === right;
+  return left.bytes === right.bytes && left.sha256 === right.sha256;
+};
+const sourcesEqual = (x, y) => SOURCE_FILES.every(([key]) => fingerEqual(x?.[key], y?.[key]));
 
-// 首存回执的来源指纹：三键齐全，每键 null 或 {bytes, sha256}。
+// 首存回执的来源指纹：三键齐全，每键 null 或 {bytes, sha256}；多余键拒绝。
 function validateSources(sources) {
-  if (!object(sources)) fail(400, '首存（baseVersion 0）必须携带 sources 来源指纹回执。');
+  if (!object(sources)) fail(400, '首存（baseRevision 0）必须携带 sources 来源指纹回执。');
   for (const key of Object.keys(sources)) {
     if (!SOURCE_FILES.some(([name]) => name === key)) fail(400, `sources 含未知字段：${key}`);
   }
@@ -89,22 +108,57 @@ function validateDiskEnvelope(raw, projectId) {
   return {version: raw.version, savedAt: raw.savedAt, sources: raw.sources, doc};
 }
 
-// 读取三来源文件与草稿文件。来源文件缺文件按 null 指纹处理，解析失败按缺失处理并告警；
-// 草稿文件存在但无法解析记 corrupt（可读快照、拒绝写入），绝不覆盖。
+// 只读普通文件：不跟随符号链接（O_NOFOLLOW）。missing=不存在，unsafe=是链接。
+async function readRegular(path) {
+  let handle;
+  try { handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  catch (err) {
+    if (err.code === 'ENOENT') return {kind: 'missing'};
+    if (err.code === 'ELOOP') return {kind: 'unsafe'};
+    throw err; // EIO/EBUSY 交给上层按断盘处理
+  }
+  try { return {kind: 'raw', raw: await handle.readFile()}; }
+  finally { await handle.close().catch(err => { if (err.code !== 'ENOENT') console.warn('草稿文件句柄关闭失败：', err.code); }); }
+}
+
+// 读取三来源文件与草稿文件。缺文件按 null 指纹处理；解析失败按缺失处理并告警；
+// 草稿文件存在但无法解析记 corrupt、是链接记 draftUnsafe（可读快照、拒绝写入）。
+// 制作目录缺失或本身是链接时不读任何内容：来源一律 null，不跟随子链接。
 async function readState(rootReal, projectId) {
   const dir = join(rootReal, projectId, DRAFT_DIR);
+  let dirState = 'ok';
+  try {
+    const info = await lstat(dir);
+    if (!info.isDirectory() || info.isSymbolicLink()) dirState = 'unsafe';
+  } catch (err) {
+    if (err.code === 'ENOENT') dirState = 'missing';
+    else throw err;
+  }
+  const skipNotice = dirState === 'missing'
+    ? '制作目录不存在，无法读取来源与草稿'
+    : '制作目录是符号链接或不是目录，已按只读降级';
+  if (dirState !== 'ok') {
+    const built = buildStoryboard({projectId});
+    return {
+      dirState,
+      sources: {draft: null, project: null, production: null},
+      storyboard: {projectId, shots: built.shots, warnings: [skipNotice, ...built.warnings]},
+      draft: null, corrupt: false, draftUnsafe: false,
+    };
+  }
   const sources = {};
   const parsed = {};
   const notices = [];
   for (const [key, name] of SOURCE_FILES) {
-    let raw;
-    try { raw = await readFile(join(dir, name)); }
-    catch (err) {
-      if (err.code === 'ENOENT') { sources[key] = null; parsed[key] = undefined; continue; }
-      throw err; // EIO/EBUSY 交给上层按断盘处理
+    const file = await readRegular(join(dir, name));
+    if (file.kind === 'missing') { sources[key] = null; parsed[key] = undefined; continue; }
+    if (file.kind === 'unsafe') {
+      sources[key] = null; parsed[key] = undefined;
+      notices.push(`${name} 是符号链接，已按缺失处理`);
+      continue;
     }
-    sources[key] = {bytes: raw.length, sha256: createHash('sha256').update(raw).digest('hex')};
-    try { parsed[key] = JSON.parse(raw); }
+    sources[key] = {bytes: file.raw.length, sha256: createHash('sha256').update(file.raw).digest('hex')};
+    try { parsed[key] = JSON.parse(file.raw); }
     catch { parsed[key] = undefined; notices.push(`${name} 无法解析，按缺失处理`); }
   }
   const built = buildStoryboard({projectId, draft: parsed.draft, project: parsed.project, production: parsed.production});
@@ -112,21 +166,24 @@ async function readState(rootReal, projectId) {
 
   let draft = null;
   let corrupt = false;
-  let rawDraft;
-  try { rawDraft = await readFile(join(dir, DRAFT_FILE), 'utf8'); }
-  catch (err) { if (err.code !== 'ENOENT') throw err; }
-  if (rawDraft !== undefined) {
-    try { draft = validateDiskEnvelope(JSON.parse(rawDraft), projectId); }
+  let draftUnsafe = false;
+  const draftFile = await readRegular(join(dir, DRAFT_FILE));
+  if (draftFile.kind === 'unsafe') draftUnsafe = true; // 不通过链接读草稿，也不覆盖链接
+  if (draftFile.kind === 'raw') {
+    try { draft = validateDiskEnvelope(JSON.parse(draftFile.raw), projectId); }
     catch { corrupt = true; draft = null; }
   }
-  return {sources, storyboard, draft, corrupt};
+  return {dirState, sources, storyboard, draft, corrupt, draftUnsafe};
 }
 
 const lockPathOf = (rootReal, projectId) => join(rootReal, projectId, DRAFT_DIR, DRAFT_LOCK);
 
+// 读锁内容：missing=无锁，unsafe=锁路径是链接（拒绝写入，不跟随）。
 async function readLock(path) {
-  try { return await readFile(path, 'utf8'); }
-  catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  const file = await readRegular(path);
+  if (file.kind === 'missing') return {kind: 'missing'};
+  if (file.kind === 'unsafe') return {kind: 'unsafe'};
+  return {kind: 'raw', raw: file.raw.toString('utf8')};
 }
 const pidAlive = pid => {
   try { process.kill(pid, 0); return true; }
@@ -141,22 +198,84 @@ const lockStale = raw => {
   } catch { return true; }
 };
 
+// 清理自己的临时/监狱文件：非 ENOENT 故障按错误码脱敏记录，不吞错。
+async function unlinkQuiet(path, label) {
+  try { await unlink(path); }
+  catch (err) { if (err.code !== 'ENOENT') console.warn(`${label}失败：`, err.code); }
+}
+
 async function probeWritable(store, rootReal, projectId) {
   if (!store.writeEnabled) return {enabled: false, reason: 'write_disabled'};
-  if (store.heldLocks.has(projectId)) return {enabled: true, reason: null};
+  const token = store.heldLocks.get(projectId);
+  if (token !== undefined) {
+    // 不凭内存放行：锁文件必须仍是本实例的 token
+    const lock = await readLock(lockPathOf(rootReal, projectId));
+    if (lock.kind === 'raw' && lock.raw.includes(token)) return {enabled: true, reason: null};
+    store.heldLocks.delete(projectId);
+    if (lock.kind !== 'missing') return {enabled: false, reason: 'write_locked'};
+    // 锁文件已消失＝无人持有，落到下方自由竞争判定
+  }
   const raw = await readLock(lockPathOf(rootReal, projectId));
-  if (raw === null || lockStale(raw)) return {enabled: true, reason: null};
+  if (raw.kind === 'missing') return {enabled: true, reason: null};
+  if (raw.kind === 'unsafe') return {enabled: false, reason: 'write_locked'};
+  if (lockStale(raw.raw)) return {enabled: true, reason: null};
   return {enabled: false, reason: 'write_locked'};
 }
 
-// 取写锁：临时文件 + 原子 link。锁被占时判陈旧，接管前重读比对内容防误删活锁。
+async function checkDirWritable(rootReal, projectId) {
+  try {
+    const info = await lstat(join(rootReal, projectId, DRAFT_DIR));
+    if (!info.isDirectory() || info.isSymbolicLink()) return 'unsafe';
+    return 'ok';
+  } catch (err) {
+    if (err.code === 'ENOENT') return 'missing';
+    if (err.code === 'ELOOP') return 'unsafe';
+    throw err;
+  }
+}
+
+// 写前复核：本实例必须确实持有锁文件（内容含自己的 token）。
+// 失效（被替换/链接化）→ 停止写；消失＝无人持有 → 原子重取。
+async function verifyLockOwnership(store, rootReal, projectId) {
+  const token = store.heldLocks.get(projectId);
+  if (token === undefined) return ensureLock(store, rootReal, projectId);
+  const path = lockPathOf(rootReal, projectId);
+  const lock = await readLock(path);
+  if (lock.kind === 'raw' && lock.raw.includes(token)) return true;
+  store.heldLocks.delete(projectId);
+  if (lock.kind !== 'missing') {
+    console.warn('草稿写锁失效，停止写入：', lock.kind === 'unsafe' ? 'ELOOP' : 'token-mismatch');
+    return false;
+  }
+  return ensureLock(store, rootReal, projectId);
+}
+
+// 自愈清扫：接管成功后清掉历史崩溃留下的监狱文件（持有进程已死或无法解析才删）。
+async function sweepJails(dir) {
+  let names;
+  try { names = await readdir(dir); }
+  catch (err) { if (err.code !== 'ENOENT') console.warn('草稿监狱清扫失败：', err.code); return; }
+  for (const name of names) {
+    if (!name.startsWith(`${DRAFT_LOCK}.jail.`)) continue;
+    const jailPath = join(dir, name);
+    const lock = await readLock(jailPath);
+    if (lock.kind === 'missing') { await unlinkQuiet(jailPath, '草稿监狱文件清理'); continue; }
+    if (lock.kind !== 'raw') continue; // 是链接：不动
+    try {
+      const {pid} = JSON.parse(lock.raw);
+      if (pid === process.pid || !pidAlive(pid)) await unlinkQuiet(jailPath, '草稿监狱文件清理');
+    } catch { await unlinkQuiet(jailPath, '草稿监狱文件清理'); }
+  }
+}
+
+// 取写锁：临时文件 + 原子 link；陈旧锁用 rename 到监狱路径做原子接管（互斥：
+// 两个接管者只有一个 rename 成功，其余得到 ENOENT 后按新一轮竞争处理）。
 async function ensureLock(store, rootReal, projectId) {
-  if (store.heldLocks.has(projectId)) return true;
   const path = lockPathOf(rootReal, projectId);
   const token = randomUUID();
   const content = JSON.stringify({pid: process.pid, token, at: new Date().toISOString()});
   const tmp = `${path}.${process.pid}.${token}.tmp`;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
       await writeFile(tmp, content, {flag: 'wx'});
     } catch (err) {
@@ -166,18 +285,45 @@ async function ensureLock(store, rootReal, projectId) {
     }
     try {
       await link(tmp, path);
-      store.heldLocks.set(projectId, token);
-      return true;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      const raw = await readLock(path);
-      if (raw === null || !lockStale(raw)) return false; // 无锁间隙或活锁持有：本实例只读
-      const current = await readLock(path);
-      if (current !== raw) continue; // 期间被他人更新，按持有者处理并重试
-      await unlink(path).catch(() => {}); // 接管：清掉死进程残留后重试
+      const lock = await readLock(path);
+      if (lock.kind === 'raw' && !lockStale(lock.raw)) return false; // 活锁持有：本实例只读
+      if (lock.kind === 'unsafe') {
+        console.warn('草稿写锁是符号链接，拒绝写入：', 'ELOOP');
+        return false;
+      }
+      if (lock.kind === 'raw') {
+        // 双重复核：rename 前重读，内容仍与判陈旧时一致才发起接管。复核与 rename 之间
+        // 无 await（进程内原子）；跨进程只剩微秒级 syscall 间隙，且活锁 pid 不会被判陈旧。
+        const confirm = await readLock(path);
+        if (confirm.kind !== 'raw' || confirm.raw !== lock.raw) continue;
+      }
+      // 陈旧确认：原子接管。rename 到独占监狱路径，同时刻只有一个进程成功。
+      const jail = `${path}.jail.${process.pid}.${randomUUID()}`;
+      try { await rename(path, jail); }
+      catch (stealErr) {
+        if (stealErr.code === 'ENOENT') continue; // 别的接管者先走了：下一轮 link 其新锁或成功
+        if (stealErr.code === 'EACCES' || stealErr.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
+        throw stealErr;
+      }
+      await unlinkQuiet(jail, '草稿监狱文件清理');
+      continue;
     } finally {
-      await unlink(tmp).catch(() => {});
+      await unlinkQuiet(tmp, '草稿临时锁清理');
     }
+    // link 成功：复核文件内容确为本实例 token，不凭内存放行
+    const lock = await readLock(path);
+    if (lock.kind === 'raw' && lock.raw.includes(token)) {
+      store.heldLocks.set(projectId, token);
+      await sweepJails(dirname(path));
+      return true;
+    }
+    if (lock.kind === 'unsafe') {
+      console.warn('草稿写锁取得后被链接替换，停止写入：', 'ELOOP');
+      return false;
+    }
+    // 内容不符或文件刚被外部删除：丢弃本轮重试
   }
   return false;
 }
@@ -192,11 +338,8 @@ function runExclusive(store, projectId, job) {
 }
 
 function assertSameSources(baseline, recomputed, currentVersion) {
-  for (const [key] of SOURCE_FILES) {
-    if (!sameJson(baseline[key] ?? null, recomputed[key])) {
-      fail(409, '工程来源文件（draft.json/project.json/production.json）已变化，请重新载入分镜后再保存。',
-        {currentVersion, sources: recomputed});
-    }
+  if (!sourcesEqual(baseline, recomputed)) {
+    fail(409, DRIFT_MESSAGE, {currentVersion, sources: recomputed});
   }
 }
 
@@ -227,13 +370,14 @@ function checkGroundShots(groundShots, doc, enforceLocks) {
 }
 
 // 串行队列内执行：临时文件 + fsync + 原子改名；任何失败先删临时文件，磁盘保持上一版。
-async function persist(rootReal, projectId, version, baselineSources, doc) {
+// 改名前最后复核写锁仍在手（双重复核之二）：丢失即放弃，磁盘保持上一版。
+async function persist(rootReal, projectId, version, baselineSources, doc, ownedToken) {
   const envelope = {
     format: DRAFT_FORMAT,
     version,
     projectId,
     savedAt: new Date().toISOString(),
-    sources: {draft: baselineSources.draft, project: baselineSources.project, production: baselineSources.production},
+    sources: {draft: baselineSources.draft ?? null, project: baselineSources.project ?? null, production: baselineSources.production ?? null},
     doc,
   };
   const path = join(rootReal, projectId, DRAFT_DIR, DRAFT_FILE);
@@ -244,9 +388,16 @@ async function persist(rootReal, projectId, version, baselineSources, doc) {
       await handle.writeFile(JSON.stringify(envelope, null, 2));
       await handle.sync();
     } finally { await handle.close(); }
+    if (ownedToken !== undefined) {
+      const lock = await readLock(lockPathOf(rootReal, projectId));
+      if (lock.kind !== 'raw' || !lock.raw.includes(ownedToken)) {
+        fail(403, '另一实例正在写入该期草稿，当前实例只读。', WRITE_LOCKED);
+      }
+    }
     await rename(tmp, path);
   } catch (err) {
-    await unlink(tmp).catch(() => {});
+    await unlinkQuiet(tmp, '草稿临时文件清理');
+    if (err instanceof WorkbenchDraftError) throw err;
     if (err.code === 'EACCES' || err.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
     console.error('草稿写入失败：', err.code ?? err.name); // 只留服务端日志排障，不回传给客户端
     fail(503, '草稿保存失败，原草稿保持不变，请稍后重试。');
@@ -254,61 +405,108 @@ async function persist(rootReal, projectId, version, baselineSources, doc) {
   return envelope;
 }
 
-async function saveJob(store, rootReal, projectId, {baseVersion, sources, doc}) {
-  if (!await ensureLock(store, rootReal, projectId)) fail(403, '另一实例正在写入该期草稿，当前实例只读。', WRITE_LOCKED);
+async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc}) {
+  const dirState = await checkDirWritable(rootReal, projectId);
+  if (dirState === 'missing') fail(400, '该期没有制作目录，无法保存草稿。');
+  if (dirState === 'unsafe') {
+    fail(403, '制作目录是符号链接，已按只读降级，拒绝写入。', {writable: {enabled: false, reason: 'draft_dir_unsafe'}});
+  }
+  if (!await verifyLockOwnership(store, rootReal, projectId)) fail(403, '另一实例正在写入该期草稿，当前实例只读。', WRITE_LOCKED);
   const state = await readState(rootReal, projectId);
   if (state.corrupt) fail(409, '草稿文件无法解析，为防覆盖请人工处理后再保存。', {currentVersion: null});
+  if (state.draftUnsafe) fail(409, '草稿文件路径是符号链接，已按只读降级，请人工处理。', {currentVersion: null});
   if (state.draft) {
-    if (baseVersion !== state.draft.version) {
+    if (baseRevision !== state.draft.version) {
       fail(409, '草稿已被其他窗口保存，请刷新后基于新版本修改。',
         {currentVersion: state.draft.version, sources: state.sources});
     }
     assertSameSources(state.draft.sources, state.sources, state.draft.version);
     checkGroundShots(state.draft.doc.shots, doc, true);
-    const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc);
+    const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId));
     return {draft: envelope.doc, version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
   }
-  if (baseVersion !== 0) {
-    fail(409, '尚无草稿：请以 baseVersion 0 首存。', {currentVersion: 0, sources: state.sources});
+  if (baseRevision !== 0) {
+    fail(409, '尚无草稿：请以 baseRevision 0 首存。', {currentVersion: 0, sources: state.sources});
   }
   assertSameSources(sources, state.sources, 0);
   // 首存的镜头集合以服务端重建为准；缺号、重号的分镜过不了校验，保持只读。
   try { validateDoc({projectId, shots: state.storyboard.shots, warnings: state.storyboard.warnings}); }
   catch (err) { fail(400, `当前分镜不能保存草稿（缺号、重号保持只读）：${err.message}`); }
   checkGroundShots(state.storyboard.shots, doc, false);
-  const envelope = await persist(rootReal, projectId, 1, state.sources, doc);
+  const envelope = await persist(rootReal, projectId, 1, state.sources, doc, store.heldLocks.get(projectId));
   return {draft: envelope.doc, version: 1, sources: state.sources, writable: {enabled: true, reason: null}};
 }
 
-async function unlockJob(store, rootReal, projectId, {shotId, baseVersion}) {
-  if (!await ensureLock(store, rootReal, projectId)) fail(403, '另一实例正在写入该期草稿，当前实例只读。', WRITE_LOCKED);
+async function unlockJob(store, rootReal, projectId, {shotId, baseRevision}) {
+  const dirState = await checkDirWritable(rootReal, projectId);
+  if (dirState === 'missing') fail(400, '该期没有制作目录，无法保存草稿。');
+  if (dirState === 'unsafe') {
+    fail(403, '制作目录是符号链接，已按只读降级，拒绝写入。', {writable: {enabled: false, reason: 'draft_dir_unsafe'}});
+  }
+  if (!await verifyLockOwnership(store, rootReal, projectId)) fail(403, '另一实例正在写入该期草稿，当前实例只读。', WRITE_LOCKED);
   const state = await readState(rootReal, projectId);
   if (state.corrupt) fail(409, '草稿文件无法解析，为防覆盖请人工处理后再操作。', {currentVersion: null});
+  if (state.draftUnsafe) fail(409, '草稿文件路径是符号链接，已按只读降级，请人工处理。', {currentVersion: null});
   if (!state.draft) fail(400, '尚无草稿，没有可解锁的分镜。');
-  if (baseVersion !== state.draft.version) {
+  if (baseRevision !== state.draft.version) {
     fail(409, '草稿已被其他窗口保存，请刷新后重试解锁。',
       {currentVersion: state.draft.version, sources: state.sources});
   }
+  assertSameSources(state.draft.sources, state.sources, state.draft.version);
   const index = state.draft.doc.shots.findIndex(shot => shot.id === shotId);
   if (index === -1) fail(400, `分镜不存在：${shotId}`);
   if (!state.draft.doc.shots[index].locked) fail(400, `分镜 ${shotId} 本就未锁定，无需解锁。`);
   const doc = {...state.draft.doc, shots: state.draft.doc.shots.map((shot, i) => i === index ? {...shot, locked: false} : shot)};
   // 解锁只改锁状态：来源指纹基线原样保留，后续保存仍按原基线检测来源漂移。
-  const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc);
+  const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId));
   return {draft: envelope.doc, version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
+}
+
+function writableFor(lockView, state, drift, saveable) {
+  if (!lockView.enabled) return lockView; // write_disabled / write_locked
+  if (state.dirState === 'missing') return {enabled: false, reason: 'draft_dir_missing'};
+  if (state.dirState === 'unsafe') return {enabled: false, reason: 'draft_dir_unsafe'};
+  if (state.draftUnsafe) return {enabled: false, reason: 'draft_unsafe'};
+  if (state.corrupt) return {enabled: false, reason: 'draft_unreadable'};
+  if (drift) return {enabled: false, reason: 'source_drift'};
+  if (!saveable) return {enabled: false, reason: 'storyboard_readonly'};
+  return {enabled: true, reason: null};
 }
 
 async function getDraftHandler(store, rootReal, projectId, knownProject) {
   if (!knownProject) return {status: 404, body: {error: '项目不存在。'}};
   const state = await readState(rootReal, projectId);
-  const writable = state.corrupt
-    ? {enabled: false, reason: 'draft_unreadable'}
-    : await probeWritable(store, rootReal, projectId);
-  if (state.draft) return {status: 200, body: {draft: state.draft.doc, version: state.draft.version, sources: state.sources, writable}};
-  if (state.corrupt) {
-    return {status: 404, body: {error: '草稿文件无法解析，请人工处理后重试。', draft: null, version: null, storyboard: state.storyboard, sources: state.sources, writable}};
+  const drift = state.draft ? !sourcesEqual(state.draft.sources, state.sources) : false;
+  let saveable = true;
+  if (!state.draft && state.dirState === 'ok') {
+    try { validateDoc({projectId, shots: state.storyboard.shots, warnings: state.storyboard.warnings}); }
+    catch { saveable = false; }
   }
-  return {status: 404, body: {error: '尚无草稿。', draft: null, version: 0, storyboard: state.storyboard, sources: state.sources, writable}};
+  const lockView = await probeWritable(store, rootReal, projectId);
+  const writable = writableFor(lockView, state, drift, saveable);
+  const conflict = drift ? {kind: 'source_drift', baseline: state.draft.sources} : null;
+  if (state.draft) {
+    return {status: 200, body: {
+      draft: state.draft.doc, version: state.draft.version, sources: state.sources,
+      storyboard: state.storyboard, conflict, writable,
+    }};
+  }
+  if (state.draftUnsafe) {
+    return {status: 404, body: {
+      error: '草稿文件路径是符号链接，已按只读降级，请人工处理。',
+      draft: null, version: null, storyboard: state.storyboard, sources: state.sources, conflict, writable,
+    }};
+  }
+  if (state.corrupt) {
+    return {status: 404, body: {
+      error: '草稿文件无法解析，请人工处理后重试。',
+      draft: null, version: null, storyboard: state.storyboard, sources: state.sources, conflict, writable,
+    }};
+  }
+  return {status: 404, body: {
+    error: '尚无草稿。',
+    draft: null, version: 0, storyboard: state.storyboard, sources: state.sources, conflict: null, writable,
+  }};
 }
 
 async function putDraftHandler(req, store, rootReal, projectId, knownProject) {
@@ -322,39 +520,30 @@ async function putDraftHandler(req, store, rootReal, projectId, knownProject) {
   if (!knownProject) return {status: 404, body: {error: '项目不存在。'}}; // 未知名目不读请求体
   const body = await readJsonBody(req);
   if (!object(body)) fail(400, '请求参数无效：请求体必须是 JSON 对象。');
-  for (const key of Object.keys(body)) if (!PUT_FIELDS.includes(key)) fail(400, `请求含未知字段：${key}`);
-  const baseVersion = parseBaseVersion(body.baseVersion);
+  // 解锁是独立 PUT 命令：{action:'unlock', shotId, confirmed, baseRevision}，不与 doc 打包
+  if (body.action !== undefined) {
+    if (body.action !== 'unlock') fail(400, `不支持的 action：${String(body.action)}（仅支持 unlock）`);
+    for (const key of Object.keys(body)) if (!UNLOCK_FIELDS.includes(key)) fail(400, `请求含未知字段：${key}`);
+    const baseRevision = parseBaseRevision(body.baseRevision);
+    if (typeof body.shotId !== 'string' || !body.shotId) fail(400, 'shotId 必须是非空字符串。');
+    if (body.confirmed !== true) fail(400, '解锁需要显式确认（confirmed: true），且不能与内容改动打包。');
+    const result = await runExclusive(store, projectId, () => unlockJob(store, rootReal, projectId, {shotId: body.shotId, baseRevision}));
+    return {status: 200, body: result};
+  }
+  for (const key of Object.keys(body)) if (!SAVE_FIELDS.includes(key)) fail(400, `请求含未知字段：${key}`);
+  const baseRevision = parseBaseRevision(body.baseRevision);
   if (!object(body.doc)) fail(400, '请求参数无效：doc 必须是对象。');
   let sources;
-  if (baseVersion === 0) sources = validateSources(body.sources);
-  else if (body.sources !== undefined) fail(400, 'sources 仅在首存（baseVersion 0）时携带。');
+  if (baseRevision === 0) sources = validateSources(body.sources);
+  else if (body.sources !== undefined) fail(400, 'sources 仅在首存（baseRevision 0）时携带。');
   const doc = validateDoc(body.doc); // WorkbenchEditError 由外层统一转 400
   if (doc.projectId !== projectId) fail(400, 'doc.projectId 与项目不符，拒绝保存。');
-  return await runExclusive(store, projectId, () => saveJob(store, rootReal, projectId, {baseVersion, sources, doc}))
-    .then(result => ({status: 200, body: result}));
+  const result = await runExclusive(store, projectId, () => saveJob(store, rootReal, projectId, {baseRevision, sources, doc}));
+  return {status: 200, body: result};
 }
 
-async function unlockDraftHandler(req, store, rootReal, projectId, knownProject) {
-  if (!store.writeEnabled) {
-    return {status: 403, body: {error: '草稿写入未启用：需以 STUDIO_WORKBENCH_WRITE=1 启动服务才能操作。', writable: {enabled: false, reason: 'write_disabled'}}};
-  }
-  if (req.headers.origin !== `http://${req.headers.host}`) return {status: 403, body: {error: '解锁需要同源请求。'}};
-  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
-    return {status: 415, body: {error: '请使用 JSON。'}};
-  }
-  if (!knownProject) return {status: 404, body: {error: '项目不存在。'}}; // 未知名目不读请求体
-  const body = await readJsonBody(req);
-  if (!object(body)) fail(400, '请求参数无效：请求体必须是 JSON 对象。');
-  for (const key of Object.keys(body)) if (!UNLOCK_FIELDS.includes(key)) fail(400, `请求含未知字段：${key}`);
-  const baseVersion = parseBaseVersion(body.baseVersion);
-  if (typeof body.shotId !== 'string' || !body.shotId) fail(400, 'shotId 必须是非空字符串。');
-  if (body.confirmed !== true) fail(400, '解锁需要显式确认（confirmed: true），且不能与内容改动打包。');
-  return await runExclusive(store, projectId, () => unlockJob(store, rootReal, projectId, {shotId: body.shotId, baseVersion}))
-    .then(result => ({status: 200, body: result}));
-}
-
-function parseBaseVersion(value) {
-  if (!safeInteger(value) || value < 0) fail(400, 'baseVersion 必须是非负整数。');
+function parseBaseRevision(value) {
+  if (!safeInteger(value) || value < 0) fail(400, 'baseRevision 必须是非负整数。');
   return value;
 }
 
@@ -373,20 +562,13 @@ async function readJsonBody(req) {
   catch { fail(400, '请求不是有效的 JSON。'); }
 }
 
-// 路由入口：GET/PUT /api/projects/:id/storyboard-draft 与 POST .../storyboard-draft/unlock。
+// 路由入口：GET/PUT /api/projects/:id/storyboard-draft（含 PUT 上的 unlock 命令）。
 // workbench.mjs 已完成 Host/Origin 全局检查、项目白名单（knownProject）与断盘解析。
-export async function handleStoryboardDraft(req, store, rootReal, {projectId, action, knownProject}) {
+export async function handleStoryboardDraft(req, store, rootReal, {projectId, knownProject}) {
   try {
-    if (action === undefined) {
-      if (req.method === 'GET') return await getDraftHandler(store, rootReal, projectId, knownProject);
-      if (req.method === 'PUT') return await putDraftHandler(req, store, rootReal, projectId, knownProject);
-      return {status: 405, body: {error: '不支持的请求方法。'}, allow: 'GET, PUT'};
-    }
-    if (action === 'unlock') {
-      if (req.method !== 'POST') return {status: 405, body: {error: '不支持的请求方法。'}, allow: 'POST'};
-      return await unlockDraftHandler(req, store, rootReal, projectId, knownProject);
-    }
-    return {status: 404, body: {error: '未知路径。'}};
+    if (req.method === 'GET') return await getDraftHandler(store, rootReal, projectId, knownProject);
+    if (req.method === 'PUT') return await putDraftHandler(req, store, rootReal, projectId, knownProject);
+    return {status: 405, body: {error: '不支持的请求方法。'}, allow: 'GET, PUT'};
   } catch (err) {
     if (err instanceof WorkbenchDraftError) return {status: err.status, body: {error: err.message, ...err.extra}};
     if (err instanceof WorkbenchEditError) return {status: 400, body: {error: err.message}};
@@ -401,16 +583,26 @@ export function createDraftStore({projectsRoot, writeEnabled = false}) {
     writeEnabled,
     heldLocks: new Map(), // projectId → token
     chains: new Map(),    // projectId → 队列尾部 Promise
+    // 关闭流程用：等待全部在途/排队写结束（成败均不阻塞）
+    whenDrained() {
+      const tails = [...this.chains.values()];
+      if (!tails.length) return Promise.resolve();
+      return Promise.all(tails.map(tail => tail.then(() => {}, () => {})));
+    },
     async releaseAll() {
       let root = null;
       try { root = await realpath(this.projectsRoot); }
       catch { this.heldLocks.clear(); return; } // 根已不可达（断盘），锁文件随盘走，无从释放
       for (const [projectId, token] of [...this.heldLocks]) {
         this.heldLocks.delete(projectId);
+        const path = join(root, projectId, DRAFT_DIR, DRAFT_LOCK);
         try {
-          const current = await readFile(join(root, projectId, DRAFT_DIR, DRAFT_LOCK), 'utf8');
-          if (current.includes(token)) await unlink(join(root, projectId, DRAFT_DIR, DRAFT_LOCK));
-        } catch { /* 锁已被接管、释放或盘不可达：无需处理 */ }
+          const lock = await readLock(path);
+          if (lock.kind === 'raw' && lock.raw.includes(token)) await unlink(path);
+          else if (lock.kind === 'unsafe') console.warn('草稿写锁是符号链接，释放跳过：', 'ELOOP');
+        } catch (err) {
+          if (err.code !== 'ENOENT') console.warn('草稿写锁释放失败：', err.code);
+        }
       }
     },
   };

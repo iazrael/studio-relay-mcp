@@ -1,15 +1,20 @@
-// 工作台分镜草稿的并发与持久化验证（tools/workbench-draft.mjs，第四批 4A3）：
-// 按项目串行化后并发首存/同版两窗口只成功一个、第二实例只读、重启恢复与陈旧锁接管、
-// 写入中断保留上一版、断盘 503、关闭释放锁、原工程文件全程不变。
-// 全部使用 mkdtemp 临时目录与随机端口，不读写真实 projects/.studio，不派发生成。
+// 工作台分镜草稿的并发与持久化验证（tools/workbench-draft.mjs，第四批 4A3 返工）：
+// 按项目串行化后并发首存/同版两窗口只成功一个、第二实例只读、重启恢复与陈旧锁
+// 原子接管（rename 到监狱路径互斥）、持锁失效即停止写（不凭内存放行）、写入中断
+// 保留上一版、断盘 503、close 先停接单再排空在途写最后释放锁（幂等、无锁泄漏）。
+// 全部使用 mkdtemp 临时目录与随机端口；并发接管用两个子进程做确定性验证。
+// 不读写真实 projects/.studio，不派发生成。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createWorkbench } from '../tools/workbench.mjs';
 
+const REPO_TOOLS = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools');
 const ISSUE = '第10期-测试十';
 const DRAFT_JSON = {shots: [
   {id: 'shot-01', source: 'assets/a.mp4', start: 0, end: 4},
@@ -36,20 +41,28 @@ async function makeWorkspace(base) {
   return {projects, web};
 }
 
+// 写开关只在隔离环境里生效：进服务前设 STUDIO_WORKBENCH_WRITE，退出后恢复。
 function spawnWorkbench(projectsRoot, webRoot) {
+  const previous = process.env.STUDIO_WORKBENCH_WRITE;
+  process.env.STUDIO_WORKBENCH_WRITE = '1';
   const workbench = createWorkbench({
     projectsRoot, staticDir: webRoot, dbPath: join(projectsRoot, 'missing-test-db.sqlite'),
-    port: 0, host: '127.0.0.1', writeEnabled: true,
+    port: 0, host: '127.0.0.1',
   });
-  const closed = workbench.start().then(() => `http://127.0.0.1:${workbench.server.address().port}`);
+  const ready = workbench.start().then(() => `http://127.0.0.1:${workbench.server.address().port}`);
   return {
-    ready: closed,
-    close: () => workbench.close(),
+    ready,
+    close: async () => {
+      try { await workbench.close(); }
+      finally {
+        if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
+        else process.env.STUDIO_WORKBENCH_WRITE = previous;
+      }
+    },
   };
 }
 
-const draftUrl = (origin, id, suffix = '') =>
-  `${origin}/api/projects/${encodeURIComponent(id)}/storyboard-draft${suffix}`;
+const draftUrl = (origin, id) => `${origin}/api/projects/${encodeURIComponent(id)}/storyboard-draft`;
 const getDraft = async (origin, id) => {
   const res = await fetch(draftUrl(origin, id));
   return {status: res.status, body: await res.json()};
@@ -58,7 +71,7 @@ const putDraft = (origin, id, payload) => fetch(draftUrl(origin, id), {
   method: 'PUT', headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify(payload),
 });
 const payloadFor = (snapshotBody, narration) => ({
-  baseVersion: 0,
+  baseRevision: 0,
   sources: snapshotBody.sources,
   doc: {
     projectId: snapshotBody.storyboard.projectId,
@@ -69,29 +82,33 @@ const payloadFor = (snapshotBody, narration) => ({
     warnings: [...snapshotBody.storyboard.warnings],
   },
 });
-// 以已落盘草稿为基础的再存载荷（baseVersion>0 不带 sources 回执）
+// 以已落盘草稿为基础的再存载荷（baseRevision>0 不带 sources 回执）
 const nextPayload = (draftBody, version, narration) => ({
-  baseVersion: version,
+  baseRevision: version,
   doc: {
-    ...draftBody.draft,
+    projectId: draftBody.draft.projectId,
     shots: draftBody.draft.shots.map((shot, index) => ({
       ...shot, captionTexts: [...shot.captionTexts], referenceIds: [...shot.referenceIds],
       candidateIds: [...shot.candidateIds], narration: index === 0 ? narration : shot.narration,
     })),
+    warnings: [...draftBody.draft.warnings],
   },
 });
 const readDiskDraft = projects =>
   readFile(join(projects, ISSUE, '制作', 'workbench-draft.json'), 'utf8').then(JSON.parse);
+const lockPathOf = projects => join(projects, ISSUE, '制作', 'workbench-draft.lock');
 const noAbsolutePaths = (body, base) =>
   assert.ok(!JSON.stringify(body).includes(base), '错误响应不得包含服务器绝对路径');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('并发首存：携带同一 baseVersion 0 的多个保存只有一个成功，其余 409', async () => {
+test('并发首存：携带同一 baseRevision 0 的多个保存只有一个成功，其余 409', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-draft-race1-'));
   const {projects, web} = await makeWorkspace(base);
   const instance = spawnWorkbench(projects, web);
   const origin = await instance.ready;
   try {
     const snapshot = await getDraft(origin, ISSUE);
+    assert.equal(snapshot.status, 404);
     const racers = ['甲窗口', '乙窗口', '丙窗口'].map(narration => putDraft(origin, ISSUE, payloadFor(snapshot.body, narration)));
     const results = await Promise.all(racers.map(res => res.then(async r => ({status: r.status, body: await r.json()}))));
     const winners = results.filter(r => r.status === 200);
@@ -105,7 +122,7 @@ test('并发首存：携带同一 baseVersion 0 的多个保存只有一个成�
     assert.equal(disk.version, 1);
     assert.equal(winners[0].body.draft.shots[0].narration, disk.doc.shots[0].narration, '磁盘内容与胜者一致');
     const files = await readdir(join(projects, ISSUE, '制作'));
-    assert.deepEqual(files.filter(name => name.includes('.tmp')), [], '无临时文件残留');
+    assert.deepEqual(files.filter(name => name.includes('.tmp') || name.includes('.jail')), [], '无临时与监狱文件残留');
   } finally {
     await instance.close();
   }
@@ -114,7 +131,7 @@ test('并发首存：携带同一 baseVersion 0 的多个保存只有一个成�
   await rm(base, {recursive: true, force: true});
 });
 
-test('同版两窗口：并发携带同一 baseVersion 的再存只成功一个，败者 409 后磁盘可续存', async () => {
+test('同版两窗口：并发携带同一 baseRevision 的再存只成功一个，败者 409 后可续存', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-draft-race2-'));
   const {projects, web} = await makeWorkspace(base);
   const instance = spawnWorkbench(projects, web);
@@ -123,12 +140,12 @@ test('同版两窗口：并发携带同一 baseVersion 的再存只成功一个�
     const snapshot = await getDraft(origin, ISSUE);
     assert.equal((await putDraft(origin, ISSUE, payloadFor(snapshot.body, '基线'))).status, 200);
     const shown = await getDraft(origin, ISSUE);
-    const racers = ['甲窗口改', '乙窗口改'].map(narration => putDraft(origin, ISSUE, nextPayload(shown.body, shown.body.version, narration)));
+    const racers = ['甲窗口改', '乙窗口改'].map(narration =>
+      putDraft(origin, ISSUE, nextPayload(shown.body, shown.body.version, narration)));
     const results = await Promise.all(racers.map(res => res.then(async r => ({status: r.status, body: await r.json()}))));
     assert.deepEqual(results.map(r => r.status).sort(), [200, 409], '同版并发只成功一个');
     const loser = results.find(r => r.status === 409);
     assert.equal(loser.body.currentVersion, 2);
-    // 败者按提示重读后可基于新版本续存
     const fresh = await getDraft(origin, ISSUE);
     const retry = await putDraft(origin, ISSUE, nextPayload(fresh.body, fresh.body.version, '乙窗口改'));
     assert.equal(retry.status, 200);
@@ -162,14 +179,11 @@ test('双实例单写者：第二个实例 PUT 403 只读，前者关闭后锁�
     const readB = await getDraft(originB, ISSUE);
     assert.equal(readB.status, 200, 'B 仍可只读草稿');
     assert.deepEqual(readB.body.writable, {enabled: false, reason: 'write_locked'});
-    const unlockB = await fetch(draftUrl(originB, ISSUE, '/unlock'), {
-      method: 'POST', headers: {'Content-Type': 'application/json', Origin: originB},
-      body: JSON.stringify({shotId: 'shot-01', baseVersion: 1, confirmed: true}),
-    });
+    const unlockB = await putDraft(originB, ISSUE, {action: 'unlock', shotId: 'shot-01', confirmed: true, baseRevision: 1});
     assert.equal(unlockB.status, 403, 'B 的解锁同样 403');
 
     await first.close(); // A 关闭释放锁
-    await assert.rejects(() => readFile(join(projects, ISSUE, '制作', 'workbench-draft.lock')), '关闭后锁文件已释放');
+    await assert.rejects(() => readFile(lockPathOf(projects)), '关闭后锁文件已释放');
     const shownB = await getDraft(originB, ISSUE);
     assert.deepEqual(shownB.body.writable, {enabled: true, reason: null}, '锁释放后 B 可写');
     const retryB = await putDraft(originB, ISSUE, nextPayload(shownB.body, shownB.body.version, 'B 接管写入'));
@@ -185,7 +199,7 @@ test('双实例单写者：第二个实例 PUT 403 只读，前者关闭后锁�
 test('重启恢复：草稿跨实例持久；陈旧写锁（持有进程已死）被新实例安全接管', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-draft-restart-'));
   const {projects, web} = await makeWorkspace(base);
-  const lockPath = join(projects, ISSUE, '制作', 'workbench-draft.lock');
+  const lockPath = lockPathOf(projects);
   const first = spawnWorkbench(projects, web);
   const originA = await first.ready;
   const snapshot = await getDraft(originA, ISSUE);
@@ -242,7 +256,7 @@ test('写入中断：目录不可写时保存失败保留上一版，无临时�
     await chmod(productionDir, 0o755);
     assert.deepEqual(await readFile(join(productionDir, 'workbench-draft.json')), beforeDisk, '失败保留上一版');
     const files = await readdir(productionDir);
-    assert.deepEqual(files.filter(name => name.includes('.tmp') || name.endsWith('.tmp')), [], '无半截文件残留');
+    assert.deepEqual(files.filter(name => name.includes('.tmp') || name.includes('.jail')), [], '无半截文件残留');
     const after = await putDraft(origin, ISSUE, nextPayload(shown.body, shown.body.version, '恢复后'));
     assert.equal(after.status, 200, '恢复可写后续存成功');
     assert.equal((await after.json()).version, 2);
@@ -278,6 +292,193 @@ test('断盘：projects 根链接悬空时草稿读写都 503 提示重连', asy
     assert.equal(put.status, 503);
   } finally {
     await instance.close();
+  }
+  await rm(base, {recursive: true, force: true});
+});
+
+test('确定性并发接管：两个进程同时接管死锁，恰好一个成功，另一个只读且无残留', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-takeover-'));
+  const {projects, web} = await makeWorkspace(base);
+  const lockPath = lockPathOf(projects);
+  const deadPid = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', '']);
+    child.on('exit', () => resolve(child.pid));
+    child.on('error', reject);
+  });
+  await writeFile(lockPath, JSON.stringify({pid: deadPid, token: 'stale-lock', at: '2026-12-31T00:00:00.000Z'}));
+
+  // 子进程各自完整走 GET 快照 → PUT 首存，同时启动制造接管竞争
+  const childScript = `
+    (async () => {
+      const {createWorkbench} = await import(${JSON.stringify(pathToFileURL(join(REPO_TOOLS, 'workbench.mjs')).href)});
+      const ws = process.env.WS;
+      const wb = createWorkbench({projectsRoot: ws + '/projects', staticDir: ws + '/web',
+        dbPath: ws + '/db.sqlite', port: 0, host: '127.0.0.1'});
+      await wb.start();
+      const origin = 'http://127.0.0.1:' + wb.server.address().port;
+      const p = encodeURIComponent(process.env.ISSUE);
+      const snapshot = await (await fetch(origin + '/api/projects/' + p + '/storyboard-draft')).json();
+      const payload = {baseRevision: 0, sources: snapshot.sources, doc: {
+        projectId: snapshot.storyboard.projectId,
+        shots: snapshot.storyboard.shots.map(s => ({...s})),
+        warnings: [...snapshot.storyboard.warnings]}};
+      const res = await fetch(origin + '/api/projects/' + p + '/storyboard-draft', {
+        method: 'PUT', headers: {'Content-Type': 'application/json', Origin: origin},
+        body: JSON.stringify(payload)});
+      const body = await res.json();
+      console.log(JSON.stringify({pid: process.pid, status: res.status,
+        reason: body.writable ? body.writable.reason : null, version: body.version ?? null}));
+      // 不关闭服务：父进程要在子进程仍持锁时读取锁文件，之后由父进程终止
+    })().catch(error => { console.log(JSON.stringify({pid: process.pid, error: error.name})); process.exit(1); });
+  `;
+  const children = [1, 2].map(() => spawn(process.execPath, ['-e', childScript], {
+    env: {...process.env, STUDIO_WORKBENCH_WRITE: '1', WS: base, ISSUE},
+    stdio: ['ignore', 'pipe', 'inherit'],
+  }));
+  const killAll = () => { for (const child of children) child.kill('SIGKILL'); };
+  let reports;
+  try {
+    reports = await Promise.all(children.map(child => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('子进程超时未完成')), 30000); // 有界等待
+      let out = '';
+      child.stdout.on('data', chunk => {
+        out += chunk;
+        if (!out.includes('\n')) return;
+        clearTimeout(timer);
+        resolve(JSON.parse(out.trim().split('\n')[0]));
+      });
+      child.on('exit', code => { clearTimeout(timer); reject(new Error(`子进程提前退出：${code}`)); });
+    })));
+  } finally {
+    // 先读锁断言再终止子进程（SIGKILL 不触发释放逻辑，锁文件保持胜者内容）
+    try {
+      const winners = reports.filter(report => report.status === 200);
+      const losers = reports.filter(report => report.status === 403);
+      assert.equal(winners.length, 1, '恰好一个进程接管成功');
+      assert.equal(losers.length, 1, '另一个进程只读 403');
+      assert.equal(winners[0].version, 1);
+      assert.equal(losers[0].reason, 'write_locked');
+      const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+      assert.equal(lock.pid, winners[0].pid, '锁归胜者');
+      const disk = await readDiskDraft(projects);
+      assert.equal(disk.version, 1);
+      const files = await readdir(join(projects, ISSUE, '制作'));
+      assert.deepEqual(files.filter(name => name.includes('.tmp') || name.includes('.jail')), [], '接管不留监狱与临时文件');
+    } finally {
+      killAll();
+      await Promise.all(children.map(child => new Promise(resolve => {
+        const timer = setTimeout(resolve, 3000); // 有界等待退出
+        child.on('exit', () => { clearTimeout(timer); resolve(); });
+      })));
+    }
+  }
+  await rm(base, {recursive: true, force: true});
+});
+
+test('持锁失效即停止写：锁文件被外部替换后 PUT 403，删除后可原子重取', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-invaluelock-'));
+  const {projects, web} = await makeWorkspace(base);
+  const lockPath = lockPathOf(projects);
+  const instance = spawnWorkbench(projects, web);
+  const origin = await instance.ready;
+  try {
+    const snapshot = await getDraft(origin, ISSUE);
+    assert.equal((await putDraft(origin, ISSUE, payloadFor(snapshot.body, '持锁中'))).status, 200);
+    // 锁文件被外部换成别人的内容：不得凭内存里的 heldLocks 继续放行
+    await writeFile(lockPath, JSON.stringify({pid: process.pid, token: 'foreign-token', at: '2026-12-31T00:00:00.000Z'}));
+    const shown = await getDraft(origin, ISSUE);
+    assert.deepEqual(shown.body.writable, {enabled: false, reason: 'write_locked'}, 'GET 也不凭内存放行');
+    const blocked = await putDraft(origin, ISSUE, nextPayload(shown.body, shown.body.version, '失效后偷写'));
+    assert.equal(blocked.status, 403, '持锁失效后停止写');
+    assert.match((await blocked.json()).error, /另一实例|只读/);
+    const disk = await readDiskDraft(projects);
+    assert.equal(disk.version, 1, '失效期间磁盘不变');
+
+    // 锁被删除＝无人持有：原子重取后可继续写
+    await rm(lockPath);
+    const recovered = await getDraft(origin, ISSUE);
+    assert.deepEqual(recovered.body.writable, {enabled: true, reason: null});
+    const retry = await putDraft(origin, ISSUE, nextPayload(recovered.body, recovered.body.version, '重取后'));
+    assert.equal(retry.status, 200);
+    assert.equal((await retry.json()).version, 2);
+  } finally {
+    await instance.close();
+  }
+  await rm(base, {recursive: true, force: true});
+});
+
+test('在途关闭：close 先停接单，等在途保存结束，最后释放写锁；幂等且重启可用', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-close-'));
+  const {projects, web} = await makeWorkspace(base);
+  const instance = spawnWorkbench(projects, web);
+  const origin = await instance.ready;
+  const {port} = new URL(origin);
+  const path = draftUrl(origin, ISSUE).slice(origin.length);
+  try {
+    const snapshot = await getDraft(origin, ISSUE);
+    assert.equal((await putDraft(origin, ISSUE, payloadFor(snapshot.body, '关闭前'))).status, 200);
+
+    // 在途 PUT：先发部分请求体，让服务端停在读取阶段（有界等待确认已开始处理）
+    const payload = JSON.stringify(nextPayload((await getDraft(origin, ISSUE)).body, 1, '在途保存'));
+    let slowStatus = null;
+    let slowBody = '';
+    const slow = request({host: '127.0.0.1', port, path, method: 'PUT',
+      headers: {'Content-Type': 'application/json', Origin: origin,
+        'Content-Length': Buffer.byteLength(payload)}}, res => {
+      slowStatus = res.statusCode;
+      res.on('data', chunk => { slowBody += chunk; });
+    });
+    slow.on('error', () => {}); // 停单路径下连接可能被销毁，不作为崩溃
+    slow.write(payload.slice(0, 10));
+    await new Promise(resolve => {
+      slow.on('socket', socket => socket.on('connect', resolve));
+    });
+    await delay(100);
+
+    const closing = instance.close(); // close 先停接单：期间新请求 503 或连接被拒，绝不允许写成功
+    const during = await putDraft(origin, ISSUE, payloadFor(snapshot.body, '关闭中偷写'))
+      .then(res => res.status)
+      .catch(() => 'refused');
+    assert.ok(during === 503 || during === 'refused', `关闭期间新请求被拒（得到 ${during}）`);
+
+    slow.end(payload.slice(10)); // 补完在途保存；服务端在 server.close 等待窗口内处理
+    await new Promise(resolve => {
+      const timer = setInterval(() => { if (slowStatus !== null) { clearInterval(timer); resolve(); } }, 10);
+      setTimeout(() => { clearInterval(timer); resolve(); }, 5000); // 有界等待
+    });
+    assert.ok(slowStatus === null || [200, 503].includes(slowStatus), `在途保存结果 ${slowStatus}`);
+
+    await closing;
+    await assert.rejects(() => readFile(lockPathOf(projects)), '关闭完成后写锁已释放');
+    const disk = await readDiskDraft(projects);
+    // 在途保存要么完成（v2），要么被停单拒绝（v1），磁盘必须与响应一致
+    if (slowStatus === 200) {
+      assert.equal(disk.version, 2, '在途保存完成落盘');
+      assert.equal(disk.doc.shots[0].narration, '在途保存');
+    } else {
+      assert.equal(disk.version, 1, '在途保存被停单拒绝，磁盘保持 v1');
+    }
+    await instance.close(); // 幂等：重复调用安全
+    const afterClose = await getDraft(origin, ISSUE).then(() => 'ok', error => error.cause?.code ?? error.code ?? 'refused');
+    assert.notEqual(afterClose, 'ok', '关闭后不再受理请求');
+  } finally {
+    await instance.close();
+  }
+
+  // 重启：磁盘草稿可读，写锁已释放可继续写
+  const second = spawnWorkbench(projects, web);
+  const origin2 = await second.ready;
+  try {
+    const shown = await getDraft(origin2, ISSUE);
+    assert.equal(shown.status, 200);
+    const version = shown.body.version;
+    assert.ok(version === 1 || version === 2, `重启读到磁盘版本 ${version}`);
+    assert.deepEqual(shown.body.writable, {enabled: true, reason: null});
+    const retry = await putDraft(origin2, ISSUE, nextPayload(shown.body, version, '重启后续存'));
+    assert.equal(retry.status, 200);
+    assert.equal((await retry.json()).version, version + 1);
+  } finally {
+    await second.close();
   }
   await rm(base, {recursive: true, force: true});
 });
