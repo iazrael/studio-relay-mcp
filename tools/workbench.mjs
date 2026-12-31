@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableActions, performAction } from './workbench-actions.mjs';
+import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -623,6 +624,22 @@ async function handle(req, res, ctx) {
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }
     }
+    if (segments.length >= 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft'
+        && (segments.length === 4 || (segments.length === 5 && segments[4] === 'unlock'))) {
+      // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写接口由
+      // STUDIO_WORKBENCH_WRITE 控制默认关闭，语义见 tools/workbench-draft.mjs。
+      const id = decodeSegment(segments[2]);
+      if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
+      const allow = segments.length === 4 ? 'GET, PUT' : 'POST';
+      if (req.method !== 'GET' && req.method !== 'PUT' && req.method !== 'POST') return methodError(res, allow);
+      const rootReal = await openRoot(ctx.root);
+      const knownProject = (await listProjects(rootReal)).some(project => project.id === id.value);
+      const out = await handleStoryboardDraft(req, ctx.draft, rootReal, {
+        projectId: id.value, action: segments[4], knownProject,
+      });
+      if (out.allow) res.setHeader('Allow', out.allow);
+      return sendJson(res, out.status, out.body);
+    }
     if (req.method !== 'GET') return methodError(res, 'GET');
     if (segments.length === 2 && segments[1] === 'events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
@@ -718,6 +735,8 @@ export function createWorkbench(options = {}) {
   const dbPath = resolve(options.dbPath ?? TASK_DB_DEFAULT);
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4173;
+  // 分镜草稿写入默认关闭（4A2 提案）：显式传 writeEnabled 或设 STUDIO_WORKBENCH_WRITE=1 才挂写接口。
+  const writeEnabled = options.writeEnabled ?? process.env.STUDIO_WORKBENCH_WRITE === '1';
   const server = createServer((req, res) => {
     handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
@@ -732,10 +751,12 @@ export function createWorkbench(options = {}) {
   });
   const ctx = {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
+    draft: createDraftStore({projectsRoot: root, writeEnabled}),
     actualPort: () => server.address()?.port ?? port,
   };
+  let closing = null;
   return {
-    server, root, webDir, host, port, dbPath,
+    server, root, webDir, host, port, dbPath, writeEnabled,
     start() {
       return new Promise((done, fail) => {
         server.once('error', fail);
@@ -746,8 +767,12 @@ export function createWorkbench(options = {}) {
       });
     },
     close() {
+      // 幂等：结束事件流、释放草稿写锁后关服务；重复调用安全（重复 close 不再抛错）。
       for (const stream of ctx.eventStreams) stream.end();
-      return new Promise(done => server.close(done));
+      closing ??= Promise.resolve(ctx.draft.releaseAll())
+        .catch(err => console.error('释放草稿写锁失败：', err.name))
+        .then(() => new Promise(done => server.close(() => done())));
+      return closing;
     },
   };
 }
