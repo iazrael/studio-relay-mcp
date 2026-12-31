@@ -67,7 +67,7 @@ function makeIssue10() {
     {id: 'V05', shot: 'shot-05'}, {id: 'V06', shot: 'shot-06'}, {id: 'V07', shot: 'shot-07'},
     {id: 'V08', shot: 'shot-08'}, {id: 'V09', shot: 'shot-09'}, {id: 'V10', shot: 'shot-10'},
     {id: 'V11', shot: 'shot-11'}, {id: 'V12', shot: 'shot-12'}, {id: 'V13', shot: 'shot-13'},
-    {attempt: 1}, // 无编号无引用
+    {shot: 'shot-01'}, // 缺记录编号，不挂接
     {id: 'V99', shot: 'shot-99'}, // 引用未知镜头
   ];
   return {projectId: '第10期-测试十', draft, project, production: {videos}};
@@ -214,17 +214,39 @@ test('同记录 id 与 video_id 冲突：不挂接并告警；一致时正常挂
   ]);
 });
 
-test('同镜同编号去重：只保留一个候选；不同编号候选全部保留', () => {
+test('同镜同编号去重：只保留一个候选；无显式编号记录不挂接', () => {
   const draft = {shots: [{id: 's1', source: 'assets/a.mp4', start: 0, end: 4}]};
   const byId = buildStoryboard({projectId: 'p1', draft,
     production: {videos: [{id: 'V1', shot: 's1'}, {id: 'V1', shot: 's1'}]}});
   assert.deepEqual(byId.shots[0].candidateIds, ['V1']);
   assert.deepEqual(byId.warnings, ['视频记录重复，已去重：V1→s1']);
 
-  const byShotField = buildStoryboard({projectId: 'p1', draft,
+  const withoutIds = buildStoryboard({projectId: 'p1', draft,
     production: {videos: [{shot: 's1'}, {shot: 's1'}]}});
-  assert.deepEqual(byShotField.shots[0].candidateIds, ['s1']);
-  assert.deepEqual(byShotField.warnings, ['视频记录重复，已去重：s1']);
+  assert.deepEqual(withoutIds.shots[0].candidateIds, []);
+  assert.deepEqual(withoutIds.warnings,
+    ['视频记录缺编号：第 1 项', '视频记录缺编号：第 2 项', '无视频记录：s1']);
+});
+
+test('shot 是镜头引用不是候选编号：无显式 id/video_id 一律缺编号不挂接，attempt 无关', () => {
+  const draft = {shots: [{id: 'V01', source: 'assets/v.mp4', start: 0, end: 2}]};
+  const make = attempt => ({videos: [{shot: 'V01', start_frame: 'C01', attempt}]});
+  for (const attempt of [1, 2]) {
+    const result = buildStoryboard({projectId: 'p1', draft, production: make(attempt)});
+    assert.deepEqual(result.shots[0].candidateIds, []);
+    assert.deepEqual(result.warnings, ['视频记录缺编号：第 1 项', '无视频记录：V01']);
+  }
+});
+
+test('显式不同 video_id 的多份拍摄均保留，顺序同记录；不按 episode/shot/attempt 拼编号', () => {
+  const draft = {shots: [{id: 'V01', source: 'assets/v.mp4', start: 0, end: 2}]};
+  const production = {videos: [
+    {shot: 'V01', video_id: 'ep10-video-V01-a01', attempt: 1},
+    {shot: 'V01', video_id: 'ep10-video-V01-a02', attempt: 2},
+  ]};
+  const result = buildStoryboard({projectId: 'p1', draft, production});
+  assert.deepEqual(result.shots[0].candidateIds, ['ep10-video-V01-a01', 'ep10-video-V01-a02']);
+  assert.deepEqual(result.warnings, []);
 });
 
 test('真实结构：videos 只有 shot 编号（V01…缺 V04）、start_frame、attempt，不靠序号挂接', () => {
@@ -237,11 +259,11 @@ test('真实结构：videos 只有 shot 编号（V01…缺 V04）、start_frame�
   assert.equal(production.videos.length, 12);
   const result = buildStoryboard({projectId: '第10期-测试十', draft, production});
   assert.equal(result.shots.length, 13);
-  // V 编号与 shot-编号之间无显式映射：不按下标、数字后缀或同名猜，全部不挂接
+  // 记录无显式候选编号，shot 值是镜头引用：不按下标、数字后缀或同名猜，全部不挂接
   assert.deepEqual(result.shots.map(shot => shot.candidateIds), Array.from({length: 13}, () => []));
   assert.deepEqual(result.shots.map(shot => shot.source), draft.shots.map(shot => shot.source));
   assert.deepEqual(result.warnings, [
-    ...videoIds.map(v => `视频记录引用未知镜头：${v}`),
+    ...videoIds.map((v, i) => `视频记录缺编号：第 ${i + 1} 项`),
     ...Array.from({length: 13}, (_, i) => `无视频记录：shot-${String(i + 1).padStart(2, '0')}`),
   ]);
 });
