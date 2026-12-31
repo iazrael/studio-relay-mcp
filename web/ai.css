@@ -7,7 +7,15 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visi
 #context { background:var(--well); } #suggestions { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
 .suggestion { display:flex; flex-direction:column; gap:12px; } .suggestion strong { color:var(--accent); } .suggestion button { margin-top:auto; }
 .result-head { display:flex; justify-content:space-between; gap:16px; align-items:start; } #actions { display:flex; gap:8px; flex-wrap:wrap; }
-@media(max-width:850px) { .ai-layout { grid-template-columns:1fr; padding:16px; } #suggestions { grid-template-columns:1fr; } }
+body { height:auto; min-height:100%; }
+.topbar { padding-inline:max(32px, calc((100% - 1440px) / 2 + 32px)); }
+@media(max-width:1100px) {
+  .topbar { padding-inline:16px; }
+  .ai-layout { grid-template-columns:minmax(0,1fr); padding:16px; }
+}
+@media(max-width:739px) {
+  #suggestions { grid-template-columns:minmax(0,1fr); }
+}
 
 details { border-top:1px solid var(--hairline); padding-top:16px; } summary { cursor:pointer; } .scenario { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .suggestion--selected { border-color:var(--accent); background:var(--accent-fill); }

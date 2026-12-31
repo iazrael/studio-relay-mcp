@@ -18,6 +18,14 @@ test('模拟建议：确认上下文后展示三条差异并选择偏好', async
   await page.click('#send');
   await page.waitForSelector('.suggestion:nth-child(3)', { timeout: 10000 });
   assert.equal(await page.locator('.suggestion').count(), 3);
+  for (const width of [851, 390, 1440]) {
+    await page.setViewportSize({width, height: 800});
+    assert.ok(await page.locator('.suggestion button').first().evaluate(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      return range.getClientRects().length === 1 && document.documentElement.scrollWidth <= innerWidth;
+    }), width + 'px 下偏好按钮不折行，页面无横向溢出');
+  }
   assert.match(await page.locator('.suggestion').first().innerText(), /保留奶牛造型/);
   await page.locator('.suggestion button').first().click();
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('偏好'));
