@@ -1,0 +1,143 @@
+// 只读分镜构建（docs/实施/制作工作台.md 第四批 4A1）。输入为已解析的 draft.json、
+// project.json、production.json 对象，输出共享内存结构 {projectId, shots, warnings}。
+// 纯函数：不读文件系统、不发请求、不改输入。关联只认显式证据，禁止按下标、数字后缀
+// 或同名猜：
+// - 镜头列表 draft.shots 优先，缺失时降级 project.shots 并告警；
+// - draft 镜头与工程记录按唯一相等 id 关联，取其 source 与 flow 佐证；
+// - 视频候选按 production 记录的显式 shot 字段挂接，记录按显式 id/video_id 编号；
+// - 文件来源只采信显式 source 相对路径；显式为空记缺文件，显式不安全记来源不可用，
+//   均不再自动替换（留待人工指定）。
+// 歧义（编号重复、引用未知镜头）保留镜头并告警。字幕按时间区间相交展示，不推断旁白；
+// 无证据的文本留空、数组为空、locked 恒为 false。时间为秒：start/end 是原始时间，
+// duration 是可编辑目标时长（flow.duration_seconds 优先，否则取 end-start）。
+
+const fail = message => { throw new Error(message); };
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const textOf = value => typeof value === 'string' && value.trim().length > 0;
+const finite = value => typeof value === 'number' && Number.isFinite(value);
+// 合法时间区间：有限数、非负起点、终点严格大于起点。
+const goodSpan = (start, end) => finite(start) && finite(end) && start >= 0 && end > start;
+// 相对素材引用：拒绝绝对路径、盘符、反斜杠和 .. 路径段。
+const unsafePath = value => value.includes('\\') || /^(?:\/|[a-z]:)/i.test(value) || /(?:^|\/)\.\.(?:\/|$)/.test(value);
+
+export function buildStoryboard({projectId, draft, project, production} = {}) {
+  if (!textOf(projectId)) fail('projectId 必须为非空字符串');
+  const warnings = [];
+  const asData = (value, name) => value === undefined || value === null ? {}
+    : object(value) ? value : (warnings.push(`${name} 形态不明，已忽略`), {});
+
+  const draftData = asData(draft, 'draft');
+  const projectData = asData(project, 'project');
+  const draftShotList = Array.isArray(draftData.shots) ? draftData.shots : null;
+  const projectShotList = Array.isArray(projectData.shots) ? projectData.shots : null;
+  const degraded = draftShotList === null && projectShotList !== null;
+  const baseList = degraded ? projectShotList : draftShotList;
+  if (degraded) warnings.push('draft.shots 缺失，使用 project.shots');
+  if (draftShotList === null && projectShotList === null) warnings.push('draft.shots 与 project.shots 均缺失，分镜为空');
+
+  // 工程镜头按 id 建唯一索引；重复编号的记录不参与关联，只告警。
+  const projectById = new Map();
+  const duplicatedProjectIds = new Set();
+  if (!degraded) for (const record of projectShotList ?? []) {
+    if (!object(record)) { warnings.push('工程镜头形态不明，已忽略'); continue; }
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    if (!id) { warnings.push('工程镜头缺编号，无法关联'); continue; }
+    if (duplicatedProjectIds.has(id)) continue;
+    if (projectById.has(id)) {
+      projectById.delete(id);
+      duplicatedProjectIds.add(id);
+      warnings.push(`工程镜头编号重复：${id}`);
+      continue;
+    }
+    projectById.set(id, record);
+  }
+
+  const items = [];
+  (baseList ?? []).forEach((raw, index) => {
+    if (!object(raw)) { warnings.push(`镜头形态不明：第 ${index + 1} 项，已忽略`); return; }
+    items.push({raw, index, id: typeof raw.id === 'string' ? raw.id.trim() : ''});
+  });
+  for (const {index, id} of items) if (!id) warnings.push(`镜头缺编号：第 ${index + 1} 项`);
+  const counts = new Map();
+  for (const {id} of items) counts.set(id, (counts.get(id) ?? 0) + 1);
+  const duplicatedShotIds = new Set(items.filter(({id}) => id && counts.get(id) > 1).map(({id}) => id));
+  for (const id of duplicatedShotIds) warnings.push(`${degraded ? '工程' : ''}镜头编号重复：${id}`);
+
+  // 字幕：draft.captions 优先，缺失时降级 project.captions；形态或时间不合法的条目忽略。
+  const captionList = Array.isArray(draftData.captions) ? draftData.captions
+    : Array.isArray(projectData.captions) ? projectData.captions : [];
+  const captions = [];
+  for (const caption of captionList) {
+    if (object(caption) && typeof caption.text === 'string' && caption.text.trim() && goodSpan(caption.start, caption.end))
+      captions.push({start: caption.start, end: caption.end, text: caption.text});
+  }
+
+  const shots = items.map(({raw, index, id}) => {
+    const label = id || `第 ${index + 1} 项（缺编号）`;
+    const linked = !degraded && id && !duplicatedShotIds.has(id) ? projectById.get(id) ?? null : null;
+    const record = degraded ? raw : linked; // prompt、参考图、目标时长的证据记录
+
+    // 来源：逐级只看显式 source 键；出现显式键即定论（可用、为空、不安全），不再降级。
+    let source = null;
+    let decided = false;
+    for (const container of degraded ? [raw] : [raw, linked]) {
+      if (!object(container) || !Object.hasOwn(container, 'source')) continue;
+      const value = container.source;
+      if (typeof value !== 'string') warnings.push(`来源不可用：${label}（来源形态不明）`);
+      else if (!value.trim()) warnings.push(`缺文件：${label}（显式来源为空）`);
+      else if (unsafePath(value.trim())) warnings.push(`来源不可用：${label}（${value.trim()}）`);
+      else source = value.trim();
+      decided = true;
+      break;
+    }
+    if (!decided) warnings.push(`来源不明：${label}`);
+
+    let {start, end} = raw;
+    if (!goodSpan(start, end)) {
+      if (!degraded && object(linked) && goodSpan(linked.start, linked.end)) {
+        warnings.push(`时间异常，采用工程记录时间：${label}`);
+        ({start, end} = linked);
+      } else {
+        warnings.push(`时间异常：${label}`);
+        start = 0;
+        end = 0;
+      }
+    }
+
+    const flow = object(record?.flow) ? record.flow : null;
+    const seconds = flow?.duration_seconds;
+    const duration = finite(seconds) && seconds > 0 ? seconds : end - start;
+    const prompt = textOf(flow?.prompt) ? flow.prompt : '';
+    const referenceIds = textOf(flow?.start_frame) ? [flow.start_frame.trim()] : [];
+    const captionTexts = captions
+      .filter(caption => Math.min(end, caption.end) - Math.max(start, caption.start) > 0)
+      .map(caption => caption.text);
+    return {id, source, start, end, duration, captionTexts, narration: '', prompt, referenceIds, locked: false, candidateIds: []};
+  });
+
+  // production 记录：接受 {videos:[…]} 或顶层数组；候选按显式 shot 引用挂接。
+  let records = null;
+  if (Array.isArray(production)) records = production;
+  else if (object(production)) {
+    if (Array.isArray(production.videos)) records = production.videos;
+    else warnings.push('production.videos 缺失或形态不明');
+  } else if (production !== undefined && production !== null) warnings.push('production 形态不明，已忽略');
+  if (records) {
+    records.forEach((record, index) => {
+      if (!object(record)) { warnings.push(`视频记录形态不明：第 ${index + 1} 项，已忽略`); return; }
+      const candidateId = ['id', 'video_id'].map(key => typeof record[key] === 'string' ? record[key].trim() : '').find(Boolean) ?? '';
+      if (!candidateId) { warnings.push(`视频记录缺编号：第 ${index + 1} 项`); return; }
+      const shotRef = typeof record.shot === 'string' ? record.shot.trim() : '';
+      if (!shotRef) { warnings.push(`视频记录缺镜头引用：${candidateId}`); return; }
+      const targets = shots.filter(shot => shot.id === shotRef);
+      if (!targets.length) { warnings.push(`视频记录引用未知镜头：${candidateId}→${shotRef}`); return; }
+      if (targets.length > 1) { warnings.push(`镜头编号重复，视频记录未挂接：${candidateId}→${shotRef}`); return; }
+      targets[0].candidateIds.push(candidateId);
+    });
+    shots.forEach((shot, index) => {
+      if (!shot.candidateIds.length) warnings.push(`无视频记录：${shot.id || `第 ${index + 1} 项（缺编号）`}`);
+    });
+  }
+
+  return {projectId, shots, warnings};
+}
