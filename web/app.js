@@ -204,7 +204,12 @@ async function loadProjects() {
       return;
     }
     renderProjects();
-    if (!state.projectId) selectProject(state.projects[0].id, { initial: true });
+    if (!state.projectId) {
+      // 从分镜页返回时带 ?project=期数目录名：恢复选中该期；不带或不在列表时选最新一期
+      const wanted = new URLSearchParams(location.search).get('project');
+      const target = state.projects.some((p) => p.id === wanted) ? wanted : state.projects[0].id;
+      selectProject(target, { initial: true });
+    }
   } catch (err) {
     if (err.name === 'AbortError' || token !== projectsToken) return;
     renderProjects();
@@ -427,12 +432,22 @@ function selectProject(id, { initial = false } = {}) {
   state.version = 'all';
   renderProjects();
   $('#current-project').textContent = project.name;
+  updateStoryboardLink();
   closePreview({ immediate: true, skipFocus: true });
   if (mqNarrow.matches && !initial) {
     body.dataset.view = 'assets';
     placeSegmentedIndicator(false);
   }
   loadAssets(id);
+}
+
+/* 分镜入口：选中当期才出现，链接携带项目编号（中文按 URL 规则编码），返回时经 ?project= 还原选中 */
+function updateStoryboardLink() {
+  const link = $('#storyboard-link');
+  if (!link) return;
+  if (!state.projectId) { link.hidden = true; return; }
+  link.hidden = false;
+  link.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}`;
 }
 
 function selectAsset(id, opener) {

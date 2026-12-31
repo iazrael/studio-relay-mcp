@@ -24,13 +24,30 @@
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 3.5 9.5 8 14"/><path d="M3.5 9.5H15a5.5 5.5 0 0 1 0 11H8"/></symbol>
     <symbol id="i-image-off" viewBox="0 0 24 24"><path d="M3.5 4.5h17v13h-4"/><path d="M3.5 15.5 8 11l3.5 3"/><path d="M20.5 3.5 3.5 20.5"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M5.5 10.5v3M9.5 7v10M13.5 9v6M17.5 6.5v11"/></symbol>
   </defs>
 </svg>
 
 <header class="topbar">
+  <a class="btn btn--ghost ui-press" id="back-to-library" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>素材库</a>
   <h1 class="topbar__title">分镜制作</h1>
-  <span class="topbar__note">内存原型 · 刷新丢失 · 不写工程文件</span>
+  <span class="topbar__note" id="top-note">内存原型 · 刷新丢失 · 不写工程文件</span>
 </header>
+
+<!-- 载入失败或项目不存在时的整页兜底（真实模式） -->
+<div class="sb-loadstate" id="load-state" hidden>
+  <p class="sb-loadstate__title" id="load-state-title">分镜载入失败</p>
+  <p class="sb-loadstate__detail" id="load-state-detail"></p>
+  <div class="sb-loadstate__actions">
+    <button type="button" class="btn ui-press" id="load-retry">重试</button>
+    <a class="btn btn--ghost ui-press" id="load-back" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回素材库</a>
+  </div>
+</div>
+
+<!-- 真实模式的状态横幅：首存基线、只读原因、冲突指引（角色 status，文案随状态更新） -->
+<div class="sb-banner" id="state-banner" role="status" hidden>
+  <p class="sb-banner__text" id="banner-text"></p>
+</div>
 
 <div class="sb-shell">
   <section class="sb-list" aria-label="分镜列表">
@@ -108,11 +125,11 @@
             <button type="button" class="btn ui-press" id="move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下移</button>
           </div>
         </div>
-        <details class="sb-sim">
-          <summary>模拟冲突（仅本页内存）</summary>
-          <p class="sb-sim__hint">假装此镜在其他窗口被修改并推进一个版本，用于验证保存冲突与重读；不发生真实并发，也不写任何文件。</p>
-          <button type="button" class="btn ui-press" id="simulate-conflict">模拟其他窗口修改此镜</button>
-        </details>
+      <details class="sb-sim" id="sim-block">
+        <summary>模拟冲突（仅本页内存）</summary>
+        <p class="sb-sim__hint">假装此镜在其他窗口被修改并推进一个版本，用于验证保存冲突与重读；不发生真实并发，也不写任何文件。</p>
+        <button type="button" class="btn ui-press" id="simulate-conflict">模拟其他窗口修改此镜</button>
+      </details>
       </form>
 
       <section aria-label="与原稿差异">
@@ -126,7 +143,7 @@
         <ul class="sb-log__list" id="log-list"></ul>
       </section>
 
-      <p class="sb-memory-note">本页为内存原型：所有修改只存在于当前页面，刷新或关闭后即丢失，原稿与工程文件不会被写入。存在未保存修改时，浏览器会在离开前询问确认。</p>
+      <p class="sb-memory-note" id="memory-note">本页为内存原型：所有修改只存在于当前页面，刷新或关闭后即丢失，原稿与工程文件不会被写入。存在未保存修改时，浏览器会在离开前询问确认。</p>
     </div>
   </section>
 </div>
@@ -146,6 +163,16 @@
   <div class="sb-dialog__actions">
     <button type="button" class="btn ui-press" id="discard-cancel">继续编辑</button>
     <button type="button" class="btn btn--primary ui-press" id="discard-confirm">放弃并继续</button>
+  </div>
+</dialog>
+
+<!-- 真实模式 · 独立解锁确认：解锁是向服务端提交的独立命令，不与内容改动打包 -->
+<dialog class="sb-dialog" id="unlock-confirm" aria-labelledby="unlock-title" aria-describedby="unlock-detail">
+  <p class="sb-dialog__title" id="unlock-title">确认解锁？</p>
+  <p class="sb-dialog__detail" id="unlock-detail"></p>
+  <div class="sb-dialog__actions">
+    <button type="button" class="btn ui-press" id="unlock-cancel">取消</button>
+    <button type="button" class="btn btn--primary ui-press" id="unlock-ok">确认解锁</button>
   </div>
 </dialog>
 

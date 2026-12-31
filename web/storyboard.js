@@ -1,10 +1,13 @@
-// 分镜编辑原型页（第四批 4B1，返工第 2 轮）。数据全部来自本文件的内存样例：
-// buildStoryboard 按显式证据构建分镜，createSession/applyCommand 提供带版本与撤回的
-// 编辑会话，diffShots 计算与原稿的差异。不请求任何接口、不读写任何文件；刷新或关闭
-// 页面即还原为原稿。
-// 输入保护：切换、排序、锁定、撤回在覆盖未保存表单输入前先经 <dialog> 确认；取消或
-// 命令失败时输入、参考素材、选中与版本全部保留。表单绑定打开时的版本，他处修改后
-// 保存被拒并提示重读。beforeunload 同时检查表单输入与会话差异。
+// 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
+// - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
+//   任何文件；刷新或关闭页面即还原为原稿。保留 4B1 的输入保护、撤回屏障与模拟冲突。
+// - 真实模式（/storyboard.html?project=期数目录名）：经正式服务读写
+//   GET/PUT /api/projects/:id/storyboard-draft（契约见 tools/workbench-draft.mjs）。
+//   无假数据兜底、不显示模拟入口；素材只按显式 source 路径映射到
+//   /api/projects/:id/assets 收录的同源媒体 URL，未收录、缺失与只读原因如实显示。
+// 真实模式状态口径：磁盘持久化版本（disk.revision）与页面内存 revision 分开；首存
+// （baseRevision 0）必须回执首存时看到的 sources 指纹；409/断盘/来源漂移时保留输入，
+// 不自动覆盖、不自动重试；解锁是独立确认 + 独立服务端命令；撤回只在内存，落盘靠保存。
 
 import { buildStoryboard } from '../tools/workbench-storyboard.mjs';
 import {
@@ -80,17 +83,82 @@ const icon = href => {
 const textNode = value => document.createTextNode(value);
 const arrayEq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+// ── 模式与请求 ────────────────────────────────────────────
+const requestedProject = new URLSearchParams(window.location.search).get('project');
+const MODE = requestedProject && requestedProject.trim() ? 'real' : 'sim';
+const PROJECT_ID = MODE === 'real' ? requestedProject.trim() : null;
+const DRAFT_URL = MODE === 'real' ? `/api/projects/${encodeURIComponent(PROJECT_ID)}/storyboard-draft` : null;
+
+class ApiError extends Error {
+  constructor(message, status, body) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+// 同源 JSON 请求：非 2xx 一律抛 ApiError（错误体是服务端中文说明，直接展示给用户）。
+async function api(url, options) {
+  let res;
+  try { res = await fetch(url, options); }
+  catch (err) {
+    if (err.name === 'AbortError') throw err;
+    throw new ApiError('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。', 0, null);
+  }
+  let body = null;
+  try { body = await res.json(); } catch { /* 非 JSON 错误体走通用提示 */ }
+  if (!res.ok) throw new ApiError(body?.error || `请求失败（HTTP ${res.status}）。`, res.status, body);
+  return body;
+}
+
+// 只读原因 → 面向人的说明（与服务端 writable.reason 对应）。
+const READONLY_REASONS = {
+  write_disabled: '服务未开启草稿写入（需以 STUDIO_WORKBENCH_WRITE=1 启动服务），当前只能浏览与核对。',
+  write_locked: '另一服务实例持有该期写锁，当前实例按只读处理。',
+  steal_mutex_stale: '草稿接管互斥锁存在残留：为避免并发覆盖已按只读处理，请人工核对当期制作目录下的 workbench-draft.lock.steal，确认无误后删除再重试。',
+  draft_dir_missing: '当期没有制作目录，无法读取或保存草稿。',
+  draft_dir_unsafe: '制作目录是符号链接或不是目录，已按只读降级。',
+  draft_unsafe: '草稿文件路径是符号链接，已按只读降级，请人工处理。',
+  draft_unreadable: '草稿文件无法解析：为防止覆盖已按只读处理，请人工核对后再保存。',
+  source_drift: '工程来源文件已变化，草稿转为只读冲突：请人工比较旧草稿与最新来源；刷新或重试都不会恢复保存，服务不会自动覆盖或改基线。',
+  storyboard_readonly: '当前分镜缺号或重号，按只读处理，不能保存草稿。',
+  unknown: '当前状态未知，按只读处理。',
+};
+
 const state = {
   session: null, originalDoc: null, selectedId: null, refs: [],
   sourceHints: new Map(), formRevision: 0, simCount: 0,
+  // 真实模式：disk.revision 是磁盘持久化版本（0=尚无草稿），disk.doc 是最近一次落盘内容
+  disk: { revision: null, doc: null, sources: null },
+  writable: { enabled: false, reason: 'unknown' },
+  lastConflict: null,
+  rereadHinted: false,
+  assets: new Map(), assetsReady: false,
+  saving: false,
 };
-const currentShot = () => state.session.doc.shots.find(shot => shot.id === state.selectedId) ?? null;
-const currentIndex = () => state.session.doc.shots.findIndex(shot => shot.id === state.selectedId);
+const currentShot = () => state.session?.doc.shots.find(shot => shot.id === state.selectedId) ?? null;
+const currentIndex = () => state.session?.doc.shots.findIndex(shot => shot.id === state.selectedId) ?? -1;
 const sourceHint = shot => shot.source === null ? state.sourceHints.get(shot.id) ?? '来源缺失' : null;
+// 与落盘内容比对的基线：真实模式用最近一次落盘草稿；首存基线与模拟模式用载入原稿。
+const baselineShots = () => (MODE === 'real' && state.disk.doc ? state.disk.doc.shots : state.originalDoc?.shots) ?? [];
 const isModified = shot => {
-  const original = state.originalDoc.shots.find(item => item.id === shot.id);
+  const original = baselineShots().find(item => item.id === shot.id);
   return Boolean(original) && !sameFingerprint(shotFingerprint(original), shotFingerprint(shot));
 };
+// 会话相对落盘还有多少处未保存；首存前整份草稿都算未落盘。
+function unsavedDiffCount() {
+  if (MODE !== 'real' || !state.session) return 0;
+  if (!state.disk.doc) return state.disk.revision === 0 ? 1 : 0;
+  return diffShots(state.disk.doc.shots, state.session.doc.shots).length;
+}
+function needPersist() {
+  if (MODE !== 'real' || !state.session) return false;
+  if (!state.writable.enabled) return false;
+  return unsavedDiffCount() > 0;
+}
+// 显式路径映射：工程文件的 source 相对「制作/」目录，素材接口的 path 相对当期目录，
+// 因此仅当 path 恰为「制作/」+ source 时才算已收录，不做任何名称猜测。
+const assetOf = shot => (shot.source ? state.assets.get(`制作/${shot.source}`) ?? null : null);
 
 // 样例画面：无来源镜头返回 null（缺失态）。
 function shotArt(shot) {
@@ -105,10 +173,44 @@ function shotArt(shot) {
   return svg;
 }
 
-function init() {
-  const built = buildStoryboard(SAMPLE);
-  // 每镜的来源缺失文案只认载入告警，不做二次推断。
-  for (const warning of built.warnings) {
+// 真实模式缩略图：按显式 source 路径取已收录素材；未收录/解码失败返回缺失态。
+function markThumbMissing(thumb, label) {
+  if (!thumb || thumb.classList.contains('sb-thumb--missing')) return;
+  thumb.classList.add('sb-thumb--missing');
+  thumb.replaceChildren(icon('#i-image-off'), el('span', 'visually-hidden', label));
+}
+function shotThumbReal(shot) {
+  const asset = assetOf(shot);
+  if (!asset) return null;
+  if (asset.kind === 'image') {
+    const img = document.createElement('img');
+    img.src = asset.url;
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.addEventListener('error', () => markThumbMissing(img.parentElement, '素材无法解码'));
+    return img;
+  }
+  if (asset.kind === 'video') {
+    const video = document.createElement('video');
+    video.src = `${asset.url}#t=0.1`;
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.tabIndex = -1;
+    video.setAttribute('aria-hidden', 'true');
+    video.addEventListener('error', () => markThumbMissing(video.parentElement, '素材无法解码'));
+    return video;
+  }
+  const box = el('span', 'sb-thumb--audio');
+  box.append(icon('#i-audio'), el('span', 'visually-hidden', '音频素材'));
+  return box;
+}
+
+function parseSourceHints(warnings) {
+  // 每镜的来源缺失文案只认载入告警，不做二次推断；重读时整表重建，不留旧值。
+  state.sourceHints = new Map();
+  for (const warning of warnings) {
     for (const kind of ['缺文件', '来源不明', '来源不可用']) {
       if (warning.startsWith(`${kind}：`)) {
         const id = warning.slice(kind.length + 1).split('（')[0].trim();
@@ -117,22 +219,130 @@ function init() {
       }
     }
   }
+}
+
+// ── 载入（模拟 / 真实）────────────────────────────────────
+function init() {
+  const built = buildStoryboard(SAMPLE);
+  parseSourceHints(built.warnings);
   state.session = createSession({ projectId: built.projectId, shots: built.shots, warnings: [...built.warnings] });
   state.originalDoc = state.session.doc; // 会话对象不可变：版本 0 的 doc 即原稿
   state.selectedId = state.session.doc.shots[0]?.id ?? null;
   state.formRevision = state.session.revision;
-  bind();
   renderAll();
+}
+
+// 真实模式：把 GET 结果落到会话与落盘基线。200=已有草稿；404+version 0=首存基线；
+// 404+version null=草稿损坏或路径不安全（只读展示，可写性由 writable 说明）。
+function applyDraftResponse(body) {
+  const storyboard = body?.storyboard;
+  if (!storyboard || !Array.isArray(storyboard.shots)) {
+    throw new Error(body?.error ?? '服务响应缺少分镜快照。');
+  }
+  let session;
+  try {
+    // 有草稿时编辑基于草稿内容（含锁定与已保存修改）；无草稿时基于服务端重建快照。
+    // 告警一律用服务端按当前来源重建的口径，反映最新来源状态。
+    const shots = body.draft ? body.draft.shots : storyboard.shots;
+    session = createSession({ projectId: storyboard.projectId, shots, warnings: [...(storyboard.warnings ?? [])] });
+  } catch (err) {
+    throw new Error(`服务端分镜无法进入编辑（${err.message}）。`);
+  }
+  parseSourceHints(storyboard.warnings ?? []);
+  state.session = session;
+  state.originalDoc = session.doc;
+  state.selectedId = session.doc.shots[0]?.id ?? null;
+  state.formRevision = session.revision;
+  if (body.draft) {
+    state.disk = { revision: body.version, doc: body.draft, sources: null };
+  } else if (body.version === 0) {
+    state.disk = { revision: 0, doc: null, sources: body.sources ?? null };
+  } else {
+    state.disk = { revision: null, doc: null, sources: null };
+  }
+  state.writable = body.writable ?? { enabled: false, reason: 'unknown' };
+  state.lastConflict = null;
+  state.rereadHinted = false;
+}
+
+function applyModeChrome() {
+  $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
+  $('sim-block').hidden = true;
+  $('memory-note').textContent = '修改保存到当期制作目录的独立草稿 workbench-draft.json；draft.json、project.json、production.json、媒体与发布文件不会被写入。有未落盘修改时，浏览器会在离开前询问确认。';
+  $('top-note').textContent = state.writable.enabled ? '草稿写入已开启 · 保存到当期制作目录' : '只读浏览 · 写入未开启或不可用';
+}
+
+function showLoadError(title, detail) {
+  document.querySelector('.sb-shell').hidden = true;
+  document.querySelector('.sb-statusbar').hidden = true;
+  $('state-banner').hidden = true;
+  $('top-note').textContent = MODE === 'real' ? '载入失败 · 内容未展示' : $('top-note').textContent;
+  $('load-state-title').textContent = title;
+  $('load-state-detail').textContent = detail;
+  $('load-state').hidden = false;
+}
+function hideLoadError() {
+  $('load-state').hidden = true;
+  document.querySelector('.sb-shell').hidden = false;
+  document.querySelector('.sb-statusbar').hidden = false;
+}
+
+async function initReal() {
+  hideLoadError();
+  announce('正在载入分镜…');
+  let body;
+  try { body = await api(DRAFT_URL); }
+  catch (err) {
+    // 404 但附服务端快照：尚无草稿（首存基线）或草稿损坏/路径不安全，快照仍可只读展示
+    if (err.status === 404 && err.body?.storyboard) body = err.body;
+    else {
+      return showLoadError(err.status === 404 ? '项目不存在' : '分镜载入失败',
+        `${err.message}${err.status === 404 ? '请从素材库重新进入当期分镜。' : '请检查服务与外接盘连接后点击「重试」。'}`);
+    }
+  }
+  try { applyDraftResponse(body); }
+  catch (err) { return showLoadError('分镜载入失败', `${err.message}`); }
+  applyModeChrome();
+  renderAll();
+  announce(state.disk.doc
+    ? `已载入落盘版本 ${state.disk.revision}。`
+    : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
+  void loadAssets();
+}
+
+// 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
+async function loadAssets() {
+  try {
+    const body = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`);
+    state.assets = new Map((Array.isArray(body.assets) ? body.assets : []).map(asset => [asset.path, asset]));
+    state.assetsReady = true;
+  } catch {
+    state.assets = new Map();
+    state.assetsReady = false;
+  }
+  refreshMedia();
+}
+
+// 素材到达后只刷媒体相关区域，不重绘表单（避免清掉用户正在输入的内容）。
+function refreshMedia() {
+  if (!state.session) return;
+  renderList();
+  const shot = currentShot();
+  if (shot) {
+    renderMedia(shot);
+    renderMeta(shot);
+  }
 }
 
 // ── 事件 ──────────────────────────────────────────────────
 let discardResolve = null;
-// 覆盖表单输入的操作前确认：脏表单弹 <dialog>，确认=放弃输入继续，取消=一切不变。
-function confirmDiscard(actionLabel) {
-  if (!formDirty()) return Promise.resolve(true);
+// 覆盖未保存输入/未落盘修改的操作前确认：脏时弹 <dialog>，确认=放弃继续，取消=一切不变。
+// force=即使表单不脏也确认（用于会话里有未落盘修改的场景）。
+function confirmDiscard(actionLabel, detail, force = false) {
+  if (!force && !formDirty()) return Promise.resolve(true);
   return new Promise(resolve => {
     discardResolve = resolve;
-    $('discard-detail').textContent = `${actionLabel}会用最新会话内容重绘表单，当前镜头未保存的表单输入将放弃。`;
+    $('discard-detail').textContent = detail ?? `${actionLabel}会用最新会话内容重绘表单，当前镜头未保存的表单输入将放弃。`;
     $('discard').showModal();
   });
 }
@@ -141,6 +351,23 @@ function settleDiscard(value) {
   const resolve = discardResolve;
   discardResolve = null;
   $('discard').close();
+  resolve(value);
+}
+
+// 真实模式 · 独立解锁确认：解锁是向服务端提交的独立命令，立即落盘新版本。
+let unlockResolve = null;
+function confirmUnlock(shotId) {
+  return new Promise(resolve => {
+    unlockResolve = resolve;
+    $('unlock-detail').textContent = `将向服务端提交独立解锁命令，立即解除分镜 ${shotId} 的锁定并保存为新版本。解锁不能通过撤回恢复；如需重新锁定，请之后再执行锁定并保存。`;
+    $('unlock-confirm').showModal();
+  });
+}
+function settleUnlock(value) {
+  if (!unlockResolve) return;
+  const resolve = unlockResolve;
+  unlockResolve = null;
+  $('unlock-confirm').close();
   resolve(value);
 }
 
@@ -167,18 +394,29 @@ function bind() {
   $('discard-confirm').addEventListener('click', () => settleDiscard(true));
   $('discard-cancel').addEventListener('click', () => settleDiscard(false));
   $('discard').addEventListener('cancel', event => { event.preventDefault(); settleDiscard(false); });
+  $('unlock-ok').addEventListener('click', () => settleUnlock(true));
+  $('unlock-cancel').addEventListener('click', () => settleUnlock(false));
+  $('unlock-confirm').addEventListener('cancel', event => { event.preventDefault(); settleUnlock(false); });
   $('reread').addEventListener('click', () => {
+    if (MODE === 'real') return void rereadReal();
     renderAll(); // renderForm 同步最新值并把表单重新绑定到当前版本
     announce('已重读最新版本：表单已同步，未保存的输入已放弃。');
   });
+  $('load-retry').addEventListener('click', () => {
+    if (MODE === 'real') void initReal();
+  });
   $('simulate-conflict').addEventListener('click', onSimulateConflict);
   $('undo').addEventListener('click', async () => {
-    if (state.session.history.length === 0) return;
+    if (!state.session || state.session.history.length === 0) return;
     if (!(await confirmDiscard('撤回'))) return;
-    run({ type: 'undo', baseRevision: state.session.revision }, applied => `已撤回：${applied.undone}。`);
+    run({ type: 'undo', baseRevision: state.session.revision }, applied =>
+      MODE === 'real' ? `已撤回：${applied.undone}（仅内存，点「保存修改」落盘）。` : `已撤回：${applied.undone}。`);
   });
   window.addEventListener('beforeunload', event => {
-    const dirty = formDirty() || diffShots(state.originalDoc.shots, state.session.doc.shots).length > 0;
+    if (!state.session) return;
+    const dirty = MODE === 'real'
+      ? state.saving || formDirty() || unsavedDiffCount() > 0
+      : formDirty() || diffShots(state.originalDoc.shots, state.session.doc.shots).length > 0;
     if (dirty) {
       event.preventDefault();
       event.returnValue = '';
@@ -217,11 +455,14 @@ function formDirty() {
 
 function onSave(event) {
   event.preventDefault();
+  if (state.saving) return;
   clearFormError();
   const shot = currentShot();
   if (!shot) return;
-  if (shot.locked) { showFormError('分镜已锁定：需显式解锁后才能编辑。'); return; }
-  // 表单绑定打开时版本：他处修改推进版本后拒绝保存，输入保留，提示重读。
+  // 锁定镜头不能改字段；但真实模式下锁定本身要经「保存修改」落盘，无新输入时允许保存。
+  if (shot.locked && formDirty()) { showFormError('分镜已锁定：需显式解锁后才能编辑。'); return; }
+  if (MODE === 'real' && !state.writable.enabled) { showFormError('当前只读，保存已停用。'); return; }
+  // 表单绑定打开时版本：他处修改后拒绝保存，输入保留，提示重读。
   if (state.session.revision !== state.formRevision) {
     showFormError(`此镜在表单打开后又有新修改（表单基于版本 ${state.formRevision}，当前版本 ${state.session.revision}）。当前输入已保留，请核对后点击「重读最新」再保存。`);
     return;
@@ -246,7 +487,10 @@ function onSave(event) {
   if (prompt !== shot.prompt) changes.push(['prompt', prompt]);
   if (durRaw !== '' && duration !== shot.duration) changes.push(['duration', duration]);
   if (!arrayEq(state.refs, shot.referenceIds)) changes.push(['referenceIds', [...state.refs]]);
-  if (!changes.length) { announce('表单与当前值一致，没有需要保存的修改。'); return; }
+  if (!changes.length && !needPersist()) {
+    announce(MODE === 'real' ? '表单与已落盘内容一致，没有需要保存的修改。' : '表单与当前值一致，没有需要保存的修改。');
+    return;
+  }
   // 客户端先校验再逐条下发；每条命令都基于上一条的最新版本。失败时不重绘，输入保留。
   let session = state.session;
   try {
@@ -258,18 +502,112 @@ function onSave(event) {
     return;
   }
   state.session = session;
-  announce(`已保存分镜 ${shot.id} 的修改：${changes.map(([field]) => FIELD_LABELS[field]).join('、')}。`);
-  renderAll();
+  if (MODE === 'sim') {
+    announce(`已保存分镜 ${shot.id} 的修改：${changes.map(([field]) => FIELD_LABELS[field]).join('、')}。`);
+    renderAll();
+    return;
+  }
+  const labels = changes.map(([field]) => FIELD_LABELS[field]).join('、');
+  void persist(changes.length ? `已保存分镜 ${shot.id} 的修改：${labels}，` : '已保存未落盘修改，');
+}
+
+// 真实模式 · 保存落盘：PUT 携带磁盘持久化版本 baseRevision；首存额外回执 sources 指纹。
+// 失败一律保留输入与内存修改，不自动覆盖、不自动重试。
+async function persist(baseNote) {
+  const payload = { baseRevision: state.disk.revision, doc: state.session.doc };
+  if (state.disk.revision === 0) payload.sources = state.disk.sources; // 首存回执
+  state.saving = true;
+  $('save').disabled = true;
+  renderStatus();
+  announce('正在保存…');
+  try {
+    const body = await api(DRAFT_URL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    state.disk.revision = body.version;
+    state.disk.doc = body.draft;
+    state.writable = body.writable ?? state.writable;
+    state.lastConflict = null;
+    state.rereadHinted = false;
+    announce(`${baseNote}已落盘为版本 ${body.version}。`);
+    renderAll();
+  } catch (err) {
+    // 服务端在错误体里带回最新可写状态（如 write_locked）时合并展示，不让横幅停留在旧状态
+    if (err.body?.writable) state.writable = err.body.writable;
+    if (err.status === 409) {
+      state.lastConflict = { message: err.message, currentVersion: err.body?.currentVersion ?? null };
+      announce(`保存被拒：${err.message} 本页输入与未落盘修改已保留，不会自动覆盖或自动重试；请点击「重读最新」以服务端版本为准，或人工比对后再操作。`, true);
+    } else {
+      announce(`保存未完成：${err.message} 本页输入与未落盘修改已保留，未自动重试；请检查服务与磁盘后再次点击「保存修改」。`, true);
+    }
+    renderExceptForm();
+  } finally {
+    state.saving = false;
+    $('save').disabled = false;
+    renderStatus();
+  }
 }
 
 function onToggleLock() {
   const shot = currentShot();
   if (!shot) return;
+  if (MODE === 'real') {
+    if (shot.locked) {
+      // 解锁走独立流程：先保护表单输入，再独立确认，最后单独向服务端提交解锁命令。
+      void (async () => {
+        if (!(await confirmDiscard('解锁'))) return;
+        if (!(await confirmUnlock(shot.id))) return;
+        await serverUnlock(shot.id);
+      })();
+      return;
+    }
+    void confirmDiscard('锁定').then(ok => {
+      if (!ok) return;
+      run({ type: 'lock', shotId: shot.id, baseRevision: state.session.revision },
+        `分镜 ${shot.id} 已锁定（未落盘：点「保存修改」写入草稿）。`);
+    });
+    return;
+  }
   void confirmDiscard('锁定切换').then(ok => {
     if (!ok) return;
     run({ type: shot.locked ? 'unlock' : 'lock', shotId: shot.id, baseRevision: state.session.revision },
       `分镜 ${shot.id} 已${shot.locked ? '解锁' : '锁定'}。`);
   });
+}
+
+// 真实模式 · 独立解锁：服务端先解锁落盘（携带磁盘持久化版本），成功后才同步内存会话。
+async function serverUnlock(shotId) {
+  try {
+    const body = await api(DRAFT_URL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'unlock', shotId, confirmed: true, baseRevision: state.disk.revision }),
+    });
+    const result = applyCommand(state.session, { type: 'unlock', shotId, baseRevision: state.session.revision });
+    state.session = result.session;
+    state.disk.revision = body.version;
+    state.disk.doc = body.draft;
+    state.writable = body.writable ?? state.writable;
+    state.lastConflict = null;
+    announce(`分镜 ${shotId} 已解锁并落盘为版本 ${body.version}。`);
+    renderAll();
+  } catch (err) {
+    if (err instanceof WorkbenchEditError) {
+      // 防御分支：磁盘已解锁但内存同步失败，本页状态不可信，给人工重读入口
+      state.rereadHinted = true;
+      announce(`解锁已在服务端完成，但本页会话同步失败：${err.message} 请「重读最新」后再编辑。`, true);
+    } else if (err.status === 409) {
+      if (err.body?.writable) state.writable = err.body.writable;
+      state.lastConflict = { message: err.message, currentVersion: err.body?.currentVersion ?? null };
+      announce(`解锁未完成：${err.message} 本页锁定状态未变，不会自动重试；请点击「重读最新」后再解锁。`, true);
+    } else {
+      if (err.body?.writable) state.writable = err.body.writable;
+      announce(`解锁未完成：${err.message} 本页锁定状态未变，请检查服务后重试。`, true);
+    }
+    renderExceptForm();
+  }
 }
 
 function onMove(direction) {
@@ -329,6 +667,32 @@ function showRefLinks(refId) {
     button.dataset.shotId = shot.id;
     li.append(button);
     list.append(li);
+  }
+}
+
+// 真实模式 · 重读：以服务端最新内容重建本页（放弃未落盘修改），先经确认。
+async function rereadReal() {
+  if (state.saving) return; // 保存进行中不接受重读，避免读到提交前快照盖掉回执
+  const dirty = formDirty() || unsavedDiffCount() > 0;
+  if (dirty && !(await confirmDiscard('重读', '重读会以服务端最新版本重建本页：未落盘的内存修改与表单输入都会放弃。', true))) return;
+  try {
+    const body = await api(DRAFT_URL);
+    applyDraftResponse(body);
+    applyModeChrome();
+    announce(`已重读服务端内容：现在基于${state.disk.doc ? `落盘版本 ${state.disk.revision}` : '首存基线（版本 0）'}，未落盘修改已放弃。`);
+    renderAll();
+    void loadAssets();
+  } catch (err) {
+    // 草稿被外部删除等 404 附快照场景：同样重建，回到首存基线或只读展示
+    if (err.status === 404 && err.body?.storyboard) {
+      applyDraftResponse(err.body);
+      applyModeChrome();
+      announce(`已重读服务端内容：${state.disk.revision === 0 ? '草稿已不存在，回到首存基线（版本 0）' : '草稿暂不可用，只读展示'}，未落盘修改已放弃。`);
+      renderAll();
+      void loadAssets();
+      return;
+    }
+    announce(`重读失败：${err.message} 本页内容未变。`, true);
   }
 }
 
@@ -397,9 +761,48 @@ function undoBlocker() {
 }
 
 // ── 渲染 ──────────────────────────────────────────────────
-function renderAll() { renderList(); renderDetail(); renderDiff(); renderLog(); renderStatus(); }
-// 冲突模拟等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动。
-function renderExceptForm() { renderList(); renderDiff(); renderLog(); renderStatus(); updateFormState(); }
+function renderAll() {
+  if (!state.session) return;
+  renderBanner();
+  renderList();
+  renderDetail();
+  renderDiff();
+  renderLog();
+  renderStatus();
+}
+// 冲突提示等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动。
+function renderExceptForm() {
+  if (!state.session) return;
+  renderBanner();
+  renderList();
+  renderDiff();
+  renderLog();
+  renderStatus();
+  updateFormState();
+}
+
+// 真实模式状态横幅：冲突指引 → 只读原因 → 首存基线说明，互斥取最要紧的一条。
+function renderBanner() {
+  const banner = $('state-banner');
+  if (MODE !== 'real' || !state.session) { banner.hidden = true; return; }
+  let kind = null;
+  let text = null;
+  if (state.lastConflict) {
+    kind = 'danger';
+    text = `保存被拒：${state.lastConflict.message}${state.lastConflict.currentVersion != null ? ` 服务端当前版本 ${state.lastConflict.currentVersion}。` : ' '}本页输入已保留，不会自动覆盖或重试；点击「重读最新」以服务端版本为准。`;
+  } else if (!state.writable.enabled) {
+    kind = 'danger';
+    text = `当前只读：${READONLY_REASONS[state.writable.reason] ?? READONLY_REASONS.unknown}`;
+  } else if (state.disk.doc === null && state.disk.revision === 0) {
+    kind = 'info';
+    text = '尚无草稿：以下为服务端按工程重建的分镜基线（版本 0）。首次「保存修改」会在当期制作目录创建独立草稿 workbench-draft.json；draft.json、project.json、production.json 与媒体不会被写入。';
+  }
+  banner.hidden = !text;
+  if (text) {
+    banner.className = `sb-banner sb-banner--${kind}`;
+    $('banner-text').textContent = text;
+  }
+}
 
 function renderDetail() {
   const shot = currentShot();
@@ -423,7 +826,7 @@ function renderList() {
     button.dataset.id = shot.id;
     if (shot.id === state.selectedId) button.setAttribute('aria-current', 'true');
     const thumb = el('span', 'sb-thumb');
-    const art = shotArt(shot);
+    const art = MODE === 'sim' ? shotArt(shot) : shotThumbReal(shot);
     if (art) thumb.append(art);
     else {
       thumb.classList.add('sb-thumb--missing');
@@ -461,10 +864,61 @@ const badge = ([kind, iconHref, text]) => {
   return span;
 };
 
+function mediaDecodeFail(media) {
+  if (media.classList.contains('sb-media--missing')) return;
+  media.classList.add('sb-media--missing');
+  media.replaceChildren(icon('#i-image-off'), el('span', undefined, '媒体无法解码：文件可能损坏或格式不受支持。'));
+}
+
+// 真实模式预览：按显式 source 路径映射已收录素材；未收录/解码失败如实展示原因。
+function renderMediaReal(shot, media) {
+  if (shot.source === null) {
+    media.classList.add('sb-media--missing');
+    media.append(icon('#i-image-off'), el('span', undefined, `${sourceHint(shot) ?? '来源缺失'}：没有可预览的来源文件`));
+    return;
+  }
+  const asset = assetOf(shot);
+  if (!asset) {
+    media.classList.add('sb-media--missing');
+    media.append(icon('#i-image-off'), el('span', undefined,
+      state.assetsReady ? `${shot.source} 未收录到当期素材库，无法预览` : '素材列表暂不可用，无法预览（来源见下方元信息）'));
+    return;
+  }
+  if (asset.kind === 'image') {
+    const img = document.createElement('img');
+    img.src = asset.url;
+    img.alt = `分镜 ${shot.id} 的来源画面`;
+    img.addEventListener('error', () => mediaDecodeFail(media));
+    media.append(img);
+    return;
+  }
+  if (asset.kind === 'video') {
+    const video = document.createElement('video');
+    video.src = asset.url;
+    video.controls = true;
+    video.preload = 'metadata';
+    video.playsInline = true;
+    video.addEventListener('error', () => mediaDecodeFail(media));
+    media.append(video);
+    return;
+  }
+  const wrap = el('div', 'sb-media__audio');
+  const glyph = el('div', 'sb-media__glyph');
+  glyph.append(icon('#i-audio'), el('span', undefined, asset.name));
+  const audio = document.createElement('audio');
+  audio.src = asset.url;
+  audio.controls = true;
+  audio.preload = 'metadata';
+  audio.addEventListener('error', () => mediaDecodeFail(media));
+  wrap.append(glyph, audio);
+  media.append(wrap);
+}
+
 function renderMedia(shot) {
   const media = $('media');
   media.textContent = '';
   media.className = 'sb-media';
+  if (MODE === 'real') return renderMediaReal(shot, media);
   const art = shotArt(shot);
   if (!art) {
     media.classList.add('sb-media--missing');
@@ -491,7 +945,14 @@ function renderMeta(shot) {
   addMeta('原始时间', textNode(shot.start === shot.end ? '未知' : `${shot.start} 秒 – ${shot.end} 秒`));
   addMeta('目标时长', textNode(shot.duration === 0 ? '未知（0 占位）' : `${shot.duration} 秒`));
   const hint = sourceHint(shot);
-  addMeta('来源', shot.source ? code(shot.source) : badge(['danger', '#i-alert', hint ?? '来源缺失']));
+  if (shot.source) {
+    const asset = assetOf(shot);
+    const nodes = [code(shot.source)];
+    if (!asset) nodes.push(badge(['orange', '#i-alert', state.assetsReady ? '未收录' : '素材列表不可用']));
+    addMeta('来源', ...nodes);
+  } else {
+    addMeta('来源', badge(['danger', '#i-alert', hint ?? '来源缺失']));
+  }
   addMeta('候选', shot.candidateIds.length
     ? textNode(shot.candidateIds.join('、'))
     : badge(['orange', '#i-alert', '无候选']));
@@ -542,17 +1003,19 @@ function renderForm(shot) {
   $('f-ref').value = '';
   $('ref-links').hidden = true;
   clearFormError();
-  $('reread').hidden = true;
   const locked = shot.locked;
-  $('fields').disabled = locked;
-  $('save').disabled = locked;
+  const readOnly = MODE === 'real' && !state.writable.enabled;
+  $('fields').disabled = locked || readOnly;
+  // 真实模式：锁定镜头仍可点「保存修改」把锁定落盘（改字段已被禁用）；模拟模式沿用原禁用。
+  $('save').disabled = MODE === 'sim' ? (locked || readOnly) : readOnly;
   $('lock-note').hidden = !locked;
   const lockButton = $('toggle-lock');
+  lockButton.disabled = readOnly;
   lockButton.textContent = '';
   lockButton.append(icon(locked ? '#i-unlock' : '#i-lock'), textNode(locked ? '解锁' : '锁定'));
   const index = currentIndex();
-  $('move-up').disabled = locked || index <= 0;
-  $('move-down').disabled = locked || index === state.session.doc.shots.length - 1;
+  $('move-up').disabled = locked || readOnly || index <= 0;
+  $('move-down').disabled = locked || readOnly || index === state.session.doc.shots.length - 1;
   updateFormState();
 }
 
@@ -564,18 +1027,19 @@ function updateFormState() {
     : `表单基于版本 ${state.formRevision}`;
   $('form-base').classList.toggle('sb-pill--stale', stale);
   $('form-dirty').hidden = !formDirty();
-  $('reread').hidden = !stale;
+  $('reread').hidden = MODE === 'real' ? !(stale || state.lastConflict || state.rereadHinted) : !stale;
 }
 
 function renderDiff() {
-  const changes = diffShots(state.originalDoc.shots, state.session.doc.shots);
+  const changes = diffShots(baselineShots(), state.session.doc.shots);
   const list = $('diff-list');
   list.textContent = '';
   if (!changes.length) {
-    $('diff-summary').textContent = '与原稿一致，没有修改。';
+    $('diff-summary').textContent = MODE !== 'real' ? '与原稿一致，没有修改。'
+      : state.disk.doc ? '与已落盘内容一致，没有未落盘修改。' : '与首存基线一致，尚无落盘内容。';
     return;
   }
-  $('diff-summary').textContent = `共 ${changes.length} 处，均为本页内存修改。`;
+  $('diff-summary').textContent = MODE === 'real' ? `共 ${changes.length} 处未落盘修改。` : `共 ${changes.length} 处，均为本页内存修改。`;
   for (const change of changes) list.append(el('li', undefined, change));
 }
 
@@ -595,6 +1059,8 @@ function renderLog() {
 }
 
 function renderStatus() {
+  if (!state.session) return;
+  if (MODE === 'real') return renderStatusReal();
   const { revision, history } = state.session;
   const undoable = undoableCount();
   const blocker = undoable === 0 && history.length > 0 ? undoBlocker() : null;
@@ -611,8 +1077,48 @@ function renderStatus() {
   chip.classList.toggle('sb-dirty--clean', dirty === 0);
 }
 
+// 真实模式状态栏：内存版本与磁盘持久化版本分开显示；撤回只看内存历史。
+function renderStatusReal() {
+  const { revision, history } = state.session;
+  const undoable = undoableCount();
+  const blocker = undoable === 0 && history.length > 0 ? undoBlocker() : null;
+  const rev = `内存版本 ${revision} · 落盘版本 ${state.disk.revision ?? '—'} · 可撤回 ${undoable} 步`;
+  $('revision').textContent = blocker
+    ? `${rev}（被分镜 ${blocker.shotId} 的锁定挡住，需显式解锁）`
+    : rev;
+  const undo = $('undo');
+  undo.disabled = undoable === 0 || state.saving || !state.writable.enabled;
+  undo.title = blocker ? `撤回被分镜 ${blocker.shotId} 的锁定挡住：请先对该镜显式解锁` : '';
+  const chip = $('dirty');
+  if (state.saving) {
+    chip.textContent = '正在保存…';
+    chip.classList.add('sb-dirty--dirty');
+    chip.classList.remove('sb-dirty--clean');
+    return;
+  }
+  if (state.disk.doc === null && state.disk.revision === 0) {
+    chip.textContent = '尚未保存 · 基线版本 0';
+    chip.classList.add('sb-dirty--dirty');
+    chip.classList.remove('sb-dirty--clean');
+    return;
+  }
+  if (!state.disk.doc) {
+    // 草稿损坏或路径不安全：只读展示，落盘版本未知
+    chip.textContent = '只读 · 落盘内容不可用';
+    chip.classList.add('sb-dirty--dirty');
+    chip.classList.remove('sb-dirty--clean');
+    return;
+  }
+  const dirty = diffShots(state.disk.doc.shots, state.session.doc.shots).length;
+  chip.textContent = dirty ? `未落盘 ${dirty} 处` : `已落盘版本 ${state.disk.revision}`;
+  chip.classList.toggle('sb-dirty--dirty', dirty > 0);
+  chip.classList.toggle('sb-dirty--clean', dirty === 0);
+}
+
 try {
-  init();
+  bind();
+  if (MODE === 'sim') init();
+  else void initReal();
 } catch (error) {
   const alertBox = el('p', 'sb-init-error', `分镜样例载入失败：${error.message}`);
   alertBox.setAttribute('role', 'alert');

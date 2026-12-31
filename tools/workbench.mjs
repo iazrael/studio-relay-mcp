@@ -27,11 +27,12 @@ const MEDIA_TYPES = new Map([
   ['.aac', ['audio', 'audio/aac']], ['.flac', ['audio', 'audio/flac']], ['.ogg', ['audio', 'audio/ogg']],
 ]);
 const ISSUE_RE = /^第(\d+)期-/;
-// 约定静态文件白名单：两批页面共用，其余路径一律 404。
+// 约定静态文件白名单：四批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
+  ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
 ]);
 const STATIC_TYPES = {
   'ai.html': 'text/html; charset=utf-8',
@@ -43,6 +44,19 @@ const STATIC_TYPES = {
   'tasks.html': 'text/html; charset=utf-8',
   'tasks.js': 'text/javascript; charset=utf-8',
   'tasks.css': 'text/css; charset=utf-8',
+  'storyboard.html': 'text/html; charset=utf-8',
+  'storyboard.css': 'text/css; charset=utf-8',
+  'storyboard.js': 'text/javascript; charset=utf-8',
+};
+// 分镜页直接依赖的两个浏览器纯模块（tools/ 下的只读纯函数）：按固定白名单从仓库根
+// 提供，文件名写死在此处，不开放整个 tools/ 目录，也没有路径拼接面。
+const STATIC_MODULES = new Map([
+  ['/tools/workbench-storyboard.mjs', 'tools/workbench-storyboard.mjs'],
+  ['/tools/workbench-storyboard-edit.mjs', 'tools/workbench-storyboard-edit.mjs'],
+]);
+const MODULE_TYPES = {
+  'tools/workbench-storyboard.mjs': 'text/javascript; charset=utf-8',
+  'tools/workbench-storyboard-edit.mjs': 'text/javascript; charset=utf-8',
 };
 const OFFLINE_MESSAGE = '外接盘未连接，请重新连接外接盘后刷新重试。';
 const UNKNOWN_MEDIA = '素材编号不存在或不可访问。';
@@ -570,14 +584,20 @@ async function serveMedia(req, res, rootReal, rawId) {
 }
 
 async function serveStatic(res, webDir, rawPathname, isHead) {
-  const name = STATIC_FILES.get(rawPathname);
+  let name = STATIC_FILES.get(rawPathname);
+  let base = webDir;
+  if (!name) {
+    name = STATIC_MODULES.get(rawPathname);
+    base = REPO_ROOT;
+  }
   if (!name) return sendError(res, 404, '未知路径。');
   let data;
-  try { data = await readFile(join(webDir, name)); }
+  try { data = await readFile(join(base, name)); }
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
   }
-  res.writeHead(200, { 'Content-Type': STATIC_TYPES[name], 'Content-Length': String(data.length) });
+  const type = STATIC_TYPES[name] ?? MODULE_TYPES[name];
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(data.length) });
   res.end(isHead ? undefined : data);
 }
 
@@ -721,7 +741,7 @@ async function handle(req, res, ctx) {
     const rootReal = await openRoot(ctx.root);
     return serveMedia(req, res, rootReal, segments[1]);
   }
-  if (!STATIC_FILES.has(pathname)) return sendError(res, 404, '未知路径。');
+  if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
   return serveStatic(res, ctx.webDir, pathname, isHead);
 }
