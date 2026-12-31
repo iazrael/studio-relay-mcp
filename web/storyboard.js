@@ -139,6 +139,21 @@ const state = {
   saving: false,
   busyLabel: null,
 };
+let timeline;
+if (MODE === 'sim') {
+  timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}};
+} else {
+  try {
+    const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'timeline.css'; document.head.append(link);
+    const { createTimeline } = await import('./timeline.mjs');
+    timeline = createTimeline($('timeline'), {select: async key => { await selectShot(key); return state.selectedKey === key; }});
+    $('timeline-open').hidden = false;
+  } catch (err) {
+    console.error('时间轴模块加载失败：', err);
+    timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}};
+  }
+}
+$('timeline-open').addEventListener('click', () => timeline.open());
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -276,6 +291,7 @@ function init() {
   parseSourceHints(built.warnings);
   state.session = createSession({ projectId: built.projectId, shots: built.shots, warnings: [...built.warnings] });
   state.originalDoc = state.session.doc; // 会话对象不可变：版本 0 的 doc 即原稿
+  timeline.setSource({shots: built.shots, captions: SAMPLE.draft.captions});
   state.selectedKey = state.session.doc.shots.length ? rowKeyOf(state.session.doc.shots[0], 0) : null;
   state.formRevision = state.session.revision;
   renderAll();
@@ -302,6 +318,7 @@ function applyDraftResponse(body) {
     session = { doc: { projectId: storyboard.projectId, shots: body.draft ? body.draft.shots : storyboard.shots, warnings: [...(storyboard.warnings ?? [])] }, revision: 0, history: [] };
   }
   parseSourceHints(storyboard.warnings ?? []);
+  timeline.setSource({shots: storyboard.shots, captions: []});
   state.session = session;
   state.originalDoc = session.doc;
   state.selectedKey = session.doc.shots.length ? rowKeyOf(session.doc.shots[0], 0) : null;
@@ -361,6 +378,14 @@ async function initReal() {
     ? `已载入落盘版本 ${state.disk.revision}。`
     : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
   void loadAssets();
+  void loadTimeline();
+}
+
+async function loadTimeline() {
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/timeline`);
+    timeline.setProjection(data);
+  } catch { timeline.setError('时间轴数据读取失败，请重读页面。'); }
 }
 
 // 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
@@ -374,6 +399,7 @@ async function loadAssets() {
     state.assetsReady = false;
   }
   refreshMedia();
+  timeline.setAssets(state.assets);
 }
 
 // 素材到达后只刷媒体相关区域，不重绘表单（避免清掉用户正在输入的内容）。
@@ -855,6 +881,7 @@ function renderAll() {
   renderDiff();
   renderLog();
   renderStatus();
+  timeline.update(state.session.doc.shots.map((shot, i) => ({...shot, key: rowKeyOf(shot, i)})), state.selectedKey);
 }
 // 冲突提示等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动；控件可用性
 // 仍按最新状态同步（如 403 降级只读后编辑入口立即禁用）。
@@ -867,6 +894,7 @@ function renderExceptForm() {
   renderStatus();
   syncEditingEnabled();
   updateFormState();
+  timeline.update(state.session.doc.shots.map((shot, i) => ({...shot, key: rowKeyOf(shot, i)})), state.selectedKey);
 }
 
 // 真实模式状态横幅：冲突指引 → 只读原因 → 首存基线说明，互斥取最要紧的一条。

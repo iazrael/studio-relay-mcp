@@ -14,6 +14,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableActions, performAction } from './workbench-actions.mjs';
 import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
+import { readTimeline } from './workbench-timeline.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -33,6 +34,7 @@ const STATIC_FILES = new Map([
   ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
   ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
+  ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
 ]);
 const STATIC_TYPES = {
   'ai.html': 'text/html; charset=utf-8',
@@ -47,6 +49,8 @@ const STATIC_TYPES = {
   'storyboard.html': 'text/html; charset=utf-8',
   'storyboard.css': 'text/css; charset=utf-8',
   'storyboard.js': 'text/javascript; charset=utf-8',
+  'timeline.mjs': 'text/javascript; charset=utf-8',
+  'timeline.css': 'text/css; charset=utf-8',
 };
 // 分镜页直接依赖的两个浏览器纯模块（tools/ 下的只读纯函数）：按固定白名单从仓库根
 // 提供，文件名写死在此处，不开放整个 tools/ 目录，也没有路径拼接面。
@@ -658,6 +662,13 @@ async function handle(req, res, ctx) {
       return sendJson(res, out.status, out.body);
     }
     if (req.method !== 'GET') return methodError(res, 'GET');
+    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'timeline') {
+      const id = decodeSegment(segments[2]);
+      if (!id.ok || !ISSUE_RE.test(id.value)) return sendError(res, 404, '项目不存在。');
+      const rootReal = await openRoot(ctx.root);
+      if (!(await listProjects(rootReal)).some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
+      return sendJson(res, 200, await readTimeline(rootReal, id.value));
+    }
     if (segments.length === 2 && segments[1] === 'events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });

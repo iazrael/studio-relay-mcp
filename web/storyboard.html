@@ -32,6 +32,7 @@
   <a class="btn btn--ghost ui-press" id="back-to-library" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>素材库</a>
   <h1 class="topbar__title">分镜制作</h1>
   <span class="topbar__note" id="top-note">内存原型 · 刷新丢失 · 不写工程文件</span>
+  <button type="button" class="btn ui-press" id="timeline-open" hidden>时间轴</button>
 </header>
 
 <!-- 载入失败或项目不存在时的整页兜底（真实模式） -->
@@ -148,6 +149,7 @@
   </section>
 </div>
 
+<section id="timeline" class="timeline" aria-label="时间轴" hidden></section>
 <footer class="sb-statusbar">
   <button type="button" class="btn ui-press" id="undo">
     <svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>撤回上一步
