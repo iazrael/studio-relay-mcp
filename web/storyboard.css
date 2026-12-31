@@ -112,10 +112,6 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   border: 1px solid var(--hairline); border-radius: var(--r-m);
   background: var(--well);
 }
-.sb-media::before {
-  content: ""; position: absolute; inset: 0;
-  background: var(--preview-art) center / min(56%, 300px) no-repeat;
-}
 .sb-media > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sb-media__note {
   position: absolute; left: 50%; bottom: var(--sp-3); translate: -50% 0;
@@ -130,7 +126,6 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   background: var(--danger-fill);
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
 }
-.sb-media--missing::before { content: none; }
 .sb-media--missing .icon { width: 28px; height: 28px; color: var(--danger); }
 .sb-media--missing > span {
   color: var(--danger); font-weight: 600; font-size: 13px;
