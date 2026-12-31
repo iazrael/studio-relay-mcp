@@ -48,7 +48,7 @@ async function makeWorkspace(base) {
 }
 
 async function withServer(projectsRoot, webRoot, run) {
-  const workbench = createWorkbench({ projectsRoot, staticDir: webRoot, port: 0, host: '127.0.0.1' });
+  const workbench = createWorkbench({ projectsRoot, staticDir: webRoot, dbPath: join(projectsRoot, 'missing-test-db.sqlite'), port: 0, host: '127.0.0.1' });
   await workbench.start();
   const origin = `http://127.0.0.1:${workbench.server.address().port}`;
   try {
@@ -125,7 +125,7 @@ test('素材列表：递归收录常用媒体，跳过隐藏项、符号链接�
     // 编号 URL 安全、可逆（内部定位仍带期数），且 url 就是本服务媒体路径
     for (const asset of assets) {
       assert.match(asset.id, /^[A-Za-z0-9_-]+$/);
-      assert.deepEqual(Object.keys(asset).sort(), ['bytes', 'id', 'kind', 'name', 'path', 'url']);
+      assert.deepEqual(Object.keys(asset).sort(), ['bytes', 'id', 'kind', 'name', 'path', 'taskIds', 'url']);
       assert.equal(Buffer.from(asset.id, 'base64url').toString('utf8'), `${ISSUE10}/${asset.path}`);
       assert.equal(asset.url, `/media/${asset.id}`);
     }

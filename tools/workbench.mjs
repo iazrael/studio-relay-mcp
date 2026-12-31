@@ -6,12 +6,13 @@
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
 import { createServer } from 'node:http';
-import { createReadStream, readFileSync, statSync } from 'node:fs';
+import { constants, createReadStream, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { availableActions, performAction } from './workbench-actions.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -366,7 +367,98 @@ function taskDetail(db, id) {
     result: job.state === 'complete' ? redactValue(result ?? {}) : null,
     error: job.error ? truncate(job.error, ERROR_LIMIT) : null,
     slots,
+    actions: [],
+    media: [],
   };
+}
+
+// 只为大小相符的候选文件计算指纹。缓存限本次服务，文件替换后重新计算。
+async function digestFile(path, info, cache) {
+  const key = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':');
+  const prior = cache.get(path);
+  if (prior?.key === key) return prior.digest;
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path, { flags: constants.O_RDONLY | constants.O_NOFOLLOW })) hash.update(chunk);
+  const digest = hash.digest('hex');
+  if (cache.size >= 4096) cache.clear();
+  cache.set(path, { key, digest });
+  return digest;
+}
+
+async function mediaLinks(db, ctx, rootReal, projects, taskId) {
+  const links = new Map(), byPath = new Map(), bySize = new Map();
+  for (const project of projects) for (const asset of project.assets) {
+    const file = join(rootReal, project.id, asset.path);
+    byPath.set(file, asset);
+    byPath.set(join(ctx.root, project.id, asset.path), asset);
+    if (!bySize.has(asset.bytes)) bySize.set(asset.bytes, []);
+    bySize.get(asset.bytes).push({ file, asset });
+  }
+  const jobs = db.prepare('SELECT id, state, args, result FROM jobs').all();
+  const byId = new Map(jobs.map(job => [job.id, job]));
+  const inputDir = join(dirname(ctx.dbPath), 'inputs');
+  const outputDir = join(dirname(ctx.dbPath), 'outputs');
+  const link = (id, asset, role) => {
+    const list = links.get(asset.id) ?? [];
+    if (!list.some(item => item.id === id && item.role === role)) list.push({ id, role, asset });
+    links.set(asset.id, list);
+  };
+  async function add(id, path, role, record) {
+    if (typeof path !== 'string' || !path.startsWith('/')) return;
+    const direct = byPath.get(resolve(path));
+    if (direct) return link(id, direct, role);
+    const dir = record ? outputDir : inputDir;
+    if (dirname(path) !== dir) return;
+    try {
+      let size = record?.bytes, digest = record?.sha256;
+      if (size && !bySize.has(size)) return;
+      if (!size || !/^[a-f0-9]{64}$/.test(digest ?? '')) {
+        if (!(await lstat(dir)).isDirectory()) return;
+        const info = await lstat(path);
+        if (!info.isFile() || (size && info.size !== size)) return;
+        size = info.size;
+        if (!size || !bySize.has(size)) return;
+        digest = await digestFile(path, info, ctx.digests);
+      }
+      for (const { file, asset } of bySize.get(size)) {
+        const info = await lstat(file);
+        if (info.isFile() && info.size === size && await digestFile(file, info, ctx.digests) === digest) link(id, asset, role);
+      }
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.warn('素材指纹核对失败', err.code);
+    }
+  }
+  const output = job => job?.state === 'complete' ? parseJson(job.result) : null;
+  for (const job of jobs) {
+    if (taskId && job.id !== taskId) continue;
+    const result = output(job);
+    await add(job.id, result?.path, 'result', result);
+    const args = parseJson(job.args);
+    if (!args || typeof args !== 'object') continue;
+    const refs = Array.isArray(args.references) ? args.references : [];
+    for (const name of [...refs, args.start_frame, args.end_frame]) {
+      if (typeof name === 'string' && name && !name.startsWith('.') && !/[\\/\0]/.test(name)) await add(job.id, join(inputDir, name), 'reference');
+    }
+    if (Array.isArray(args.reference_jobs)) for (const id of args.reference_jobs) {
+      const ref = output(byId.get(id));
+      await add(job.id, ref?.path, 'reference', ref);
+    }
+  }
+  return links;
+}
+
+async function taskMedia(ctx, db, id) {
+  const job = db.prepare('SELECT state, args, result FROM jobs WHERE id=?').get(id);
+  const args = parseJson(job?.args);
+  const hasRefs = args && (args.start_frame || args.end_frame || args.references?.length || args.reference_jobs?.length);
+  if (!(job?.state === 'complete' && parseJson(job.result)?.path) && !hasRefs) return [];
+  let rootReal;
+  try { rootReal = await openRoot(ctx.root); }
+  catch (err) { if (err instanceof DriveOfflineError) return []; throw err; }
+  const projects = [];
+  for (const project of await listProjects(rootReal)) projects.push({ id: project.id, assets: await scanAssets(rootReal, project.id) });
+  const links = await mediaLinks(db, ctx, rootReal, projects, id);
+  return [...links.values()].flat().filter(link => link.id === id).map(({ asset, role }) => ({ ...asset, role }));
 }
 
 // 只读镜像 tabDiagnostics：绑定槽位 + 挂起原因，理由口径与 Store.tabHold 一致（不含释放动作分支）。
@@ -487,14 +579,71 @@ async function serveStatic(res, webDir, rawPathname, isHead) {
 async function handle(req, res, ctx) {
   const port = ctx.actualPort();
   if (!checkHost(req.headers.host, port)) return sendError(res, 403, '仅限本机访问。');
-  if (!checkOrigin(req.headers.origin, port)) return sendError(res, 403, '禁止跨域读取。');
+  if (!checkOrigin(req.headers.origin, port) || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) return sendError(res, 403, '禁止跨域读取。');
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
   if (segments[0] === 'api') {
+    if (segments.length === 4 && segments[1] === 'tasks' && segments[3] === 'actions') {
+      if (req.method !== 'POST') return methodError(res, 'POST');
+      if (!req.headers.origin || req.headers.origin !== `http://${req.headers.host}`) return sendError(res, 403, '操作需要同源请求。');
+      if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) return sendError(res, 415, '请使用 JSON。');
+      const id = decodeSegment(segments[2]);
+      if (!id.ok || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value)) return sendError(res, 400, '任务编号无效。');
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 4096) return sendError(res, 413, '请求过大。');
+        chunks.push(chunk);
+      }
+      let raw;
+      try { raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
+      catch { return sendError(res, 400, '请求编码无效。'); }
+      const body = parseJson(raw);
+      const names = ['studio_reconcile', 'flow_reconcile', 'job_retry_download', 'flow_download', 'resume'];
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action','confirmed','fingerprint'].includes(k)) ||
+          !names.includes(body.action) || body.confirmed !== true ||
+          (body.fingerprint !== undefined && (body.action !== 'studio_reconcile' || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.fingerprint)))) return sendError(res, 400, '操作参数无效。');
+      const queue = ctx.executor?.();
+      if (!queue || queue.closing) return sendError(res, 503, '执行服务未连接，当前只能查看。');
+      if (ctx.busy.has(id.value)) return sendError(res, 409, '该任务正在处理，请稍后刷新。');
+      ctx.busy.add(id.value);
+      try {
+        return sendJson(res, 200, await performAction(queue, id.value, body.action, body.fingerprint));
+      } catch (err) {
+        console.error('任务操作未完成：', err.name);
+        return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
+      } finally { ctx.busy.delete(id.value); }
+    }
     if (req.method !== 'GET') return methodError(res, 'GET');
+    if (segments.length === 2 && segments[1] === 'events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
+      ctx.eventStreams.add(res);
+      res.write(': connected\n\n');
+      let db;
+      let version;
+      let executor = ctx.executor?.();
+      const tick = () => {
+        try {
+          if (!db) { db = openTaskDb(ctx.dbPath); version = db.prepare('PRAGMA data_version').get().data_version; res.write('data: invalidate\n\n'); return; }
+          const next = db.prepare('PRAGMA data_version').get().data_version;
+          const owner = ctx.executor?.();
+          if (next !== version || owner !== executor) { version = next; executor = owner; res.write('data: invalidate\n\n'); }
+          else res.write(': keepalive\n\n');
+        } catch (err) {
+          if (!(err instanceof TaskDbError)) console.error('任务事件读取失败：', err.message);
+          db?.close(); db = undefined;
+        }
+      };
+      tick();
+      const timer = setInterval(tick, 2000);
+      res.on('close', () => { clearInterval(timer); db?.close(); ctx.eventStreams.delete(res); });
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'projects') {
       const rootReal = await openRoot(ctx.root);
       return sendJson(res, 200, {
@@ -508,7 +657,17 @@ async function handle(req, res, ctx) {
       const rootReal = await openRoot(ctx.root);
       const projects = await listProjects(rootReal);
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
-      return sendJson(res, 200, { assets: await scanAssets(rootReal, id.value) });
+      const assets = await scanAssets(rootReal, id.value);
+      let db;
+      try {
+        db = openTaskDb(ctx.dbPath);
+        const links = await mediaLinks(db, ctx, rootReal, [{ id: id.value, assets }]);
+        for (const asset of assets) asset.taskIds = [...new Set(links.get(asset.id)?.map(link => link.id) ?? [])];
+      } catch (err) {
+        if (!(err instanceof TaskDbError)) throw err;
+        for (const asset of assets) asset.taskIds = [];
+      } finally { db?.close(); }
+      return sendJson(res, 200, { assets });
     }
     // 任务中心（第二批 · 只读）：短连接按请求开关，避免长期占用生成服务的库。
     if (segments.length === 2 && segments[1] === 'tasks') {
@@ -524,6 +683,9 @@ async function handle(req, res, ctx) {
       try {
         const task = taskDetail(db, id.value);
         if (!task) return sendError(res, 404, '任务编号不存在。');
+        const queue = ctx.executor?.();
+        if (queue && !queue.closing) task.actions = ctx.busy.has(id.value) ? [] : availableActions(queue.db.get(id.value), queue);
+        task.media = await taskMedia(ctx, db, id.value);
         return sendJson(res, 200, { task, meta: readTaskMeta(ctx.dbPath) });
       } finally { db.close(); }
     }
@@ -564,7 +726,7 @@ export function createWorkbench(options = {}) {
     });
   });
   const ctx = {
-    root, webDir, dbPath,
+    root, webDir, dbPath, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     actualPort: () => server.address()?.port ?? port,
   };
   return {
@@ -579,6 +741,7 @@ export function createWorkbench(options = {}) {
       });
     },
     close() {
+      for (const stream of ctx.eventStreams) stream.end();
       return new Promise(done => server.close(done));
     },
   };

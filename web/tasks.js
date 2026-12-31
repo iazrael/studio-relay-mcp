@@ -213,6 +213,7 @@ function buildStateBlock(detail, title, isFailure, retryAction, retryLabel = '�
 /* ── 任务加载（序号守卫：旧响应一律丢弃） ───────────────── */
 
 let tasksToken = 0;
+let pendingPage = null;
 // 首页始终一次拉满上限（limit=2000，小库无副作用）；截断库的筛选/搜索在服务端做。
 function serverParams({ offset = 0, limit = 2000 } = {}) {
   const params = new URLSearchParams({ limit: String(limit) });
@@ -226,6 +227,12 @@ function serverParams({ offset = 0, limit = 2000 } = {}) {
 const serverQuery = () => serverParams().toString();
 
 async function loadTasks({ silent = false, keepPagination = false } = {}) {
+  const before = tasksToken;
+  if (keepPagination && pendingPage) {
+    const page = pendingPage;
+    await page;
+    if (before !== tasksToken) return;
+  }
   const token = ++tasksToken;
   const query = serverQuery();
   const wantCount = keepPagination ? state.tasks.length : 0;
@@ -513,7 +520,11 @@ function renderList() {
     const wrap = el('div', 'task-more-wrap');
     const more = el('button', 'btn ui-press task-more', `加载更多（还有 ${remain} 条）`);
     more.type = 'button';
-    more.addEventListener('click', () => loadMore(more));
+    more.addEventListener('click', async () => {
+      const page = pendingPage = loadMore(more);
+      try { await page; }
+      finally { if (pendingPage === page) pendingPage = null; }
+    });
     wrap.append(more);
     stage.append(wrap);
   }
@@ -670,7 +681,7 @@ function noteActionsAvailable() {
 
 function actionStatusNode() {
   const status = actionState.status;
-  if (!status) return null;
+  if (!status || status.id !== state.selectedId) return null;
   const box = el('div', `action-status action-status--${status.tone}`);
   box.id = 'action-status';
   box.tabIndex = -1;
@@ -721,22 +732,23 @@ async function onActionButton(id, action) {
 async function performAction(id, action, fingerprint = null) {
   if (actionState.busy) return;
   actionState.busy = action;
-  actionState.status = { tone: 'pending', title: `正在执行「${ACTION_LABEL[action] ?? action}」…`, detail: null };
+  actionState.status = { id, tone: 'pending', title: `正在执行「${ACTION_LABEL[action] ?? action}」…`, detail: null };
   renderDetail();
   try {
     const res = await postAction(id, { action, confirmed: true, ...(fingerprint ? { fingerprint } : {}) });
     if (action === 'studio_reconcile' && !fingerprint && res.fingerprint) {
       // 第一步只读核对完成：展示摘要等人工确认，指纹随后自动带回，不用手抄
       actionState.busy = null;
+      actionState.status = null;
       actionState.step2 = { id, fingerprint: res.fingerprint, summary: res.summary ?? '' };
       renderDetail();
       announce('核对完成，请查看摘要并人工确认');
-      openReconcileConfirm(id);
+      if (state.selectedId === id) openReconcileConfirm(id);
       return;
     }
     actionState.busy = null;
     actionState.step2 = null;
-    actionState.status = { tone: 'ok', title: res.message ?? '操作完成', detail: res.summary ?? null };
+    actionState.status = { id, tone: 'ok', title: res.message ?? '操作完成', detail: res.summary ?? null };
     renderDetail();
     $('#action-status')?.focus();
     announce(res.message ?? '操作完成');
@@ -747,7 +759,7 @@ async function performAction(id, action, fingerprint = null) {
     actionState.busy = null;
     actionState.step2 = null;                               // 指纹作废：要重试就从第一步重新核对
     actionState.status = {
-      tone: 'error',
+      id, tone: 'error',
       title: `操作失败：${err.message}`,
       detail: '不会自动重试；请核对服务端与原任务状态后，再手动决定是否重试。',
     };
@@ -918,6 +930,9 @@ function renderDetail() {
     if (Array.isArray(task.actions) && task.actions.length) {
       scroll.append(buildDetailActions(task));
       noteActionsAvailable();
+    } else {
+      const status = actionStatusNode();
+      if (status) scroll.append(status);
     }
 
     const meta = el('dl', 'kv detail__meta');
@@ -985,7 +1000,11 @@ function closeDetail({ immediate = false, skipFocus = false } = {}) {
   const finish = () => {
     document.body.dataset.detail = 'closed';
     $('#scrim').hidden = true;
-    if (!skipFocus && detailOpener?.isConnected) detailOpener.focus();
+    if (!skipFocus && detailOpener) {
+      // 实时刷新可能已经替换了打开详情时的那一行。
+      const row = detailOpener.isConnected ? detailOpener : $('#stage .task-row.is-selected');
+      (row ?? $('#task-search')).focus();
+    }
     detailOpener = null;
   };
   if (immediate || reduceMotion.matches) { finish(); return; }
@@ -1120,7 +1139,7 @@ function refreshAfterInvalidate() {
   invalidateTimer = setTimeout(() => {
     const jobs = [loadTasks({ silent: true, keepPagination: true }), loadSlots({ silent: true })];
     if (state.selectedId) jobs.push(loadDetail(state.selectedId, { silent: true }));
-    Promise.all(jobs).catch(() => {});    // 各加载函数已自行处理错误并提示
+    Promise.all(jobs).catch(err => console.error('实时刷新失败', err.message));    // 各加载函数已自行处理错误并提示
   }, 300);
 }
 

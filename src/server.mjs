@@ -1,11 +1,12 @@
 import { isSafeError } from './errors.mjs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 import { root, readConfig, modelIds, thinkingLevels, expectedModel } from './config.mjs';
 import { JobQueue } from './queue.mjs';
+import { createWorkbench } from '../tools/workbench.mjs';
 import { flowKinds } from './flow.mjs';
 import { listOptions } from './options.mjs';
 
@@ -164,10 +165,22 @@ export function serve(dataRoot,config,open) {
     if (stopping) throw new Error('MCP 正在关闭。');
     return state ??= new JobQueue(dataRoot,config,open);
   };
+  // Opt in to one HTTP server in this MCP process. Never create a queue for HTTP.
+  const workbenchPort = process.env.STUDIO_WORKBENCH_PORT ?? '4173';
+  const workbench = process.env.STUDIO_WORKBENCH === '1' && /^(?:0|[1-9]\d{0,4})$/.test(workbenchPort) && Number(workbenchPort) <= 65535
+    ? createWorkbench({ port: Number(workbenchPort), dbPath: join(dataRoot, 'relay.sqlite'), executor: () => stopping ? undefined : state }) : undefined;
+  if (process.env.STUDIO_WORKBENCH === '1' && !workbench) console.error('工作台端口无效。');
+  const workbenchStarted = workbench?.start().then(() => {
+    console.error(`工作台已启动：http://127.0.0.1:${workbench.server.address().port}`);
+    return true;
+  }, error => {
+    console.error('工作台启动失败：', error.message);
+    return false;
+  });
   class LocalTransport extends StdioServerTransport {
     async close() {
       stopping=true;
-      try { await super.close(); } finally { await state?.close(); }
+      try { await super.close(); } finally { if (await workbenchStarted) await workbench.close(); await state?.close(); }
     }
   }
   const handle=serveStdio(()=>buildServer(queue,config,external=>{
