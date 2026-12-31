@@ -599,3 +599,101 @@ test('确定性接管竞争：旧锁上并发的同版本解锁与保存只能�
   }
   await rm(base, {recursive: true, force: true});
 });
+
+// 接管互斥锁残留：主锁与 .steal 同时残留（如接管者中途崩溃）时，任何实例都不得
+// 自动移走已有 .steal，两方均只读并给出人工核对提示；GET 的 writable 相符；
+// 不误报可写、不改盘、原残留字节不动。
+test('接管互斥锁残留：双残留两方只读，不移走不改盘，GET 相符', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-residue-'));
+  const {projects, web} = await makeWorkspace(base);
+  const productionDir = join(projects, ISSUE, '制作');
+  const lockPath = lockPathOf(projects);
+  const mutexPath = `${lockPath}.steal`;
+  // A 保存 v1 并锁定 shot-01，正常关闭
+  const first = spawnWorkbench(projects, web);
+  const originA = await first.ready;
+  const snapshot = await getDraft(originA, ISSUE);
+  const lockPayload = payloadFor(snapshot.body, '残留前');
+  lockPayload.doc.shots[0].locked = true;
+  assert.equal((await putDraft(originA, ISSUE, lockPayload)).status, 200);
+  await first.close();
+  // 手工放置双残留：主锁与接管互斥锁均为死进程遗留
+  for (const path of [lockPath, mutexPath]) {
+    await writeFile(path, JSON.stringify({pid: 99999999, token: 'stale', at: '2026-12-31T00:00:00.000Z'}));
+  }
+  const dirBefore = (await readdir(productionDir)).sort();
+  const lockBefore = await readFile(lockPath, 'utf8');
+  const mutexBefore = await readFile(mutexPath, 'utf8');
+  const draftBefore = await readFile(join(productionDir, 'workbench-draft.json'), 'utf8');
+
+  const second = spawnWorkbench(projects, web); // B：解锁
+  const third = spawnWorkbench(projects, web);  // C：同版保存
+  const originB = await second.ready;
+  const originC = await third.ready;
+  try {
+    for (const [label, origin] of [['B', originB], ['C', originC]]) {
+      const shown = await getDraft(origin, ISSUE);
+      assert.deepEqual(shown.body.writable, {enabled: false, reason: 'steal_mutex_stale'}, `${label} GET 不误报可写`);
+    }
+    const shownB = (await getDraft(originB, ISSUE)).body;
+    assert.equal(shownB.version, 1, '磁盘草稿保持 v1');
+    const unlock = await putDraft(originB, ISSUE, {action: 'unlock', shotId: 'shot-01', confirmed: true, baseRevision: 1})
+      .catch(err => ({status: `FETCH-ERR:${err.cause?.code ?? err.code}`, body: {error: 'fetch-failed', writable: null}}));
+    assert.equal(unlock.status, 403, 'B 解锁被残留互斥拒绝');
+    const unlockBody = await unlock.json();
+    assert.match(unlockBody.error, /人工/);
+    assert.deepEqual(unlockBody.writable, {enabled: false, reason: 'steal_mutex_stale'});
+    const save = await putDraft(originC, ISSUE, nextPayload(shownB, 1))
+      .catch(err => ({status: `FETCH-ERR:${err.cause?.code ?? err.code}`, body: {error: 'fetch-failed', writable: null}}));
+    assert.equal(save.status, 403, 'C 同版保存被残留互斥拒绝');
+    const saveBody = await save.json();
+    assert.deepEqual(saveBody.writable, {enabled: false, reason: 'steal_mutex_stale'});
+    noAbsolutePaths(saveBody, base);
+  } finally {
+    await second.close();
+    await third.close();
+  }
+  // 两方均只读：不改盘、不移走、不新增文件；残留原样保留（release 只处理自己持有的）
+  assert.deepEqual((await readdir(productionDir)).sort(), dirBefore, '制作目录文件集合不变');
+  assert.equal(await readFile(lockPath, 'utf8'), lockBefore, '主锁残留未被移走');
+  assert.equal(await readFile(mutexPath, 'utf8'), mutexBefore, '接管互斥残留未被移走');
+  assert.equal(await readFile(join(productionDir, 'workbench-draft.json'), 'utf8'), draftBefore, '磁盘草稿未被改动');
+  await rm(base, {recursive: true, force: true});
+});
+
+// 接管互斥锁残留的边界：主锁已被正常释放、仅 .steal 残留时，同样只读并提示人工
+// 核对（残留说明上一次接管中断，状态不明），且不被任何实例自动移走。
+test('接管互斥锁残留：主锁正常释放后仅剩 .steal 残留同样只读', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-residue1-'));
+  const {projects, web} = await makeWorkspace(base);
+  const productionDir = join(projects, ISSUE, '制作');
+  const lockPath = lockPathOf(projects);
+  const mutexPath = `${lockPath}.steal`;
+  // A 正常保存 v1 后关闭：主锁随关闭释放，磁盘留下 v1 草稿
+  const first = spawnWorkbench(projects, web);
+  const originA = await first.ready;
+  const snapshot = await getDraft(originA, ISSUE);
+  assert.equal((await putDraft(originA, ISSUE, payloadFor(snapshot.body, '仅互斥残留'))).status, 200);
+  await first.close();
+  await assert.rejects(() => readFile(lockPath), '主锁已随关闭正常释放');
+  await writeFile(mutexPath, JSON.stringify({pid: 99999999, token: 'stale', at: '2026-12-31T00:00:00.000Z'}));
+
+  const second = spawnWorkbench(projects, web);
+  const originB = await second.ready;
+  try {
+    const shown = await getDraft(originB, ISSUE);
+    assert.equal(shown.status, 200, '草稿仍可读');
+    assert.deepEqual(shown.body.writable, {enabled: false, reason: 'steal_mutex_stale'}, 'GET 不误报可写');
+    const save = await putDraft(originB, ISSUE, nextPayload(shown.body, 1))
+      .catch(err => ({status: `FETCH-ERR:${err.cause?.code ?? err.code}`, body: {error: 'fetch-failed', writable: null}}));
+    assert.equal(save.status, 403, '残留互斥下拒绝写入');
+    assert.deepEqual((await save.json()).writable, {enabled: false, reason: 'steal_mutex_stale'});
+    assert.equal(await readFile(mutexPath, 'utf8'),
+      JSON.stringify({pid: 99999999, token: 'stale', at: '2026-12-31T00:00:00.000Z'}), '残留互斥原样保留');
+    const draft = JSON.parse(await readFile(join(productionDir, 'workbench-draft.json'), 'utf8'));
+    assert.equal(draft.version, 1, '磁盘未改');
+  } finally {
+    await second.close();
+  }
+  await rm(base, {recursive: true, force: true});
+});

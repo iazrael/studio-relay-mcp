@@ -206,21 +206,40 @@ async function unlinkQuiet(path, label) {
   catch (err) { if (err.code !== 'ENOENT') console.warn(`${label}失败：`, err.code); }
 }
 
+// 可写探测：写开关 → 写锁持有校验（不凭内存放行）→ 接管互斥锁状态。互斥锁存活
+// 持有者（含本进程另一实例）＝接管进行中，按普通只读；死 pid、损坏、无法判定
+// ＝残留，一律只读并提示人工核对，不误报可写。
 async function probeWritable(store, rootReal, projectId) {
   if (!store.writeEnabled) return {enabled: false, reason: 'write_disabled'};
+  const residue = async () => {
+    const mutex = await readLock(stealMutexPathOf(lockPathOf(rootReal, projectId)));
+    if (mutex.kind === 'missing') return {enabled: true, reason: null};
+    if (mutex.kind === 'unsafe') {
+      console.warn('接管互斥锁是符号链接，无法判定持有者，按残留处理：', 'ELOOP');
+      return STEAL_MUTEX_RESIDUE.writable;
+    }
+    let holder;
+    try { holder = JSON.parse(mutex.raw); } catch {
+      console.warn('接管互斥锁无法解析，按残留处理');
+      return STEAL_MUTEX_RESIDUE.writable;
+    }
+    if (holder.pid === process.pid || pidAlive(holder.pid)) return {enabled: false, reason: 'write_locked'};
+    console.warn('接管互斥锁残留（持有进程已死），按只读处理，请人工核对后删除');
+    return STEAL_MUTEX_RESIDUE.writable;
+  };
   const token = store.heldLocks.get(projectId);
   if (token !== undefined) {
     // 不凭内存放行：锁文件必须仍是本实例的 token
     const lock = await readLock(lockPathOf(rootReal, projectId));
-    if (lock.kind === 'raw' && lock.raw.includes(token)) return {enabled: true, reason: null};
+    if (lock.kind === 'raw' && lock.raw.includes(token)) return await residue();
     store.heldLocks.delete(projectId);
     if (lock.kind !== 'missing') return {enabled: false, reason: 'write_locked'};
     // 锁文件已消失＝无人持有，落到下方自由竞争判定
   }
   const raw = await readLock(lockPathOf(rootReal, projectId));
-  if (raw.kind === 'missing') return {enabled: true, reason: null};
+  if (raw.kind === 'missing') return await residue();
   if (raw.kind === 'unsafe') return {enabled: false, reason: 'write_locked'};
-  if (lockStale(raw.raw)) return {enabled: true, reason: null};
+  if (lockStale(raw.raw)) return await residue();
   return {enabled: false, reason: 'write_locked'};
 }
 
@@ -273,12 +292,16 @@ async function sweepJails(dir) {
 }
 
 // 接管互斥锁（<写锁>.steal）：所有「判定陈旧 → 偷走写锁」的接管动作必须在持有它
-// 之后进行，互斥内的权威重读 + rename 之间不存在第三方可穿插的窗口。获取用 link
-// 原子完成；持有进程死亡后由后来者 rename 到监狱路径原子夺走（两争夺者只有一个
-// rename 成功）；持有者存活或无法判定时宁可只读并明确告警。接管者中途崩溃是安全的：
-// 偷走写锁后崩溃 → 写锁缺失，他人可干净获取；持有互斥锁崩溃 → 其 pid 死亡，后续接管
-// 者夺走它。普通抢锁方（link 直取）在写锁存在时只会得到 EEXIST，无法与接管穿插。
+// 之后进行，互斥内的权威重读 + rename 之间不存在第三方可穿插的窗口。它只允许原子
+// 独占创建（link），存在即残留——无论持有进程是否死亡、内容是否损坏或无法判定——
+// 任何实例都绝不自动移走：曾用「判死 rename 夺走」处理残留，会把同一 TOCTOU 向上
+// 转移（夺互斥与互斥内偷写锁交错即双写）。遇到残留一律只读并给出人工核对提示；
+// 主锁单独陈旧仍可在互斥内安全接管。正常释放只删除本实例持有的互斥锁（token 比对）。
+// 接管者中途崩溃安全：持互斥时崩溃 → 残留使该期只读（人工核对后删除恢复）；
+// 偷走写锁后崩溃 → 写锁缺失，他人可干净获取（互斥已随临界区释放）。
 const stealMutexPathOf = lockPath => `${lockPath}.steal`;
+const STEAL_MUTEX_RESIDUE = {writable: {enabled: false, reason: 'steal_mutex_stale'}};
+const RESIDUE_MESSAGE = '草稿接管互斥锁存在残留（可能来自异常退出的接管）：为避免并发覆盖已按只读处理，请人工核对当期制作目录下的 workbench-draft.lock.steal，确认无误后删除再重试。';
 
 async function acquireStealMutex(mutexPath) {
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -300,29 +323,26 @@ async function acquireStealMutex(mutexPath) {
       await unlinkQuiet(tmp, '接管互斥临时文件清理');
       if (err.code !== 'EEXIST') throw err;
       const lock = await readLock(mutexPath);
-      if (lock.kind === 'missing') continue;
+      if (lock.kind === 'missing') continue; // 刚被持有者正常释放：重试 link
       if (lock.kind === 'unsafe') {
-        console.warn('接管互斥锁是符号链接，无法判定接管权，按只读处理：', 'ELOOP');
-        return null;
+        console.warn('接管互斥锁是符号链接，无法判定持有者，按残留处理：', 'ELOOP');
+        fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
       }
       let holder;
       try { holder = JSON.parse(lock.raw); } catch {
-        console.warn('接管互斥锁无法解析，无法判定接管权，按只读处理');
-        return null;
+        console.warn('接管互斥锁无法解析，按残留处理');
+        fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
       }
-      if (holder.pid === process.pid || pidAlive(holder.pid)) return null; // 本进程另一实例或其他进程接管中：不穿插
-      const jail = `${mutexPath}.jail.${process.pid}.${randomUUID()}`;
-      try { await rename(mutexPath, jail); }
-      catch (stealErr) {
-        if (stealErr.code === 'ENOENT') continue; // 其他夺锁者先走：下一轮 link
-        if (stealErr.code === 'EACCES' || stealErr.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
-        throw stealErr;
-      }
-      await unlinkQuiet(jail, '接管互斥监狱文件清理');
-      continue;
+      if (holder.pid === process.pid || pidAlive(holder.pid)) return null; // 接管进行中（存活持有者）：不穿插、按普通只读
+      // 残留（持有进程已死）：存在即残留，绝不自动移走——曾用「判死 rename 夺走」
+      // 处理，会把同一 TOCTOU 向上转移（夺互斥与互斥内偷写锁交错即双写）。
+      console.warn('接管互斥锁残留（持有进程已死），按只读处理，请人工核对后删除');
+      fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
     }
   }
-  console.warn('接管互斥锁多次争用未决，无法判定接管权，按只读处理');
+  // 循环耗尽＝连续撞上释放窗口（最后一次观测为 missing），不能断言残留：
+  // 按「接管进行中」只读处理，绝不提示人工删除（此刻持有者可能仍在临界区）。
+  console.warn('接管互斥锁多次争用未决，按接管进行中处理，本实例只读');
   return null;
 }
 
@@ -337,10 +357,26 @@ async function releaseStealMutex(mutexPath, token) {
 }
 
 // 取写锁：临时文件 + 原子 link。写锁存在但陈旧（持锁进程已死）时，进入接管互斥锁，
-// 在互斥内做权威重读与 rename 接管；互斥不可得即只读。link 成功后复核内容确为
-// 本实例 token，不凭内存放行。
+// 在互斥内做权威重读与 rename 接管；互斥残留时只读（入口统一判定，含主锁缺失的
+// 干净 link 路径，避免 GET 只读而写放行的矛盾）。link 成功后复核内容确为本实例
+// token，不凭内存放行。
 async function ensureLock(store, rootReal, projectId) {
   const path = lockPathOf(rootReal, projectId);
+  const entryMutex = await readLock(stealMutexPathOf(path));
+  if (entryMutex.kind !== 'missing') {
+    let holder;
+    if (entryMutex.kind === 'unsafe') {
+      console.warn('接管互斥锁是符号链接，无法判定持有者，按残留处理：', 'ELOOP');
+      fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
+    }
+    try { holder = JSON.parse(entryMutex.raw); } catch {
+      console.warn('接管互斥锁无法解析，按残留处理');
+      fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
+    }
+    if (holder.pid === process.pid || pidAlive(holder.pid)) return false; // 接管进行中：本实例只读
+    console.warn('接管互斥锁残留（持有进程已死），按只读处理，请人工核对后删除');
+    fail(403, RESIDUE_MESSAGE, STEAL_MUTEX_RESIDUE);
+  }
   const token = randomUUID();
   const content = JSON.stringify({pid: process.pid, token, at: new Date().toISOString()});
   const tmp = `${path}.${process.pid}.${token}.tmp`;
@@ -362,13 +398,11 @@ async function ensureLock(store, rootReal, projectId) {
         console.warn('草稿写锁是符号链接，拒绝写入：', 'ELOOP');
         return false;
       }
-      // 写锁缺失（他人接管中）或陈旧：进接管互斥锁统一裁定，杜绝判定与偷锁之间的穿插
+      // 写锁缺失（他人接管中）或陈旧：进接管互斥锁统一裁定，杜绝判定与偷锁之间的穿插。
+      // 互斥锁残留（持有进程已死）时 acquireStealMutex 直接 403 只读（绝不移走）。
       const mutexPath = stealMutexPathOf(path);
       const mutexToken = await acquireStealMutex(mutexPath);
-      if (mutexToken === null) {
-        console.warn('接管互斥不可用，无法判定接管权，按只读处理：', projectId);
-        return false;
-      }
+      if (mutexToken === null) return false; // 接管进行中（存活持有者）：本实例只读
       try {
         const fresh = await readLock(path); // 互斥内的权威裁定：此刻写锁的真实状态
         if (fresh.kind === 'missing') continue; // 上一接管者已偷走、尚未装新锁：外层重试 link
