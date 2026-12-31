@@ -28,15 +28,17 @@ export function createTimeline(root, {select}) {
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const button = (label, action) => { const b = node('button', 'btn', label); b.type = 'button'; b.onclick = action; return b; };
   const model = () => buildTimeline({shots: mode === 'original' ? source.map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current, captions:projection.captions, voice, bgm, mode});
-  function seek(value, keyboard = false) {
+  function seek(value, keyboard = false, key = null) {
     const m = model(), next = Math.max(0, Math.min(m.end, value));
-    const shot = m.picture.find(s => s.start <= next && next < s.end);
+    const shot = key === null ? m.picture.find(s => s.start <= next && next < s.end) : m.picture.find(s => s.key === key);
     if (!shot || shot.key === selected) { head = next; render(); if (keyboard) root.querySelector('.timeline-ruler')?.focus(); return; }
     Promise.resolve(select(shot.key)).then(ok => { if (ok) { head = next; render(); } if (keyboard && ok) root.querySelector('.timeline-ruler')?.focus(); });
   }
   function render() {
+    const m = model(), clipped = head > m.end;
+    head = Math.min(head, m.end);
     if (root.hidden) return;
-    const m = model(), oldScroll = root.querySelector('.timeline-scroll')?.scrollLeft ?? 0;
+    const oldScroll = root.querySelector('.timeline-scroll')?.scrollLeft ?? 0;
     root.replaceChildren();
     const bar = node('div', 'timeline-bar');
     bar.append(node('strong', '', '时间轴 · 只读'), button('返回', () => { root.hidden = true; document.getElementById('timeline-open')?.focus(); }));
@@ -61,9 +63,16 @@ export function createTimeline(root, {select}) {
       const row = node('div', `timeline-row timeline-${kind}`); row.setAttribute('aria-label', name);
       row.append(node('span', 'timeline-label', name));
       if (!list.length) row.append(node('span', 'timeline-empty', `${name}：${kind === 'picture' ? '暂无可定位画面' : kind === 'captions' ? '无时间字幕或时间未知' : audioStatus[kind] || '未指定'}`));
+      const lanes = [];
       for (const item of list) {
-        const clip = kind === 'picture' ? button('', () => seek(item.start)) : node('div');
+        const clip = kind === 'picture' ? button('', () => seek(item.start, false, item.key)) : node('div');
         clip.className = 'timeline-clip'; clip.style.left = `${item.start * scale}px`; clip.style.width = `${(item.end-item.start)*scale}px`;
+        if (kind === 'picture') {
+          let lane = lanes.findIndex(end => end <= item.start);
+          if (lane < 0) lane = lanes.length;
+          lanes[lane] = item.end;
+          clip.style.top = `${20 + lane * 44}px`;
+        }
         const asset = kind === 'picture' && item.source ? assets.get(`制作/${item.source}`) : null;
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
@@ -71,10 +80,12 @@ export function createTimeline(root, {select}) {
         if (kind === 'picture' && item.key === selected) clip.setAttribute('aria-current', 'true');
         clip.title = `${name} ${item.start}–${item.end} 秒`; row.append(clip);
       }
+      if (kind === 'picture' && lanes.length > 1) row.style.height = `${24 + lanes.length * 44}px`;
       canvas.append(row);
     }
     const line = node('div','timeline-head'); line.style.left = `${head*scale}px`; canvas.append(line);
     scroller.append(canvas); root.append(scroller); scroller.scrollLeft = oldScroll;
+    if (clipped && (head * scale < scroller.scrollLeft || head * scale > scroller.scrollLeft + scroller.clientWidth)) scroller.scrollLeft = Math.max(0, head * scale - scroller.clientWidth / 2);
     const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
     root.append(node('p','timeline-note', `${head.toFixed(1)} 秒 · ${caption || '当前无字幕'}${m.unplaced.length ? ` · 待定位：${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}${m.voice.some(v => v.end > Math.max(0,...m.picture.map(s => s.end))) ? ' · 配音超出画面' : ''}`));
   }
@@ -95,7 +106,8 @@ export function createTimeline(root, {select}) {
   return {
     open() { root.hidden = false; render(); root.querySelector('button')?.focus(); },
     setSource(data) { source = data.shots; projection = {...projection, captions:data.captions}; },
-    setProjection(data) { projection = data; error = ''; loadAudio(); },
+    reset() { generation++; projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; render(); },
+    setProjection(data) { projection = data; loadAudio(); },
     setError(message) { error = message; render(); },
     setAssets(data) { assets = data; loadAudio(); },
     update(shots, key) { const changed = selected !== key; current = shots; selected = key; if (changed) { const shot = model().picture.find(s => s.key === key); if (shot) head = shot.start; } render(); },
