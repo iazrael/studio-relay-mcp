@@ -3,6 +3,8 @@
 // 之上附加 revision（版本号）与 history（撤回历史），每次操作返回新 session。
 // 版本比较口径：镜头顺序 + 每镜的锁定、时长与编辑字段（旁白/提示词/参考素材），
 // 不含 source/start/end/captionTexts/candidateIds；原始来源与原始时间不可通过任何命令修改。
+// 撤回严格 LIFO：普通撤回不得解除锁定（lock 是屏障，解除须显式 unlock）；撤回 unlock 可恢复锁定。
+// 解析器对无可用时间的镜头输出 start=end=duration=0 并告警：仅该占位形态允许载入，时长补正后可撤回到未知。
 
 const DOC_FIELDS = ['projectId', 'shots', 'warnings'];
 const SHOT_FIELDS = ['id', 'source', 'start', 'end', 'duration', 'captionTexts', 'narration', 'prompt', 'referenceIds', 'locked', 'candidateIds'];
@@ -29,6 +31,7 @@ const fail = (code, message, details) => { throw new WorkbenchEditError(code, me
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = value => typeof value === 'string';
 const nonEmpty = value => typeof value === 'string' && value.length > 0;
+const nonBlank = value => typeof value === 'string' && value.trim().length > 0;
 const stringList = value => Array.isArray(value) && value.every(x => typeof x === 'string');
 const second = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const arrayEqual = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -40,7 +43,7 @@ const checkFields = (value, allowed, label) => {
 
 function validateReferences(value, label) {
   if (!Array.isArray(value)) fail('INVALID_SHAPE', `${label}必须是字符串数组`);
-  if (!value.every(x => nonEmpty(x))) fail('INVALID_SHAPE', `${label}不能包含空或非字符串编号`);
+  if (!value.every(x => nonBlank(x))) fail('INVALID_SHAPE', `${label}不能包含空、空白或非字符串编号`);
   if (new Set(value).size !== value.length) fail('INVALID_SHAPE', `${label}存在重复编号`);
 }
 
@@ -50,7 +53,11 @@ export function validateShot(raw, { label = '分镜' } = {}) {
   if (!nonEmpty(raw.id)) fail('INVALID_SHAPE', `${label}的 id 必须是非空字符串`);
   if (raw.source !== null && !nonEmpty(raw.source)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 source 必须是字符串或 null`);
   if (!second(raw.start) || !second(raw.end) || raw.start > raw.end) fail('INVALID_SHAPE', `${label} ${raw.id} 的 start/end 必须是非负秒数且 start ≤ end`);
-  if (!(typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration > 0)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 duration 必须是正的有限秒数`);
+  if (!(typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration > 0)) {
+    // 无可用时间占位：start=end=duration=0 允许载入；有正常区间（start/end 不全为 0）的镜头 duration=0 仍拒绝。
+    const placeholder = raw.duration === 0 && raw.start === 0 && raw.end === 0;
+    if (!placeholder) fail('INVALID_SHAPE', `${label} ${raw.id} 的 duration 必须是正的有限秒数`);
+  }
   if (!stringList(raw.captionTexts) || !stringList(raw.candidateIds)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 captionTexts/candidateIds 必须是字符串数组`);
   if (!text(raw.narration) || !text(raw.prompt)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 narration/prompt 必须是字符串`);
   validateReferences(raw.referenceIds, `${label} ${raw.id} 的 referenceIds`);
@@ -106,7 +113,10 @@ export function diffShots(before, after) {
 }
 
 export function createSession(raw) {
-  return { doc: validateDoc(raw), revision: 0, history: [] };
+  const doc = validateDoc(raw);
+  const placeholders = doc.shots.filter(shot => shot.duration === 0).map(shot => shot.id);
+  if (placeholders.length > 0) doc.warnings.push(`分镜 ${placeholders.join('、')} 无可用时间，以未知时长（0）占位载入，可补正时长`);
+  return { doc, revision: 0, history: [] };
 }
 
 function findShot(doc, shotId) {
@@ -187,6 +197,9 @@ const describeEntry = entry => {
 function applyUndo(session) {
   if (session.history.length === 0) fail('EMPTY_HISTORY', '没有可撤回的操作');
   const entry = session.history[session.history.length - 1];
+  // 锁定是撤回屏障：普通撤回不得解除锁定，也不得跳过它去改更早的操作；解除须显式 unlock。
+  // unlock 之后的撤回不受影响，恢复锁定的能力保留。
+  if (entry.kind === 'lock' && entry.after) fail('UNDO_LOCK_FORBIDDEN', `撤回不能解除锁定：请对分镜 ${entry.shotId} 显式执行 unlock`, { shotId: entry.shotId });
   const doc = cloneDoc(session.doc);
   // 撤回前先做版本比较：受影响范围必须仍处于该操作完成后的状态，否则视为新修改，拒绝撤回。
   if (entry.kind === 'move') {
@@ -214,7 +227,8 @@ export function applyCommand(session, command) {
     fail('INVALID_SHAPE', 'session 不是有效的编辑会话');
   }
   if (!object(command)) fail('INVALID_SHAPE', '命令不是对象');
-  const allowed = COMMAND_FIELDS[command.type];
+  // type 必须是字符串且是命令表自有键：数组等对象键被字符串化后会误配，继承键（constructor 等）会带出函数。
+  const allowed = typeof command.type === 'string' && Object.hasOwn(COMMAND_FIELDS, command.type) ? COMMAND_FIELDS[command.type] : undefined;
   if (!allowed) fail('UNKNOWN_COMMAND', `未知命令类型：${String(command.type)}`);
   checkFields(command, allowed, '命令');
   if (!Number.isSafeInteger(command.baseRevision) || command.baseRevision < 0) fail('INVALID_SHAPE', 'baseRevision 必须是非负整数');

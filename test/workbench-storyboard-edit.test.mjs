@@ -289,3 +289,75 @@ test('版本比较覆盖顺序、时长、锁和编辑字段，忽略不可编�
     id: 'shot-2', locked: true, duration: 4.5, narration: '旁白新', prompt: '提示词新', referenceIds: ['mat-2'],
   });
 });
+
+test('未知时长占位镜头可载入：其他镜头可编辑，可补正时长并撤回到未知', () => {
+  const raw = demoDoc();
+  raw.shots[1] = shot({ id: 'shot-2', source: null, start: 0, end: 0, duration: 0, narration: '开场旁白', prompt: '清晨街道，低机位' });
+  const rawSnapshot = JSON.stringify(raw);
+  const s0 = createSession(raw);
+  assert.equal(s0.doc.shots[1].duration, 0, '未知时长占位载入');
+  assert.ok(s0.doc.warnings.some(w => w.includes('shot-2') && w.includes('未知时长')), '载入时应有占位告警');
+  assert.equal(JSON.stringify(raw), rawSnapshot, '载入不改输入');
+
+  const r1 = applyCommand(s0, { type: 'edit', shotId: 'shot-1', field: 'narration', value: '别的镜头可改', baseRevision: 0 });
+  assert.equal(r1.session.doc.shots[0].narration, '别的镜头可改', '占位不阻塞其他镜头');
+  const r2 = applyCommand(r1.session, { type: 'edit', shotId: 'shot-2', field: 'prompt', value: '待定镜头', baseRevision: 1 });
+  assert.equal(r2.session.doc.shots[1].prompt, '待定镜头', '占位镜头文本可编辑');
+
+  const r3 = applyCommand(r2.session, { type: 'edit', shotId: 'shot-2', field: 'duration', value: 4, baseRevision: 2 });
+  assert.equal(r3.session.doc.shots[1].duration, 4, '补正时长');
+  assert.deepEqual(diffShots(r2.session.doc.shots, r3.session.doc.shots), ['分镜 shot-2 时长 0 → 4'], '补正进入版本比较');
+
+  const u1 = applyCommand(r3.session, { type: 'undo', baseRevision: 3 });
+  assert.equal(u1.session.doc.shots[1].duration, 0, '撤回恢复未知时长占位');
+  assert.equal(u1.session.revision, 4, '撤回推进版本');
+
+  throwsCode(() => applyCommand(u1.session, { type: 'edit', shotId: 'shot-1', field: 'duration', value: 0, baseRevision: 4 }), 'INVALID_SHAPE', '编辑目标仍严格正数');
+  throwsCode(() => applyCommand(u1.session, { type: 'edit', shotId: 'shot-2', field: 'duration', value: 0, baseRevision: 4 }), 'INVALID_SHAPE', '不能改回未知');
+  throwsCode(() => createSession({ ...demoDoc(), shots: [shot({ duration: 0 })] }), 'INVALID_SHAPE', '正常区间 duration=0 仍拒绝');
+  throwsCode(() => createSession({ ...demoDoc(), shots: [shot({ start: 2, end: 2, duration: 0 })] }), 'INVALID_SHAPE', '零长区间 duration=0 仍拒绝');
+  throwsCode(() => createSession({ ...demoDoc(), shots: [shot({ id: '' })] }), 'INVALID_SHAPE', '缺号仍拒绝');
+  throwsCode(() => createSession({ ...demoDoc(), shots: [shot({ id: 'a' }), shot({ id: 'a', source: 'assets/b.mp4' })] }), 'INVALID_SHAPE', '重号仍拒绝');
+});
+
+test('普通 undo 不能解除锁定：提示显式 unlock，不跳过历史；撤回 unlock 仍恢复锁定', () => {
+  const s0 = createSession(demoDoc());
+  const r1 = applyCommand(s0, { type: 'edit', shotId: 'shot-1', field: 'narration', value: '改动一', baseRevision: 0 });
+  const r2 = applyCommand(r1.session, { type: 'lock', shotId: 'shot-1', baseRevision: 1 });
+  throwsCode(() => applyCommand(r2.session, { type: 'undo', baseRevision: 2 }), 'UNDO_LOCK_FORBIDDEN');
+  assert.equal(r2.session.doc.shots[0].locked, true, '被拒后仍锁定');
+  assert.equal(r2.session.revision, 2, '被拒不推进版本');
+  assert.equal(r2.session.history.length, 2, '被拒不改历史');
+
+  const r3 = applyCommand(r2.session, { type: 'unlock', shotId: 'shot-1', baseRevision: 2 });
+  assert.equal(r3.session.doc.shots[0].locked, false);
+  const u1 = applyCommand(r3.session, { type: 'undo', baseRevision: 3 });
+  assert.ok(u1.applied.undone.includes('解锁'));
+  assert.equal(u1.session.doc.shots[0].locked, true, '撤回 unlock 恢复锁定');
+  assert.equal(u1.session.history.length, 2, '历史只剩编辑与锁定');
+
+  throwsCode(() => applyCommand(u1.session, { type: 'undo', baseRevision: 4 }), 'UNDO_LOCK_FORBIDDEN', 'lock 再次构成屏障');
+  assert.equal(u1.session.doc.shots[0].narration, '改动一', '编辑不得被跳过撤回');
+  assert.equal(u1.session.revision, 4);
+
+  const b1 = applyCommand(s0, { type: 'edit', shotId: 'shot-1', field: 'duration', value: 6, baseRevision: 0 });
+  const b2 = applyCommand(b1.session, { type: 'lock', shotId: 'shot-2', baseRevision: 1 });
+  throwsCode(() => applyCommand(b2.session, { type: 'undo', baseRevision: 2 }), 'UNDO_LOCK_FORBIDDEN', '他镜锁定同样构成屏障');
+  assert.equal(b2.session.doc.shots[0].duration, 6, '屏障挡住后编辑保持');
+});
+
+test('命令 type 必须是命令表自有键的字符串，统一领域错误；空白参考编号拒绝', () => {
+  const s0 = createSession(demoDoc());
+  const snapshot = JSON.stringify(s0);
+  // 不抛错（返回 undefined）或抛 TypeError 都会让 throwsCode 失败，必须恰好是 UNKNOWN_COMMAND 领域错误
+  throwsCode(() => applyCommand(s0, { type: ['edit'], shotId: 'shot-2', field: 'narration', value: 'x', baseRevision: 0 }), 'UNKNOWN_COMMAND');
+  throwsCode(() => applyCommand(s0, { type: 'constructor', shotId: 'shot-2', baseRevision: 0 }), 'UNKNOWN_COMMAND');
+  throwsCode(() => applyCommand(s0, { type: 'toString', baseRevision: 0 }), 'UNKNOWN_COMMAND');
+  throwsCode(() => applyCommand(s0, { type: ['undo'], baseRevision: 0 }), 'UNKNOWN_COMMAND');
+  assert.equal(JSON.stringify(s0), snapshot, '非法命令不改状态');
+
+  throwsCode(() => createSession({ ...demoDoc(), shots: [shot({ source: null, referenceIds: [' '] })] }), 'INVALID_SHAPE', '载入拒绝空白参考编号');
+  throwsCode(() => applyCommand(s0, { type: 'edit', shotId: 'shot-2', field: 'referenceIds', value: ['m1', '\u3000'], baseRevision: 0 }), 'INVALID_SHAPE', '编辑拒绝空白参考编号');
+  const ok = applyCommand(s0, { type: 'edit', shotId: 'shot-2', field: 'referenceIds', value: [' mat-9 '], baseRevision: 0 });
+  assert.deepEqual(ok.session.doc.shots[1].referenceIds, [' mat-9 '], '仅纯空白拒绝，非空编号原样保留');
+});
