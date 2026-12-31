@@ -339,7 +339,7 @@ function applyModeChrome() {
   $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
   $('sim-block').hidden = true;
   $('memory-note').textContent = '修改保存到当期制作目录的独立草稿 workbench-draft.json；draft.json、project.json、production.json、媒体与发布文件不会被写入。有未落盘修改时，浏览器会在离开前询问确认。';
-  $('top-note').textContent = state.writable.enabled ? '草稿写入已开启 · 保存到当期制作目录' : '只读浏览 · 写入未开启或不可用';
+  $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
 }
 
 function showLoadError(title, detail) {
@@ -911,7 +911,7 @@ function renderBanner() {
     text = `当前只读：${READONLY_REASONS[state.writable.reason] ?? READONLY_REASONS.unknown}`;
   } else if (state.disk.doc === null && state.disk.revision === 0) {
     kind = 'info';
-    text = '尚无草稿：以下为服务端按工程重建的分镜基线（版本 0）。首次「保存修改」会在当期制作目录创建独立草稿 workbench-draft.json；draft.json、project.json、production.json 与媒体不会被写入。';
+    text = '尚无草稿（版本 0）。首次保存将创建独立草稿，原稿和素材保持不变。';
   }
   banner.hidden = !text;
   if (text) {
@@ -920,7 +920,26 @@ function renderBanner() {
   }
 }
 
+$('show-meta').addEventListener('click', () => {
+  $('meta').hidden = !$('meta').hidden;
+  $('show-meta').setAttribute('aria-expanded', String(!$('meta').hidden));
+});
+for (const [id, step] of [['prev-shot', -1], ['next-shot', 1]]) {
+  $(id).addEventListener('click', async () => {
+    const index = currentIndex() + step;
+    const shot = state.session?.doc.shots[index];
+    if (!shot) return;
+    await selectShot(rowKeyOf(shot, index));
+    if (!$(id).disabled) $(id).focus({preventScroll:true});
+  });
+}
+
 function renderDetail() {
+  const idx = currentIndex(), total = state.session.doc.shots.length;
+  $('prev-shot').disabled = idx <= 0;
+  $('next-shot').disabled = idx < 0 || idx >= total - 1;
+  $('shot-position').textContent = idx < 0 ? '暂无镜头' : `${idx + 1} / ${total} · ${currentShot().id || '缺编号'}`;
+  $('shot-range').textContent = idx < 0 || currentShot().end <= currentShot().start ? '时间未知' : `${currentShot().start} s  –  ${currentShot().end} s`;
   const shot = currentShot();
   if (!shot) return renderEmptyDetail();
   $('detail-title').textContent = shot.id || '（缺编号）';
@@ -955,7 +974,7 @@ function renderEmptyDetail() {
 
 function renderList() {
   const { doc } = state.session;
-  $('list-title').textContent = `分镜列表 · ${doc.projectId}`;
+  $('list-title').textContent = `${doc.projectId}`;
   $('shot-count').textContent = `${doc.shots.length} 个镜头`;
   const list = $('shot-list');
   list.textContent = '';
@@ -984,7 +1003,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', shot.id || '（缺编号）'),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${shot.candidateIds.length ? shot.candidateIds.join('、') : '无候选'}`),
+        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${shot.candidateIds.length ? shot.candidateIds.join('、') : shot.source?.split('/').pop() || '无来源'}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
