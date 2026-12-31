@@ -1,12 +1,16 @@
-// 制作工作台 · 素材服务（第一批 A）。只读浏览 projects/ 下第NN期的常用媒体。
+// 制作工作台 · 素材服务（第一批 A）+ 任务中心（第二批 · 只读）。
 // 契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets、
 // GET|HEAD /media/:id（单段 Range），错误一律非 2xx + {error:中文}。
+// 任务中心：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，只读自 .studio/relay.sqlite
+// （SQLite readOnly 打开，绝不实例化会写库的 Store，不启动 MCP/Chrome）。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
-// 静态文件只限 web/index.html、web/app.js、web/style.css。仅用 Node 内置模块。
+// 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
 import { createServer } from 'node:http';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { extname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -21,14 +25,18 @@ const MEDIA_TYPES = new Map([
   ['.aac', ['audio', 'audio/aac']], ['.flac', ['audio', 'audio/flac']], ['.ogg', ['audio', 'audio/ogg']],
 ]);
 const ISSUE_RE = /^第(\d+)期-/;
-// 约定静态文件白名单：B 批页面三件，其余路径一律 404。
+// 约定静态文件白名单：两批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
+  ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
+  'tasks.html': 'text/html; charset=utf-8',
+  'tasks.js': 'text/javascript; charset=utf-8',
+  'tasks.css': 'text/css; charset=utf-8',
 };
 const OFFLINE_MESSAGE = '外接盘未连接，请重新连接外接盘后刷新重试。';
 const UNKNOWN_MEDIA = '素材编号不存在或不可访问。';
@@ -140,6 +148,267 @@ async function scanAssets(rootReal, issue) {
   });
 }
 
+// ── 任务中心（第二批 · 只读）────────────────────────────
+// 数据只读自 <repo>/.studio/relay.sqlite（与生成服务共用，SQLite readOnly 打开）。
+// 输出统一脱敏：执行内部（browserResult/recoveryFile/capacity/pending）不外泄，
+// 长文本截断并标注，实例号只给 sha256 前 12 位（与 MCP tabDiagnostics 同口径）。
+const TASK_DB_DEFAULT = join(REPO_ROOT, '.studio', 'relay.sqlite');
+const PRIVATE_RESULT_KEYS = new Set(['browserResult', 'recoveryFile', 'capacity', 'pending']);
+const TEXT_LIMIT = 600;
+const ERROR_LIMIT = 400;
+const LIST_ERROR_LIMIT = 160;
+const KIND_LABELS = {
+  discuss: '对话', draw: '生图', tts: '配音', lyria: '配乐',
+  flow_video: '视频生成', flow_image: '图片生成', flow_trim: '片段裁剪',
+};
+const RECOVERY_LABELS = {
+  review: '待核对', download: '下载失败', resubmit: '待人工确认',
+  resume: '已挂起', active: '进行中', done: '已完成',
+};
+
+class TaskDbError extends Error {
+  constructor(message) { super(message); this.name = 'TaskDbError'; }
+}
+
+const truncate = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}…（已截断）` : text);
+const parseJson = text => {
+  try { return JSON.parse(text); } catch { return null; }
+};
+const hashInstance = epoch => createHash('sha256').update(epoch).digest('hex').slice(0, 12);
+
+// 递归脱敏：丢弃私有执行内部键，长字符串截断并标注，数组最多保留 20 项。
+function redactValue(value, depth = 0) {
+  if (typeof value === 'string') return value.length > TEXT_LIMIT ? truncate(value, TEXT_LIMIT) : value;
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 6) return '…（层级过深，已省略）';
+  if (Array.isArray(value)) return value.slice(0, 20).map(item => redactValue(item, depth + 1));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (PRIVATE_RESULT_KEYS.has(key)) continue;
+    out[key] = redactValue(item, depth + 1);
+  }
+  return out;
+}
+
+// 与队列 view() 的 canRetry 同口径：uncertain 任务是否已有“已确认产物”凭证可补下载。
+// flow_video 有凭证即可（不要求 clip_id）；flow_image / flow_trim 须 proof.kind 同类
+// 且带产物编号（src/queue.mjs exactFlowArtifact）。
+function hasDownloadProof(kind, result) {
+  const proof = result?.browserResult;
+  if (!proof) return false;
+  if (!kind.startsWith('flow_')) return true;
+  if (kind === 'flow_video') return true;
+  return proof.kind === kind
+    && (kind === 'flow_image' ? Boolean(proof.image_id) : Boolean(proof.scene_id && proof.revision));
+}
+
+// 状态 → 恢复分类。语义与 src/queue.mjs 的 view()/pump()/submit() 一致：
+// held 靠原工具原编号同参重提恢复（重启不会自动恢复），download_queued 属进行中，
+// download_held / held 可能因标签页容量挂起（result.capacity 为阻塞任务编号）。
+function recoveryOf(kind, state, result) {
+  const capacity = Array.isArray(result?.capacity) && result.capacity.length ? result.capacity : null;
+  switch (state) {
+    case 'complete':
+      return { class: 'done' };
+    case 'uncertain': {
+      const downloadRetryable = hasDownloadProof(kind, result);
+      return {
+        class: 'review', downloadRetryable,
+        hint: downloadRetryable
+          ? '网页产物已有确认凭证，可用 MCP 的 job_retry_download 只补下载，不要重新生成。'
+          : '结果未知：不要用同一编号重发。请用 MCP 的 job_status 核对原号，或在原网页人工确认后再决定补下载或换新编号重提。',
+      };
+    }
+    case 'download_held':
+      return {
+        class: 'download', blockingRequestIds: capacity,
+        hint: capacity
+          ? '下载因标签页容量不足挂起。请等阻塞任务完成、容量空出，再用 MCP 的 job_retry_download 只补下载，不会重新生成。'
+          : '产物已确认、下载未完成。可用 MCP 的 job_retry_download 只补下载，不会重新生成。',
+      };
+    case 'download_queued':
+      // next() 会拾取补下载队列，属进行中，不要引导再次补下载。
+      return { class: 'active', hint: '补下载已排队，正在执行，无需重复操作。' };
+    case 'blocked':
+      return {
+        class: 'resubmit',
+        hint: '中断发生在点击提交之前，本单未提交。请人工检查平台与页面状态后，用新的请求编号重新提交。',
+      };
+    case 'held':
+      return {
+        class: 'resume', blockingRequestIds: capacity,
+        hint: capacity
+          ? '任务因标签页容量不足挂起，服务重启不会自动恢复。请等阻塞任务完成、容量空出后，再用原工具、原编号和相同参数重新提交。'
+          : '任务排队时被挂起，服务重启不会自动恢复。请先处理挂起原因（见下方错误信息，例如先恢复同一会话中更早的任务），再用原工具、原编号和相同参数重新提交。',
+      };
+    default:
+      return { class: 'active' };
+  }
+}
+
+function taskListItem(job, recovery) {
+  return {
+    id: job.id,
+    kind: job.kind,
+    kindLabel: KIND_LABELS[job.kind] ?? job.kind,
+    state: job.state,
+    recovery: recovery.class,
+    recoveryLabel: RECOVERY_LABELS[recovery.class],
+    downloadRetryable: recovery.downloadRetryable === true,
+    created: job.created,
+    error: job.error ? truncate(job.error, LIST_ERROR_LIMIT) : null,
+  };
+}
+
+// 来源与时效：库文件位置、最后写入时间、WAL 未合并字节、生成服务是否在运行。
+function readTaskMeta(dbPath) {
+  const meta = {
+    source: relative(REPO_ROOT, dbPath),
+    readAt: new Date().toISOString(),
+    serviceRunning: false,
+    servicePid: null,
+  };
+  try { meta.dbModified = statSync(dbPath).mtime.toISOString(); } catch { /* 缺库时由调用方报错 */ }
+  try { meta.walBytes = statSync(`${dbPath}-wal`).size; } catch { meta.walBytes = 0; }
+  try {
+    const pid = Number(readFileSync(join(dirname(dbPath), 'server.lock'), 'utf8').trim());
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      try { process.kill(pid, 0); meta.serviceRunning = true; } catch (err) { if (err.code === 'EPERM') meta.serviceRunning = true; }
+      if (meta.serviceRunning) meta.servicePid = pid;
+    }
+  } catch { /* 无锁文件即服务未运行 */ }
+  return meta;
+}
+
+function openTaskDb(dbPath) {
+  let missing = false;
+  try { statSync(dbPath); }
+  catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    missing = true;
+  }
+  if (missing) {
+    throw new TaskDbError(`任务库不存在（${relative(REPO_ROOT, dbPath)}）：还没运行过生成服务，没有可展示的任务。`);
+  }
+  try { return new DatabaseSync(dbPath, { readOnly: true }); }
+  catch {
+    throw new TaskDbError(`任务库暂时无法只读打开（${relative(REPO_ROOT, dbPath)}）：可能正被生成服务占用，稍后刷新重试。`);
+  }
+}
+
+function listTasks(db, query) {
+  const rows = db.prepare('SELECT id, kind, state, result, error, created FROM jobs ORDER BY created DESC, rowid DESC').all()
+    .map(row => {
+      const recovery = recoveryOf(row.kind, row.state, parseJson(row.result));
+      return { row, recovery };
+    });
+  const counts = {};
+  const classCounts = {};
+  for (const { row, recovery } of rows) {
+    counts[row.state] = (counts[row.state] ?? 0) + 1;
+    classCounts[recovery.class] = (classCounts[recovery.class] ?? 0) + 1;
+  }
+  let filtered = rows;
+  const stateFilter = query.get('state');
+  if (stateFilter) filtered = filtered.filter(({ row }) => row.state === stateFilter);
+  const classFilter = query.get('class');
+  if (classFilter) filtered = filtered.filter(({ recovery }) => recovery.class === classFilter);
+  // 编号子串搜索在服务端做：截断（total 超过 limit）时前端本地过滤会丢截断外的任务。
+  const q = (query.get('q') ?? '').trim().toLowerCase();
+  if (q) filtered = filtered.filter(({ row }) => row.id.toLowerCase().includes(q));
+  const limitParam = Number(query.get('limit'));
+  const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 2000) : 1000;
+  // 分页 offset：在当前筛选结果内截取，total 不变；非法值按从头开始。
+  const offsetParam = Number(query.get('offset'));
+  const offset = Number.isInteger(offsetParam) && offsetParam > 0 ? Math.min(offsetParam, filtered.length) : 0;
+  return {
+    total: filtered.length,
+    counts,
+    classCounts,
+    truncated: filtered.length > offset + limit,
+    tasks: filtered.slice(offset, offset + limit).map(({ row, recovery }) => taskListItem(row, recovery)),
+  };
+}
+
+function taskDetail(db, id) {
+  const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
+  if (!job) return null;
+  const result = parseJson(job.result);
+  const recovery = recoveryOf(job.kind, job.state, result);
+  const plan = parseJson(job.plan) ?? {};
+  const slots = db.prepare(
+    `SELECT t.epoch, t.kind, t.slot, t.phase, t.active, t.reason,
+       (SELECT state FROM jobs WHERE id=t.job_id) AS jobState
+     FROM studio_tabs t WHERE t.job_id=? ORDER BY t.kind, t.slot`,
+  ).all(id).map(tab => ({
+    instance: hashInstance(tab.epoch),
+    tool: tab.kind,
+    slot: tab.slot,
+    phase: tab.phase,
+    active: Boolean(tab.active),
+    jobState: tab.jobState ?? null,
+    reason: tab.reason ?? null,
+  }));
+  return {
+    ...taskListItem(job, recovery),
+    recoveryHint: recovery.hint ?? null,
+    ...(recovery.blockingRequestIds ? { blockingRequestIds: redactValue(recovery.blockingRequestIds) } : {}),
+    plan: {
+      modelId: plan.modelId ?? null,
+      thinkingLevel: plan.thinkingLevel ?? null,
+      timeoutMs: plan.timeoutMs ?? null,
+      downloadTimeoutMs: plan.downloadTimeoutMs ?? null,
+      temporaryChat: plan.temporaryChat === true,
+      sessionKey: plan.sessionKey ?? null,
+      options: redactValue(plan.options ?? {}),
+    },
+    args: redactValue(parseJson(job.args) ?? {}),
+    result: job.state === 'complete' ? redactValue(result ?? {}) : null,
+    error: job.error ? truncate(job.error, ERROR_LIMIT) : null,
+    slots,
+  };
+}
+
+// 只读镜像 tabDiagnostics：绑定槽位 + 挂起原因，理由口径与 Store.tabHold 一致（不含释放动作分支）。
+function slotViews(db) {
+  const getJob = db.prepare('SELECT state, result FROM jobs WHERE id=?');
+  const queuedDep = db.prepare(`SELECT id FROM jobs WHERE kind=? AND json_extract(plan,'$.sessionKey')=?
+    AND state IN ('queued','held','preparing','submitted','uncertain','download_queued','download_held') LIMIT 1`);
+  const hasLegacyTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_tab_holds'").get();
+  const legacy = hasLegacyTable
+    ? db.prepare(`SELECT id, kind FROM jobs
+        WHERE kind IN ('draw','tts','lyria','discuss') AND state IN ('uncertain','download_held','download_queued','submitted')
+        AND (id IN (SELECT id FROM legacy_tab_holds) OR (json_extract(result,'$.browserResult') IS NOT NULL
+          AND json_extract(result,'$.browserResult.epoch') IS NULL))`).all()
+        .map(row => ({ request_id: row.id, tool: row.kind, reason: '升级前未决任务，请在原独立 Chrome 人工核对' }))
+    : [];
+  const slots = db.prepare('SELECT * FROM studio_tabs ORDER BY epoch, kind, slot').all().map(row => {
+    const job = getJob.get(row.job_id);
+    let reason;
+    if (row.phase !== 'bound') reason = row.reason ?? '等待核实标签页';
+    else if (job?.state !== 'complete') reason = '原任务未完成，请核对原编号或补下载';
+    else {
+      const proof = parseJson(job.result ?? '{}')?.browserResult;
+      if (!proof) reason = '缺少原网页凭证';
+      else if (proof.optionSnapshot?.unreadable?.length) reason = `无法只读核对选项 ${proof.optionSnapshot.unreadable.join(', ')}，请在原窗口保存并手动结束会话`;
+      else if (!proof.resumable && row.session_key.startsWith(`${row.kind}:named:`)) reason = '具名会话不能重开，请在原浏览器保存并手动结束';
+      else if (queuedDep.get(row.kind, row.session_key)) reason = `仍有依赖此页的任务：${queuedDep.get(row.kind, row.session_key).id}`;
+      else reason = row.active ? '当前活跃页，仅在后续提交后可自动退休' : '关闭前仍需校验原页';
+    }
+    return {
+      instance: hashInstance(row.epoch),
+      tool: row.kind,
+      slot: row.slot,
+      phase: row.phase,
+      active: Boolean(row.active),
+      jobId: row.job_id,
+      jobState: job?.state ?? null,
+      reason,
+    };
+  });
+  return { slots, legacy };
+}
+
 const sendJson = (res, status, body) => {
   const data = Buffer.from(JSON.stringify(body), 'utf8');
   res.writeHead(status, {
@@ -219,7 +488,8 @@ async function handle(req, res, ctx) {
   const port = ctx.actualPort();
   if (!checkHost(req.headers.host, port)) return sendError(res, 403, '仅限本机访问。');
   if (!checkOrigin(req.headers.origin, port)) return sendError(res, 403, '禁止跨域读取。');
-  const { pathname } = new URL(req.url, 'http://localhost');
+  const url = new URL(req.url, 'http://localhost');
+  const { pathname } = url;
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
@@ -240,6 +510,29 @@ async function handle(req, res, ctx) {
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       return sendJson(res, 200, { assets: await scanAssets(rootReal, id.value) });
     }
+    // 任务中心（第二批 · 只读）：短连接按请求开关，避免长期占用生成服务的库。
+    if (segments.length === 2 && segments[1] === 'tasks') {
+      const db = openTaskDb(ctx.dbPath);
+      try {
+        return sendJson(res, 200, { ...listTasks(db, url.searchParams), meta: readTaskMeta(ctx.dbPath) });
+      } finally { db.close(); }
+    }
+    if (segments.length === 3 && segments[1] === 'tasks') {
+      const id = decodeSegment(segments[2]);
+      if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
+      const db = openTaskDb(ctx.dbPath);
+      try {
+        const task = taskDetail(db, id.value);
+        if (!task) return sendError(res, 404, '任务编号不存在。');
+        return sendJson(res, 200, { task, meta: readTaskMeta(ctx.dbPath) });
+      } finally { db.close(); }
+    }
+    if (segments.length === 2 && segments[1] === 'slots') {
+      const db = openTaskDb(ctx.dbPath);
+      try {
+        return sendJson(res, 200, { ...slotViews(db), meta: readTaskMeta(ctx.dbPath) });
+      } finally { db.close(); }
+    }
     return sendError(res, 404, '未知路径。');
   }
   if (segments[0] === 'media' && segments.length === 2) {
@@ -255,13 +548,15 @@ async function handle(req, res, ctx) {
 export function createWorkbench(options = {}) {
   const root = resolve(options.projectsRoot ?? join(REPO_ROOT, 'projects'));
   const webDir = resolve(options.staticDir ?? join(REPO_ROOT, 'web'));
+  const dbPath = resolve(options.dbPath ?? TASK_DB_DEFAULT);
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 4173;
   const server = createServer((req, res) => {
     handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
-      if (err instanceof DriveOfflineError || err.code === 'EIO' || err.code === 'EBUSY') {
-        return sendError(res, 503, OFFLINE_MESSAGE);
+      // 任务库缺失或被占用按 503 说明原因，不掩盖。
+      if (err instanceof DriveOfflineError || err instanceof TaskDbError || err.code === 'EIO' || err.code === 'EBUSY') {
+        return sendError(res, 503, err.message);
       }
       console.error('工作台请求处理失败：', req.method, req.url, err);
       if (!res.headersSent) sendError(res, 500, '服务器内部错误。');
@@ -269,11 +564,11 @@ export function createWorkbench(options = {}) {
     });
   });
   const ctx = {
-    root, webDir,
+    root, webDir, dbPath,
     actualPort: () => server.address()?.port ?? port,
   };
   return {
-    server, root, webDir, host, port,
+    server, root, webDir, host, port, dbPath,
     start() {
       return new Promise((done, fail) => {
         server.once('error', fail);

@@ -248,7 +248,7 @@ function renderCount(shown) {
 function renderGrid() {
   const stage = $('#stage');
   stage.replaceChildren();
-  if (state.assetsStatus === 'loading') { stage.append(buildSkeleton()); return; }
+  if (state.assetsStatus === 'loading') { stage.append(buildSkeleton()); renderCount(); return; }
   if (state.assetsStatus === 'error') {
     stage.append(buildStateBlock(state.assetsError, '素材目录读取失败', true, () => loadAssets(state.projectId)));
     renderCount(0);
@@ -385,8 +385,10 @@ async function loadAssets(projectId) {
   const token = ++assetsToken;
   assetsAbort?.abort();
   assetsAbort = new AbortController();
+  state.assets = [];                    // 换期即清：数量与版本下拉不留上一期的残留
   state.assetsStatus = 'loading';
   state.selectedId = null;
+  renderVersionOptions();
   renderGrid();
   renderPreview();
   try {
@@ -545,7 +547,10 @@ const currentProjectName = () => state.projects.find((p) => p.id === state.proje
 /* ── 预览浮层（窄屏 / 中屏） ───────────────────────────── */
 
 let previewOpener = null;
+let cancelPendingPreviewClose = null;   // 未决关闭回调的清理句柄（animationend + 兜底 timer）
 function openPreview(opener) {
+  cancelPendingPreviewClose?.();        // 关闭动画期间重开：撤销旧回调，防止把新预览关掉
+  cancelPendingPreviewClose = null;
   previewOpener = opener ?? null;
   body.dataset.preview = 'open';
   $('#scrim').hidden = false;
@@ -553,6 +558,8 @@ function openPreview(opener) {
 }
 function closePreview({ immediate = false, skipFocus = false } = {}) {
   if (body.dataset.preview !== 'open') return;
+  // 浮层只是视觉收起，DOM 里媒体还在：立即暂停，不等动画结束
+  for (const media of $('#preview').querySelectorAll('video, audio')) media.pause();
   const finish = () => {
     body.dataset.preview = 'closed';
     $('#scrim').hidden = true;
@@ -562,13 +569,26 @@ function closePreview({ immediate = false, skipFocus = false } = {}) {
   if (immediate || reduceMotion.matches) { finish(); return; }
   body.dataset.preview = 'closing';
   const pane = $('#preview');
+  let settled = false;                  // animationend 与兜底只允许 finish 一次
   const done = (e) => {
-    if (e.target !== pane) return;
-    pane.removeEventListener('animationend', done);
+    if (e.target !== pane || settled) return;
+    settled = true;
+    cancelPendingPreviewClose?.();
+    cancelPendingPreviewClose = null;
     finish();
   };
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    cancelPendingPreviewClose?.();
+    cancelPendingPreviewClose = null;
+    finish();
+  }, 260);
   pane.addEventListener('animationend', done);
-  setTimeout(() => { pane.removeEventListener('animationend', done); finish(); }, 260);
+  cancelPendingPreviewClose = () => {
+    pane.removeEventListener('animationend', done);
+    clearTimeout(timer);
+  };
 }
 
 /* ── 放大图 ───────────────────────────────────────────── */
