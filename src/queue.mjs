@@ -153,7 +153,7 @@ export class JobQueue {
       const current=this.db.get(id);
       if(this.closing || current.state!==job.state || current.result!==job.result || digest!==fingerprint)
         throw new Error('任务或网页产物已变化，请重新核对。');
-      this.db.set(id,'download_queued',{browserResult,pending});
+      this.db.set(id,'download_queued',{browserResult,pending,...(stored.timings_ms?{timings_ms:stored.timings_ms}:{})});
       return view(this.db.get(id));
     } finally { this.worker=undefined; this.schedule(); }
   }
@@ -222,9 +222,15 @@ export class JobQueue {
         this.db.set(job.id,'blocked',null,this.paused.get(provider));
         continue;
       }
-      const {browserResult:previousProof,recoveryFile,pending:savedPending}=retry ? JSON.parse(job.result) : {};
+      const {browserResult:previousProof,recoveryFile,pending:savedPending,timings_ms:savedTimings}=retry ? JSON.parse(job.result) : {};
       let browserResult=previousProof,pending=savedPending;
-      const privateResult=()=>({browserResult,recoveryFile,...(pending?{pending}:{})});
+      const mergeTimings=()=>{
+        timings[phase]=Math.round(performance.now()-started);
+        if(!savedTimings) return timings;
+        const delta=Object.values(timings).reduce((sum,v)=>sum+v,0);
+        return {...savedTimings,recovery_ms:(savedTimings.recovery_ms ?? 0)+delta};
+      };
+      const privateResult=()=>({browserResult,recoveryFile,...(pending?{pending}:{}),...(savedTimings?{timings_ms:savedTimings}:{})});
       if (retry) { submitted=true; this.db.set(job.id,'submitted',privateResult()); }
       else this.db.set(job.id,'preparing');
       try {
@@ -256,11 +262,11 @@ export class JobQueue {
             submitted=true;
             if(generate) this.studio.recordSubmit(provider);
           },stage,confirm);
-        stage('complete');
-        this.db.set(job.id,'complete',{...result,...(isFlow(job.kind)?{browserResult}:{}),timings_ms:timings});
+        this.db.set(job.id,'complete',{...result,...(isFlow(job.kind)?{browserResult}:{}),timings_ms:mergeTimings()});
       } catch (error) {
+        const recordedTimings=mergeTimings();
         if(error instanceof TabCapacity && (retry || !submitted)) {
-          this.db.set(job.id,retry?'download_held':'held',{...privateResult(),capacity:error.blockers},error.message);
+          this.db.set(job.id,retry?'download_held':'held',{...privateResult(),capacity:error.blockers,timings_ms:recordedTimings},error.message);
           continue;
         }
         const message=isSafeError(error)
@@ -268,7 +274,7 @@ export class JobQueue {
         if(error instanceof ProviderError && error.pauseProvider) {
           this.paused.set(provider,provider+' 生成已暂停，本单未提交。请人工检查平台限制，解除后重启 MCP。');
         }
-        this.db.set(job.id,submitted?'uncertain':'blocked',browserResult?privateResult():pending?{pending}:null,stages[phase]+'：'+message);
+        this.db.set(job.id,submitted?'uncertain':'blocked',{...(browserResult?privateResult():pending?{pending}:{}),timings_ms:recordedTimings},stages[phase]+'：'+message);
       } finally {
         if(!isFlow(job.kind)) await this.studio.slots.finish(this.studio.context,job);
       }

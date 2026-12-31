@@ -27,6 +27,11 @@ const manifest=z.strictObject({episode:key,steps:z.array(z.strictObject({
 })).nonempty().optional()});
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const read=file=>JSON.parse(readFileSync(file,'utf8'));
+const DEFAULT_MODELS={draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3.5'};
+const stepSession=step=>step.args.session!==undefined
+  ? `${step.tool}:named:${step.args.session}`
+  : `${step.tool}:model:${step.args.model ?? DEFAULT_MODELS[step.tool] ?? ''}`;
+const PLATFORM_BLOCK_RE=/生成已暂停|配额或速率限制|异常活动|配额已用尽|人机验证|要求重新登录|尚未登录|条款或隐私|账号或用量限制|无法使用指定模型|模型请求被拒绝/;
 
 function compile(input,managed) {
   const {episode,steps,videos}=manifest.parse(input);
@@ -110,6 +115,9 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
     }
     return row;
   });
+  const rowsById=new Map(rows.map(row=>[row.request_id,row]));
+  const blockedSessions=new Map();
+  let blockedPlatform=null;
   for(const [index,step] of steps.entries()) {
     const row=rows[index],{request_id,tool,args}=step;
     const file=join(ledger,request_id+'.json');
@@ -128,10 +136,35 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       save();
     };
     const query={request_id,expected_studio:{tool,args}};
+    const session=stepSession(step);
+    const unmetDep=mode!=='status' ? step.deps.find(id=>rowsById.get(id)?.review!=='approved') : undefined;
+    const blocker=mode!=='status'
+      ? (unmetDep ? {kind:'dep',request_id:unmetDep,status:rowsById.get(unmetDep)?.job?.status ?? 'skipped'} : blockedPlatform ?? blockedSessions.get(session))
+      : null;
+    if(blocker) {
+      const reason=blocker.kind==='dep'
+        ? (blocker.status==='complete'
+          ? `前置依赖 ${blocker.request_id} 未通过审核，已跳过提交`
+          : `前置依赖 ${blocker.request_id} 未完成（${blocker.status}），已跳过提交`)
+        : blocker===blockedPlatform
+          ? `同平台前置任务 ${blocker.request_id} 触发平台阻断（${blocker.error ?? blocker.status}），已跳过提交`
+          : `同会话前置任务 ${blocker.request_id} 未完成（${blocker.status}${blocker.error?'：'+blocker.error:''}），已跳过提交`;
+      if(!known) {
+        row.skipped_reason=reason;
+        if(!blockedSessions.has(session)) blockedSessions.set(session,{request_id,status:'skipped',error:reason});
+        continue;
+      }
+      await invoke('job_status',query);
+      if(row.job.status!=='complete') {
+        row.skipped_reason=reason;
+        if(!blockedSessions.has(session)) blockedSessions.set(session,{request_id,status:row.job.status,error:reason});
+        continue;
+      }
+    }
     const deadline=Date.now()+step.timeout_ms;
     if(known) {
-      await invoke('job_status',query);
-      if(mode==='resume' && !row.sha256) {
+      if(!blocker) await invoke('job_status',query);
+      if(!blocker && mode==='resume' && !row.sha256) {
         const {status,resume_action,download_retryable}=row.job;
         if(status==='paused' && resume_action==='submit_same_request') await invoke(tool,args);
         else if((status==='paused' && resume_action==='job_retry_download') || (status==='uncertain' && download_retryable))
@@ -181,10 +214,16 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       row.review=step.approved_sha256===sha256?'approved':'required';
     }
     save();
+    if(mode!=='status' && row.job.status!=='complete') {
+      const info={request_id,status:row.job.status,error:row.job.error ?? row.driver_error};
+      blockedSessions.set(session,info);
+      if(PLATFORM_BLOCK_RE.test(row.job.error ?? '')) blockedPlatform ??= info;
+    }
     // --continuous keeps submitting independent steps and leaves their review to the end of the batch.
-    // Any step referenced by a later step (card or refs) still stops the run for approval first.
+    // Completed steps referenced by a later step (card or refs) still stop the run for approval first;
+    // failed/paused steps are isolated via blockedSessions/unmetDep so independent sessions can proceed.
     const depended=steps.slice(index+1).some(later=>later.deps.includes(request_id));
-    if(mode!=='status' && row.review!=='approved' && (!continuous || depended)) break;
+    if(mode!=='status' && row.review!=='approved' && (!continuous || (depended && row.job.status==='complete'))) break;
   }
   return rows;
 }
@@ -304,16 +343,23 @@ export function ledger(input,home=root) {
   } finally { db.close(); }
   if(!rows.length) throw new Error('驱动台账里没有 '+prefix+'* 的任务。');
   const cell=text=>String(text??'').replaceAll(home+sep,'.studio/').replaceAll('|','\\|').replace(/\s*\n\s*/g,' ');
-  const generate=row=>JSON.parse(row.result??'{}')?.timings_ms?.generate;
+  const timings=row=>JSON.parse(row.result??'{}')?.timings_ms;
+  const generate=row=>row.state==='complete'?timings(row)?.generate:undefined;
+  const stageTotal=row=>{
+    const t=timings(row);
+    if(!t || typeof t!=='object') return undefined;
+    const values=Object.values(t).filter(v=>typeof v==='number' && Number.isFinite(v));
+    return values.length ? values.reduce((sum,v)=>sum+v,0) : undefined;
+  };
   const count=(kind,states)=>rows.filter(row=>row.kind===kind&&states.includes(row.state)).length;
   const out=['## 任务台账','',`${prefix}* 共 ${rows.length} 个原号，由 \`node tools/production.mjs ledger\` 从驱动台账生成，勿手改。`,'',
-    '| 原号 | 工具 | 状态 | 创建 | 生成秒 | 说明 |','| --- | --- | --- | --- | ---: | --- |'];
+    '| 原号 | 工具 | 状态 | 创建 | 生成秒 | 阶段总秒 | 说明 |','| --- | --- | --- | --- | ---: | ---: | --- |'];
   for(const row of rows)
-    out.push(`| ${row.id} | ${row.kind} | ${LEDGER_STATES[row.state]??row.state} | ${new Date(row.created).toLocaleString('sv-SE',{hour12:false}).slice(5)} | ${seconds(generate(row))} | ${cell(row.error)} |`);
+    out.push(`| ${row.id} | ${row.kind} | ${LEDGER_STATES[row.state]??row.state} | ${new Date(row.created).toLocaleString('sv-SE',{hour12:false}).slice(5)} | ${seconds(generate(row))} | ${seconds(stageTotal(row))} | ${cell(row.error)} |`);
   out.push('','| 工具 | 已提交 | 成功 | 未确认 | 提交前阻断 | 进行中 | 生成合计秒 |','| --- | ---: | ---: | ---: | ---: | ---: | ---: |');
   for(const kind of new Set(rows.map(row=>row.kind)))
     out.push(`| ${kind} | ${count(kind,LEDGER_SUBMITTED)} | ${count(kind,['complete'])} | ${count(kind,LEDGER_SUBMITTED)-count(kind,['complete'])} | ${count(kind,['blocked','held'])} | ${count(kind,['preparing','queued'])} | ${seconds(rows.filter(row=>row.kind===kind&&row.state==='complete').reduce((sum,row)=>sum+(generate(row)??0),0))} |`);
-  out.push('','已提交含未确认；提交前阻断没有点击生成，不计提交。生成秒只统计已成功的任务。','');
+  out.push('','已提交含未确认；提交前阻断没有点击生成，不计提交。生成秒只统计已成功的任务；阶段总秒统计驱动各阶段（校准/开页/准备/生成/下载，含阻断与未确认前耗时），人工排障与后期耗时未入库，须在制作记录单列。','');
   return out.join('\n');
 }
 

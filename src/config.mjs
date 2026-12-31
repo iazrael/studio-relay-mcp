@@ -26,6 +26,11 @@ const modelProfiles = {
   },
 };
 const defaults={discuss:'gemini-4-neon',draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3.5'};
+const localizedControls={
+  'button[aria-label="Download"]':'button.download-button, button[aria-label="Download"]',
+  'button[aria-label="Close"]':'button.close-button, button[aria-label="Close"]',
+};
+const localizeControl=selector=>typeof selector==='string' ? (localizedControls[selector.trim()] ?? selector) : selector;
 export const modelIds=kind=>Object.keys(modelProfiles[kind] ?? {});
 export const thinkingLevels=['low','medium','high','xhigh'];
 export const thinkingLabels={
@@ -83,11 +88,20 @@ export function recipe(config, kind, args={}, plan) {
         r.attachmentsBusy='ms-prompt-box .composer-attachments-shelf [data-test-id="status"]:has-text("Loading")';
         r.attachmentRemove='ms-prompt-box .composer-attachments-shelf ms-prompt-media button[aria-label="Remove media"]';
       }
-      r.imageViewer ??= {image:'img.loaded-image',dialog:'mat-dialog-container:has(img.main-media-item)',
-        download:'button[aria-label="Download"]',close:'button[aria-label="Close"]'};
+      r.imageViewer ??= {
+        image:'img.loaded-image',
+        dialog:'mat-dialog-container:has(img.main-media-item)',
+        download:'button.download-button, button[aria-label="Download"]',
+        close:'button.close-button, button[aria-label="Close"]',
+      };
     }
     if (r.imageViewer && !['image','dialog','download','close'].every(k=>typeof r.imageViewer[k]==='string' && r.imageViewer[k].trim())) throw new Error('图片查看器需要校准图片、弹窗、下载和关闭控件。');
+    if (r.imageViewer) {
+      r.imageViewer={...r.imageViewer,download:localizeControl(r.imageViewer.download),close:localizeControl(r.imageViewer.close)};
+    }
   }
+  r.done=localizeControl(r.done);
+  if (r.download) r.download=localizeControl(r.download);
   if (kind!=='discuss' && !r.download && !r.imageViewer) throw new Error('未配置结果内的下载按钮。');
   const model=expectedModel(r,kind);
   if (r.temporaryChat!==undefined && typeof r.temporaryChat!=='boolean') throw new Error('temporaryChat 必须是布尔值。');

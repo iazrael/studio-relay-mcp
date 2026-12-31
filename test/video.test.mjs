@@ -376,3 +376,36 @@ test('videokit 支持单静帧缓推拉、双静帧叠化与动态镜尾帧定�
   writeFileSync(project,JSON.stringify({...base,target_lufs:-14,shots:[{id:'bad',source:'assets/a.png',end_source:null,start:0,end:1}]}));
   assert.throws(()=>kit('render',project,path('bad3'),'--preset','preview'),/end_source/);
 });
+
+test('videokit 支持透明图片与透明视频叠层',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t);
+  kit('init',path('movie'));
+  const bg=path('movie/assets/bg.png'), badge=path('movie/assets/badge.png'), anim=path('movie/assets/anim.mov');
+  // 蓝色底图
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=blue:s=180x320,format=rgb24','-frames:v','1',bg]);
+  // 红色透明 PNG 叠层
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=red:s=200x200,format=rgba','-frames:v','1',badge]);
+  // 绿色透明 MOV 叠层（RGBA PNG 编码）
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=green:s=200x200:r=24:d=1,format=rgba','-c:v','png',anim]);
+  const project=path('movie/project.json'), base=JSON.parse(readFileSync(project));
+  const shots=[{id:'s1',source:'assets/bg.png',start:0,end:2.0}];
+  const overlays=[
+    {source:'assets/badge.png',start:0.2,end:0.9,x:540,y:200,width:600,fade_in:0.1,fade_out:0.1},
+    {source:'assets/anim.mov',start:1.0,end:1.9,x:540,y:200,width:600},
+  ];
+  writeFileSync(project,JSON.stringify({...base,shots,overlays}));
+  const info=JSON.parse(kit('render',project,path('out'),'--preset','preview'));
+  assert.ok(Math.abs(info.video-2.0)<=0.1);
+  // 采样上方区域中心（720x1280 下的 x=360, y=260）
+  const sampleTop=sec=>execFileSync(ff,['-v','error','-ss',String(sec),'-i',path('out/film.mp4'),'-frames:v','1','-vf','crop=8:8:356:256,scale=1:1','-pix_fmt','rgb24','-f','rawvideo','-']);
+  const p0=sampleTop(0.05), p1=sampleTop(0.55), p2=sampleTop(1.45);
+  assert.ok(p0[2]>150 && p0[0]<80,'0.05s 叠层未开始应为蓝底');
+  assert.ok(p1[0]>150 && p1[2]<80,'0.55s PNG 叠层应偏红');
+  assert.ok(p2[1]>100 && p2[0]<80,'1.45s MOV 叠层应偏绿');
+  const edit=JSON.parse(readFileSync(path('out/edit.json'),'utf8'));
+  assert.ok(edit.inputs.some(item=>item.overlay==='assets/badge.png'));
+  assert.ok(edit.inputs.some(item=>item.overlay==='assets/anim.mov'));
+  // 非法参数：同时指定 text 和 source
+  writeFileSync(project,JSON.stringify({...base,shots,overlays:[{source:'assets/badge.png',text:'冲突',start:0,end:1}]}));
+  assert.throws(()=>kit('render',project,path('bad'),'--preset','preview'),/不能同时指定/);
+});

@@ -314,3 +314,206 @@ test('videos 首尾帧映射支持共享过渡帧复用、尾帧指纹校验与 
   const noEndPlan={...plan,videos:[{shot:'S01',start_frame:'I01',attempt:1},{shot:'S02',start_frame:'I02',end_frame:'I02_end',attempt:2}]};
   await assert.rejects(videoBatch(dir,rows,()=>assert.fail(),undefined,undefined,noEndPlan),/未在制作清单中声明/);
 });
+
+test('--continuous 同会话受阻时跳过后续同会话步骤，允许独立会话推进且不虚报未尝试任务',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'prod-session-guard-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f=join(dir,'ok.png');
+  writeFileSync(f,'ok-bytes');
+  const plan={episode:'ep10',steps:[
+    {shot:'I05',tool:'draw',role:'scene',args:{session:'s1',prompt:'p1'}},
+    {shot:'I13',tool:'draw',role:'scene',args:{session:'s1',prompt:'p2'}},
+    {shot:'I08',tool:'draw',role:'scene',args:{session:'s2',prompt:'p3'}},
+    {shot:'I14',tool:'draw',role:'scene',refs:['I13'],args:{session:'s3',prompt:'p4'}},
+    {shot:'I15',tool:'draw',role:'scene',args:{session:'s3',prompt:'p5'}},
+  ]};
+  const calls=[];
+  const call=async(name,args)=>{
+    calls.push([name,args.request_id]);
+    if(args.request_id==='ep10-draw-I05-a01') {
+      return {job_id:args.request_id,kind:'draw',status:'blocked',error:'准备提交：参考图附件长时间未完成上传，未发送生成。'};
+    }
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+  };
+  const rows=await production(plan,dir,'run',call,false,true);
+  // I05 提交受阻 -> 同会话 I13 跳过 -> 独立会话 I08 正常完成 -> 依赖 I13 的 I14 跳过 -> 与 I14 同会话 s3 的 I15 也跳过
+  assert.deepEqual(calls,[['draw','ep10-draw-I05-a01'],['draw','ep10-draw-I08-a01']]);
+  assert.equal(rows[0].job.status,'blocked');
+  assert.equal(rows[1].job,undefined);
+  assert.match(rows[1].skipped_reason,/ep10-draw-I05-a01/);
+  assert.equal(rows[2].job.status,'complete');
+  assert.equal(rows[3].job,undefined);
+  assert.match(rows[3].skipped_reason,/ep10-draw-I13-a01/);
+  assert.equal(rows[4].job,undefined);
+  assert.match(rows[4].skipped_reason,/ep10-draw-I14-a01/);
+  // 未尝试的任务不得写入 intent 文件
+  const ledgerFiles=readdirSync(join(dir,'jobs','studio')).sort();
+  assert.deepEqual(ledgerFiles,['ep10-draw-I05-a01.json','ep10-draw-I08-a01.json']);
+  // status 不应虚报未尝试任务为已提交
+  const stCalls=[];
+  const stRows=await production(plan,dir,'status',async(name,args)=>{
+    stCalls.push([name,args.request_id]);
+    return call(name,args);
+  },false,false);
+  assert.deepEqual(stCalls,[['job_status','ep10-draw-I05-a01'],['job_status','ep10-draw-I08-a01']]);
+  assert.equal(stRows[1].job,undefined);
+  assert.equal(stRows[3].job,undefined);
+});
+
+test('--continuous 遇平台限流/条款阻断时暂停同平台后续步骤，不写入未尝试 intent',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'prod-platform-guard-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const plan={episode:'ep10',steps:[
+    {shot:'I01',tool:'draw',role:'scene',args:{session:'s1',prompt:'p1'}},
+    {shot:'I02',tool:'draw',role:'scene',args:{session:'s2',prompt:'p2'}},
+    {shot:'M01',tool:'lyria',args:{session:'m1',prompt:'music'}},
+  ]};
+  const calls=[];
+  const call=async(name,args)=>{
+    calls.push([name,args.request_id]);
+    return {job_id:args.request_id,kind:'draw',status:'blocked',error:'准备提交：AI Studio 显示配额或速率限制。'};
+  };
+  const rows=await production(plan,dir,'run',call,false,true);
+  assert.deepEqual(calls,[['draw','ep10-draw-I01-a01']]);
+  assert.equal(rows[1].job,undefined);
+  assert.match(rows[1].skipped_reason,/ep10-draw-I01-a01/);
+  assert.equal(rows[2].job,undefined);
+  assert.match(rows[2].skipped_reason,/ep10-draw-I01-a01/);
+  assert.deepEqual(readdirSync(join(dir,'jobs','studio')),['ep10-draw-I01-a01.json']);
+});
+
+test('ledger 展示阶段总秒（含阻断任务耗时）并注明人工排障未入库',t=>{
+  const home=mkdtempSync(join(tmpdir(),'ledger-stages-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const db=new DatabaseSync(join(home,'relay.sqlite'));
+  db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,args TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL,result TEXT,error TEXT,created TEXT NOT NULL)');
+  const insert=db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)');
+  const created='2026-12-31T01:00:00.000Z';
+  insert.run('ep10-draw-I05-a01','draw','{}','{}','blocked',JSON.stringify({timings_ms:{preflight:50,browser:450,prepare:90000}}),'上传超时',created);
+  insert.run('ep10-draw-I06-a01','draw','{}','{}','uncertain',JSON.stringify({timings_ms:{preflight:50,generate:12000}}),'等待超时',created);
+  db.close();
+  const text=ledger({episode:'ep10',steps:[{tool:'draw',shot:'I05',role:'scene',args:{prompt:'p'}}]},home);
+  assert.match(text,/阶段总秒/);
+  assert.match(text,/90\.5/);
+  // uncertain 任务不计入生成秒，只在阶段总秒展示耗时
+  assert.match(text,/\| ep10-draw-I06-a01 \| draw \| 未确认 \| [^|]+ \|  \| 12\.1 \| 等待超时 \|/);
+  assert.match(text,/人工排障/);
+});
+
+test('--continuous resume：uncertain 不重发且隔离同会话，paused 同号恢复成功后同会话继续',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'prod-resume-guard-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f=join(dir,'ok.png');
+  writeFileSync(f,'ok-bytes');
+  const plan={episode:'ep10',steps:[
+    {shot:'I01',tool:'draw',role:'scene',args:{session:'s1',prompt:'p1'}},
+    {shot:'I02',tool:'draw',role:'scene',args:{session:'s1',prompt:'p2'}},
+    {shot:'I03',tool:'draw',role:'scene',args:{session:'s2',prompt:'p3'}},
+  ]};
+  // 场景 A：I01 uncertain（无 download_retryable）-> resume 不重发 I01，继续跳过同会话 I02，推进独立会话 I03
+  let calls=[];
+  await production(plan,dir,'run',async(name,args)=>{
+    calls.push([name,args.request_id]);
+    if(args.request_id==='ep10-draw-I01-a01') return {job_id:args.request_id,kind:'draw',status:'uncertain',error:'等待生成：超时'};
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+  },false,true);
+  calls=[];
+  const rUncertain=await production(plan,dir,'resume',async(name,args)=>{
+    calls.push([name,args.request_id]);
+    if(args.request_id==='ep10-draw-I01-a01') return {job_id:args.request_id,kind:'draw',status:'uncertain',error:'等待生成：超时'};
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+  },false,true);
+  assert.deepEqual(calls,[['job_status','ep10-draw-I01-a01'],['job_status','ep10-draw-I03-a01']]);
+  assert.equal(rUncertain[1].job,undefined);
+  assert.match(rUncertain[1].skipped_reason,/ep10-draw-I01-a01/);
+
+  // 场景 B：paused(submit_same_request) -> resume 原号重试成功后，同会话后续 I02 正常提交
+  const dir2=mkdtempSync(join(tmpdir(),'prod-resume-paused-'));
+  t.after(()=>rmSync(dir2,{recursive:true,force:true}));
+  const f2=join(dir2,'ok.png');
+  writeFileSync(f2,'ok-bytes');
+  let phase='paused';
+  await production(plan,dir2,'run',async(name,args)=>{
+    if(args.request_id==='ep10-draw-I01-a01' && phase==='paused')
+      return {job_id:args.request_id,kind:'draw',status:'paused',resume_action:'submit_same_request'};
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f2,bytes:8}};
+  },false,true);
+  const resumeCalls=[];
+  const rResumed=await production(plan,dir2,'resume',async(name,args)=>{
+    resumeCalls.push([name,args.request_id]);
+    if(name==='job_status' && args.request_id==='ep10-draw-I01-a01')
+      return {job_id:args.request_id,kind:'draw',status:'paused',resume_action:'submit_same_request'};
+    phase='ok';
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f2,bytes:8}};
+  },false,true);
+  assert.deepEqual(resumeCalls,[
+    ['job_status','ep10-draw-I01-a01'],
+    ['draw','ep10-draw-I01-a01'],
+    ['draw','ep10-draw-I02-a01'],
+    ['job_status','ep10-draw-I03-a01'],
+  ]);
+  assert.equal(rResumed[1].job.status,'complete');
+});
+
+for(const failStatus of ['blocked','uncertain','paused']) test(`--continuous 被下游依赖的步骤 ${failStatus} 时不中断独立会话，下游跳过且不写 intent`,async t=>{
+  const dir=mkdtempSync(join(tmpdir(),`prod-dep-${failStatus}-`));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f=join(dir,'ok.png');
+  writeFileSync(f,'ok-bytes');
+  const plan={episode:'ep10',steps:[
+    {shot:'A',tool:'draw',role:'scene',args:{session:'failed',prompt:'A'}},
+    {shot:'B',tool:'draw',role:'scene',args:{session:'independent',prompt:'B'}},
+    {shot:'C',tool:'draw',role:'scene',refs:['A'],args:{session:'downstream',prompt:'C'}},
+  ]};
+  const makeFail=id=>failStatus==='paused'
+    ? {job_id:id,kind:'draw',status:'paused',resume_action:'submit_same_request',error:'暂停'}
+    : {job_id:id,kind:'draw',status:failStatus,error:failStatus==='blocked'?'准备提交：参考图上传超时，未生成':'等待生成：超时'};
+  const calls=[];
+  const call=async(name,args)=>{
+    calls.push([name,args.request_id]);
+    if(args.request_id==='ep10-draw-A-a01') return makeFail(args.request_id);
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+  };
+  const rows=await production(plan,dir,'run',call,false,true);
+  assert.deepEqual(calls,[['draw','ep10-draw-A-a01'],['draw','ep10-draw-B-a01']]);
+  assert.equal(rows[0].job.status,failStatus);
+  assert.equal(rows[1].job.status,'complete');
+  assert.equal(rows[2].job,undefined);
+  assert.match(rows[2].skipped_reason,/ep10-draw-A-a01/);
+  assert.deepEqual(readdirSync(join(dir,'jobs','studio')).sort(),['ep10-draw-A-a01.json','ep10-draw-B-a01.json']);
+
+  // resume --continuous：uncertain/blocked 不重发 A，C 继续跳过；paused 仅原号重试一次，A 完成后因未审停下不消费到 C
+  const resumeCalls=[];
+  const resumed=await production(plan,dir,'resume',async(name,args)=>{
+    resumeCalls.push([name,args.request_id]);
+    if(args.request_id==='ep10-draw-A-a01') {
+      if(failStatus==='paused' && name==='draw') return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+      return makeFail(args.request_id);
+    }
+    return {job_id:args.request_id,kind:'draw',status:'complete',result:{path:f,bytes:8}};
+  },false,true);
+  if(failStatus==='paused') {
+    // A 原号重试完成但未审核且被 C 依赖 -> 在 A 停审，不提交 C
+    assert.deepEqual(resumeCalls,[['job_status','ep10-draw-A-a01'],['draw','ep10-draw-A-a01']]);
+    assert.equal(resumed[0].job.status,'complete');
+    assert.equal(resumed[0].review,'required');
+    assert.equal(resumed[2].job,undefined);
+  } else {
+    assert.deepEqual(resumeCalls,[['job_status','ep10-draw-A-a01'],['job_status','ep10-draw-B-a01']]);
+    assert.equal(resumed[2].job,undefined);
+    assert.match(resumed[2].skipped_reason,/ep10-draw-A-a01/);
+  }
+  assert.deepEqual(readdirSync(join(dir,'jobs','studio')).sort(),['ep10-draw-A-a01.json','ep10-draw-B-a01.json']);
+
+  // 非 continuous 模式行为不变：A 失败立即停下，不推进 B
+  if(failStatus==='blocked') {
+    const dir2=mkdtempSync(join(tmpdir(),'prod-noncont-dep-'));
+    t.after(()=>rmSync(dir2,{recursive:true,force:true}));
+    const ncCalls=[];
+    await production(plan,dir2,'run',async(name,args)=>{
+      ncCalls.push([name,args.request_id]);
+      return makeFail(args.request_id);
+    },false,false);
+    assert.deepEqual(ncCalls,[['draw','ep10-draw-A-a01']]);
+  }
+});

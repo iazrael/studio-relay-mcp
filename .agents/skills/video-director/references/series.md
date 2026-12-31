@@ -49,7 +49,7 @@ node tools/production.mjs ledger "$ep/制作/production.json" > "$ep/制作/任�
 ```
 
 - status 查询已登记的原号并核对文件，显示 video_id 和本地视频台账校验结果。未登记的步骤不会提交。台账在 jobs/studio/。
-- run 按序执行，任一未完成或待审核即停，退出码 3。角色卡和每种新拍法的第一张照此先审；其余互相独立的步骤加 `--continuous` 连续提交，它只在未审核步骤被后续镜头依赖（角色卡）时停下。批次结束后统一核对 job.result.path 的内容，把通过步骤的文件 sha256 写到各自的 approved_sha256。不得预填或自动批准。配音超时长时调整口播或确认新目标，单独检查可用 `python3 -B tools/videokit.py probe 音频文件 --target-seconds 60`。
-- resume 先核实原参数，仅按暂停指令同号恢复一次，或补取已确认的产物。驱动超时保留最后一次任务状态。操作结果未知时核实原号。授权重做才增加该步骤 attempt 并清除审核值，角色卡换版需同步递增已执行的依赖镜头 attempt 并重审。
+- run 按序执行，任一未完成或待审核即停，退出码 3。角色卡和每种新拍法的第一张照此先审；其余互相独立的步骤加 `--continuous` 连续提交，它只在未审核步骤被后续镜头依赖（角色卡或 `refs`）时停下；若某步骤未完成（如上传阻断、未确认或暂停），`--continuous` 自动跳过同一会话（及遇平台限流/条款阻断时的同平台）后续步骤且不写入未尝试 intent，同时允许真正独立的会话继续推进。批次结束后统一核对 job.result.path 的内容，把通过步骤的文件 sha256 写到各自的 approved_sha256。不得在生成核验前预填或自动批准。配音超时长时调整口播或确认新目标，单独检查可用 `python3 -B tools/videokit.py probe 音频文件 --target-seconds 60`。
+- resume 先核实原参数，仅按暂停指令同号恢复一次，或补取已确认的产物。驱动超时保留最后一次任务状态。操作结果未知时核实原号。在已获授权的预算/补拍预留内重做时递增该步骤 attempt 并清除审核值，角色卡换版需同步递增已执行的依赖镜头 attempt 并重审。
 - video 在本期预算内执行。将已审核首帧（及尾帧）原文件复制到 `$ep/制作/assets/`，在 `$ep/制作/project.json` 中配置镜头 `id`、`flow.start_frame`（以及可选 `flow.end_frame`）、`flow.request_id` 与 `source`（`assets/视频编号.mp4`）。未使用顶层 `videos` 时，视频编号由对应生图步骤的 `video_attempt` 控制；使用顶层 `videos` 时，由 `videos[].attempt` 控制并允许同一张已审图片跨镜复用为首帧/尾帧。补拍只递增对应 `attempt` / `video_attempt`，原任务确认 complete 或 blocked 后运行 `node tools/production.mjs sync "$ep/制作/production.json"`，检查列出的编号变更。video 可追加 `--batch-size 1` 先验一种新拍法，退出码 3 表示已分批暂停，复核后原命令续跑；`--cooldown-ms`（非负整数毫秒）控制相邻两次新提交的等待，默认不等待，因为串行生成本身相隔几十秒，驱动另有同平台 20 秒下限，被平台提示异常活动时再传 20000。驱动核对全部首尾帧指纹，按 24、30、60fps 预检后调用 flow-batch，续跑仍用 video。成片渲染统一输出到 `$ep/制作/renders/<preview|final>-N/`。
-- ledger 只读驱动台账，输出本期全部原号的状态、创建时间、生成耗时和按工具的对账表。驱动运行中也能用，不会改动任务状态。
+- ledger 只读驱动台账，输出本期全部原号的状态、创建时间、生成耗时、阶段总耗时（含阻断与未确认前耗时）和按工具的对账表；人工排障与后期耗时未入库，仍须在 `制作/制作记录.md` 单列。驱动运行中也能用，不会改动任务状态。

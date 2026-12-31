@@ -206,6 +206,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     entries, srt, last = [], [], 0
     for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
         for i, item in enumerate(items):
+            if layer and 'source' in item:
+                require('text' not in item, '叠层不能同时指定 text 和 source')
+                continue
             t = number(item['start'], 0, p['shots'][-1]['end'])
             end = number(item['end'], t+.01, p['shots'][-1]['end'])
             text = item['text']
@@ -439,10 +442,54 @@ def render(file, out, preset, interpolate):
     require(not problems, '以下镜头取段无效，请一次修正后重试：\n'+'\n'.join(problems))
     n = len(shots)
     filters.append(''.join(f'[v{i}][a{i}]' for i in range(n))+f'concat=n={n}:v=1:a=1[v][fx]')
+    video_label = 'v'
+    media_overlays = [item for item in p.get('overlays', []) if 'source' in item]
+    if media_overlays:
+        filters.append(f'[{video_label}]fps={fps}[vbase]')
+        video_label = 'vbase'
+    for k, ov in enumerate(media_overlays):
+        require('text' not in ov, '叠层不能同时指定 text 和 source')
+        ov_start = number(ov['start'], 0, duration)
+        ov_end = number(ov['end'], ov_start + .01, duration)
+        ov_dur = ov_end - ov_start
+        ov_src = asset(ov['source'])
+        ov_info = probe(ov_src)
+        require(ov_info['width'] and ov_info['height'], '叠层素材无法解码')
+        inputs.append(dict(overlay=ov['source'], start=ov_start, end=ov_end,
+                           sha256=sha256_file(ov_src), **ov_info))
+        ref_w = number(ov.get('width', ov_info['width']), 16, 1080)
+        target_w = max(2, round(ref_w * width / 1080))
+        ref_x = number(ov.get('x', 540), 0, 1080)
+        ref_y = number(ov.get('y', 220), 0, 1920)
+        x_expr = f'{round(ref_x * width / 1080)}-w/2'
+        y_expr = str(round(ref_y * height / 1920))
+        fade_in = number(ov.get('fade_in', 0), 0, ov_dur)
+        fade_out = number(ov.get('fade_out', 0), 0, ov_dur)
+        ov_idx = in_idx
+        in_idx += 1
+        if is_image(ov_src):
+            cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', '-i', ov_src]
+            chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
+        else:
+            cmd += ['-i', ov_src]
+            chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
+        if fade_in > 0:
+            chain += f',fade=t=in:st=0:d={fade_in:.4f}:alpha=1'
+        if fade_out > 0:
+            chain += f',fade=t=out:st={max(0.0, ov_dur - fade_out):.4f}:d={fade_out:.4f}:alpha=1'
+        chain += f',setpts=PTS+{ov_start:.4f}/TB[ov{k}]'
+        filters.append(chain)
+        next_label = f'vov{k}'
+        filters.append(
+            f'[{video_label}][ov{k}]overlay=x={x_expr}:y={y_expr}:eof_action=pass:format=auto'
+            f":enable='between(t,{ov_start:.4f},{ov_end:.4f})'[{next_label}]"
+        )
+        video_label = next_label
     features = run(FF, '-hide_banner', '-filters')
     require(' ass ' in features, '需要带 libass 的 FFmpeg，可设置 FFMPEG 指向完整版本')
     subtitles(p, out)
-    filters.append(f'[v]fps={fps},ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
+    fps_prefix = '' if media_overlays else f'fps={fps},'
+    filters.append(f'[{video_label}]{fps_prefix}ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
     effects = number(p.get('effects_db', -17), -100, 12)
     filters.append(f'[fx]volume={effects}dB[effects]')
     labels = '[effects]'

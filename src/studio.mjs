@@ -83,11 +83,48 @@ async function clickControl(el, label = '页面控件') {
 // AI Studio can unmount old text chunks while retaining the turn shells.
 // Count the text turns (not standalone attachments), but read only their actual prompt.
 function userTurns(page,r) {
-  if(r.users!=='ms-chat-turn.user-turn .turn-content ms-text-chunk') return visible(page,r.users);
-  const turns=page.locator('ms-chat-turn.user-turn:is(.text-chunk-host,:has(.turn-content ms-text-chunk))');
+  const shells=r.users==='ms-chat-turn.user-turn .turn-content ms-text-chunk';
+  const turns=shells ? page.locator('ms-chat-turn.user-turn:is(.text-chunk-host,:has(.turn-content ms-text-chunk))') : visible(page,r.users);
   return {
     count:()=>turns.count(),
-    nth:index=>visible(turns.nth(index),'.turn-content ms-text-chunk'),
+    nth:index=>{
+      const loc=shells ? visible(turns.nth(index),'.turn-content ms-text-chunk') : turns.nth(index);
+      return new Proxy(loc,{get(target,key){
+        if(key==='innerText') return async options=>{
+          const plain=await target.innerText(options);
+          // Recover only DOM-proven bold markers; never strip characters from the expected request.
+          const marked=await target.evaluate(node=>{
+            if(!node?.querySelectorAll || !node.querySelectorAll('strong').length) return null;
+            const raw=node.textContent, plain=node.innerText, spans=[];
+            let offset=0;
+            const walk=el=>{
+              if(el.nodeType===Node.TEXT_NODE) { offset+=el.textContent.length; return; }
+              const start=offset;
+              for(const child of el.childNodes) walk(child);
+              if(el.nodeType===Node.ELEMENT_NODE && el.tagName==='STRONG') spans.push([start,offset]);
+            };
+            walk(node);
+            // Map text-node offsets into visible text; retain every layout newline from innerText.
+            const starts=[], ends=[0];
+            let at=0;
+            for(let i=0;i<raw.length;i++) {
+              while(plain[at]==='\n' && raw[i]!=='\n') at++;
+              if(raw[i]!==plain[at]) return null;
+              starts[i]=at;
+              ends[i+1]=++at;
+            }
+            if(plain.slice(at).replace(/\n/g,'')) return null;
+            const markers=spans.flatMap(([a,b])=>[starts[a] ?? ends[a],ends[b]]).sort((a,b)=>b-a);
+            let marked=plain;
+            for(const index of markers) marked=marked.slice(0,index)+'**'+marked.slice(index);
+            return marked;
+          },undefined,{timeout:TIME});
+          return marked ?? plain;
+        };
+        const value=Reflect.get(target,key);
+        return typeof value==='function' ? value.bind(target) : value;
+      }});
+    },
   };
 }
 const one = async (scope, selector, label = '页面控件') => {
@@ -870,10 +907,22 @@ export class Studio {
     if(!page || await context.pageId(page)!==row.target) throw new Error('原页面已变化，无法核实。');
     const url=page.url();
     if(url!==pending.url) {
-      const previous=this.slots.db.latestSessionJob(job.kind,plan.sessionKey,args.session,job.id);
-      const prior=previous?.state==='complete' && JSON.parse(previous.result).browserResult;
-      if(pending.url!==r.newUrl || !savedDraw(job,prior,r,row,url)) throw new Error('原页面已变化，无法核实。');
-      await verifyDrawSave(page,r,previous,prior,pending.beforeResult);
+      const firstSaved=job.kind==='draw' && pending.beforeResult===0 && pending.url===r.newUrl &&
+        new URL(r.newUrl).pathname==='/prompts/new_chat' &&
+        /^https:\/\/aistudio\.google\.com\/prompts\/[a-zA-Z0-9_-]{33}$/.test(url) &&
+        sessionUrl(url,r)===url;
+      if(firstSaved) {
+        // The original lease and target were checked above; require the exact first prompt too.
+        const users=userTurns(page,r);
+        if(await users.count()!==1 || norm(await text(users.nth(0)))!==norm(args.prompt))
+          throw new Error('原页面提示词或结果归属已变化。');
+        await verifyModel(page,r,job.kind);
+      } else {
+        const previous=this.slots.db.latestSessionJob(job.kind,plan.sessionKey,args.session,job.id);
+        const prior=previous?.state==='complete' && JSON.parse(previous.result).browserResult;
+        if(pending.url!==r.newUrl || !savedDraw(job,prior,r,row,url)) throw new Error('原页面已变化，无法核实。');
+        await verifyDrawSave(page,r,previous,prior,pending.beforeResult);
+      }
     }
     const results=visible(page,r.results);
     const audio=isAudio(job.kind);

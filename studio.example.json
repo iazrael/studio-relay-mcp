@@ -44,8 +44,8 @@
     "imageViewer": {
       "image": "img.loaded-image",
       "dialog": "mat-dialog-container:has(img.main-media-item)",
-      "download": "button[aria-label=\"Download\"]",
-      "close": "button[aria-label=\"Close\"]"
+      "download": "button.download-button, button[aria-label=\"Download\"]",
+      "close": "button.close-button, button[aria-label=\"Close\"]"
     },
     "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
     "blocker": "",
@@ -78,8 +78,8 @@
     "prompt": "textarea[aria-label=\"Speech block text\"]",
     "run": "body:not(:has(mat-dialog-container:has(input[aria-label=\"Search voices\"]):visible)) button.ctrl-enter-submits",
     "results": "ms-audio-footer ms-music-player",
-    "done": "button[aria-label=\"Download\"]",
-    "download": "button[aria-label=\"Download\"]",
+    "done": "button.download-button, button[aria-label=\"Download\"]",
+    "download": "button.download-button, button[aria-label=\"Download\"]",
     "busy": "button.ctrl-enter-submits:has-text(\"Stop\")",
     "blocker": "mat-dialog-container:not(:has(input[aria-label=\"Search voices\"]))",
     "accessBlocker": "mat-snack-bar-container:has-text(\"permission denied\")",
@@ -116,8 +116,8 @@
     "prompt": "textarea[aria-label=\"Prompt input\"]",
     "run": "button.ctrl-enter-submits",
     "results": "ms-audio-footer ms-music-player",
-    "done": "button[aria-label=\"Download\"]",
-    "download": "button[aria-label=\"Download\"]",
+    "done": "button.download-button, button[aria-label=\"Download\"]",
+    "download": "button.download-button, button[aria-label=\"Download\"]",
     "blocker": "mat-dialog-container"
   },
   "flow_video": {

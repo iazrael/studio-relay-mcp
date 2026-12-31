@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { waitForRun } from '../src/studio.mjs';
+import { recipe } from '../src/config.mjs';
 import { JobQueue } from '../src/queue.mjs';
 import { launchDouble } from './double.mjs';
 import { config } from './fixture.mjs';
@@ -207,4 +208,103 @@ test('TTS 页面弹出 permission denied 提示横幅时立即识别拒绝，不
   assert.equal(st.status,'uncertain');
   assert.match(st.error,/模型请求被拒绝/);
   assert.equal((await readFile(join(home,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);
+});
+
+for(const scenario of ['saved','other-url','changed-prompt']) test('首次生图超时后自动保存地址，恢复核对 '+scenario,async t=>{
+  const home=await mkdtemp(join(tmpdir(),'claim-first-draw-'));
+  const browser=await launchDouble(home);
+  const draw={...config.draw,newUrl:'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',sessionPath:'^/prompts/[a-zA-Z0-9_-]{33}$',timeoutMs:1};
+  const q=new JobQueue(home,{...config,draw},async()=>browser);
+  t.after(async()=>{await q.close();await rm(home,{recursive:true,force:true});});
+  q.submit('draw',{request_id:'first-saved',prompt:'first-image',session:'first-draw'});
+  await q.worker;
+  assert.equal(q.status('first-saved').status,'uncertain');
+  await sleep(100);
+  const [page]=[...browser.pages()];
+  page.url=()=>scenario==='other-url'?'https://aistudio.google.com/apps':'https://aistudio.google.com/prompts/'+'A'.repeat(33);
+  if(scenario==='changed-prompt') {
+    const locator=page.locator.bind(page);
+    page.locator=selector=>selector!==draw.users?locator(selector):{
+      filter(){return this;},count(){return 1;},nth(){return {innerText:()=> 'different-image',evaluate:()=>null};},
+    };
+  }
+  if(scenario!=='saved') {
+    await assert.rejects(q.reconcileStudio('first-saved'),/原页面|提示词|归属/);
+    assert.equal(q.status('first-saved').status,'uncertain');
+  } else {
+    const {fingerprint}=await q.reconcileStudio('first-saved');
+    assert.match(fingerprint,/^[a-f0-9]{64}$/);
+    await q.reconcileStudio('first-saved',fingerprint);
+    await q.worker;
+    assert.equal(q.status('first-saved').status,'complete',q.status('first-saved').error);
+  }
+  assert.equal((await readFile(join(home,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);
+});
+
+test('recipe 兼容旧英文 Download/Close 配置与默认 imageViewer，并保留自定义选择器',()=>{
+  const base={
+    tts:{calibrated:true,newUrl:'https://aistudio.google.com/generate-speech?model=gemini-3.8-flash-tts',model:'#m',opener:'#o',prompt:'#p',run:'#r',results:'#res',done:'button[aria-label="Download"]',download:'button[aria-label="Download"]'},
+    draw:{calibrated:true,newUrl:'https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3',model:'#m',prompt:'#p',run:'#r',users:'.u',results:'.res',done:'img.loaded-image'},
+    lyria:{calibrated:true,newUrl:'https://aistudio.google.com/new_music?model=lyria-3.5',model:'#m',opener:'#o',prompt:'#p',run:'#r',results:'#res',done:'button.custom-done',download:'button.custom-dl'},
+  };
+  const ttsR=recipe(base,'tts');
+  assert.match(ttsR.done,/button\.download-button/);
+  assert.match(ttsR.done,/button\[aria-label="Download"\]/);
+  assert.match(ttsR.download,/button\.download-button/);
+  const drawR=recipe(base,'draw');
+  assert.match(drawR.imageViewer.download,/button\.download-button/);
+  assert.match(drawR.imageViewer.close,/button\.close-button/);
+  const lyriaR=recipe(base,'lyria');
+  assert.equal(lyriaR.done,'button.custom-done');
+  assert.equal(lyriaR.download,'button.custom-dl');
+});
+
+for(const mode of ['unique','missing','duplicate']) test('本地化下载按钮范围与唯一性核对 '+mode,async t=>{
+  const home=await mkdtemp(join(tmpdir(),'claim-i18n-'));
+  const browser=await launchDouble(home);
+  const origNewPage=browser.newPage.bind(browser);
+  browser.newPage=()=>{
+    const page=origNewPage();
+    const origLocator=page.locator.bind(page);
+    page.locator=selector=>{
+      const base=origLocator(selector);
+      if(selector!==config.tts.results) return base;
+      const wrap=loc=>{
+        const origChild=loc.locator.bind(loc);
+        loc.locator=sel=>{
+          const matchesLocalized=sel.includes('button.download-button');
+          if(sel.includes('aria-label="Download"') || matchesLocalized) {
+            const count=()=>matchesLocalized ? (mode==='unique'?1:mode==='duplicate'?2:0) : 0;
+            const realBtn=origChild('a.download');
+            return {
+              filter(){return this;},
+              count,
+              first(){return this;},
+              waitFor(){if(!count()) throw new Error('Timeout');},
+              click(opts){return realBtn.click(opts);},
+            };
+          }
+          return origChild(sel);
+        };
+        const origNth=loc.nth.bind(loc);
+        loc.nth=i=>wrap(origNth(i));
+        return loc;
+      };
+      return wrap(base);
+    };
+    return page;
+  };
+  const tts={...config.tts,done:'button[aria-label="Download"]',download:'button[aria-label="Download"]',timeoutMs:1200};
+  const q=new JobQueue(home,{...config,tts},async()=>browser);
+  t.after(async()=>{await q.close();await rm(home,{recursive:true,force:true});});
+  q.submit('tts',{request_id:'i18n-'+mode,prompt:'hello',session:'i18n-'+mode});
+  await q.worker;
+  const st=q.status('i18n-'+mode);
+  if(mode==='unique') {
+    assert.equal(st.status,'complete',st.error);
+  } else {
+    assert.equal(st.status,'uncertain');
+  }
+  const raw=JSON.parse(q.db.get('i18n-'+mode).result ?? '{}');
+  assert.ok(raw.timings_ms && typeof raw.timings_ms.generate==='number','应记录各阶段耗时 timings_ms');
 });
