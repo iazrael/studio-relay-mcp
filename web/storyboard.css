@@ -8,6 +8,34 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   body.sb-page .topbar__note { display: inline-block; font-size: 11px; padding: 2px 6px; }
 }
 
+/* 顶栏：返回素材库在最左，内存/写入说明靠右（覆盖 style.css 的首链接右推规则） */
+body.sb-page .topbar > a:first-of-type { margin-left: 0; }
+body.sb-page .topbar__note { margin-left: auto; }
+
+/* ── 真实模式：状态横幅与整页兜底 ────────────────────── */
+.sb-banner {
+  margin: var(--sp-3) auto 0; max-width: 860px;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line-strong); border-radius: var(--r-l);
+  background: var(--raised); box-shadow: var(--shadow);
+  font-size: 13px; line-height: 1.6; color: var(--text-2);
+}
+.sb-banner--danger { border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: var(--danger-fill); color: var(--danger); }
+.sb-banner--info { border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: var(--accent-fill); color: var(--accent); }
+.sb-banner__text { font-weight: 600; overflow-wrap: anywhere; }
+
+.sb-loadstate {
+  margin: var(--sp-6) auto; max-width: 480px;
+  display: flex; flex-direction: column; gap: var(--sp-3);
+  padding: var(--sp-5);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  border-radius: var(--r-l); background: var(--surface); box-shadow: var(--shadow);
+}
+.sb-loadstate[hidden] { display: none; }
+.sb-loadstate__title { display: flex; align-items: center; gap: var(--sp-2); font-size: 16px; font-weight: 650; color: var(--danger); }
+.sb-loadstate__detail { font-size: 13px; color: var(--text-2); line-height: 1.7; overflow-wrap: anywhere; }
+.sb-loadstate__actions { display: flex; gap: var(--sp-2); }
+
 /* ── 两栏骨架 ─────────────────────────────────────────── */
 .sb-shell { flex: 1; display: flex; min-height: 0; }
 
@@ -31,6 +59,16 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   display: flex; flex-direction: column; gap: var(--sp-2);
   padding: 0 var(--sp-2) var(--sp-4);
 }
+/* 空列表态：无可编辑对象时的说明与恢复路径 */
+.sb-empty {
+  margin: var(--sp-4) var(--sp-2);
+  padding: var(--sp-4);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--raised);
+  font-size: 13px; color: var(--text-3); line-height: 1.7;
+  overflow-wrap: anywhere;
+}
 .sb-shot {
   display: flex; align-items: flex-start; gap: var(--sp-2);
   width: 100%; padding: var(--sp-2);
@@ -43,7 +81,7 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   background: var(--accent-fill);
   box-shadow: inset 3px 0 0 var(--accent);
 }
-/* 缩略图：自绘样例画面；无来源镜头显示缺失态 */
+/* 缩略图：真实素材用 img/video，模拟样例用自绘画面；无来源镜头显示缺失态 */
 .sb-thumb {
   position: relative; flex: none;
   width: 58px; height: 38px;
@@ -53,6 +91,12 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   overflow: hidden;
 }
 .sb-thumb > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sb-thumb > img, .sb-thumb > video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; display: block;
+}
+.sb-thumb--audio { display: grid; place-items: center; }
+.sb-thumb--audio .icon { width: 18px; height: 18px; color: var(--accent); }
 .sb-thumb--missing {
   display: grid; place-items: center;
   background: var(--danger-fill);
@@ -113,6 +157,17 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   background: var(--well);
 }
 .sb-media > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sb-media > img, .sb-media > video {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; display: block; background: var(--well);
+}
+.sb-media__audio {
+  position: absolute; inset: 0;
+  display: grid; place-items: center; align-content: center; gap: var(--sp-3);
+}
+.sb-media__audio .sb-media__glyph { display: flex; align-items: center; gap: var(--sp-2); color: var(--accent); font-weight: 600; font-size: 13px; }
+.sb-media__audio .icon { width: 22px; height: 22px; }
+.sb-media__audio audio { width: min(420px, 90%); }
 .sb-media__note {
   position: absolute; left: 50%; bottom: var(--sp-3); translate: -50% 0;
   max-width: calc(100% - var(--sp-5) * 2);
