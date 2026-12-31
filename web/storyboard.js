@@ -141,7 +141,7 @@ const state = {
 };
 let timeline;
 if (MODE === 'sim') {
-  timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}};
+  timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}, reset() {}};
 } else {
   try {
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'timeline.css'; document.head.append(link);
@@ -150,7 +150,7 @@ if (MODE === 'sim') {
     $('timeline-open').hidden = false;
   } catch (err) {
     console.error('时间轴模块加载失败：', err);
-    timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}};
+    timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}, reset() {}};
   }
 }
 $('timeline-open').addEventListener('click', () => timeline.open());
@@ -377,26 +377,39 @@ async function initReal() {
   announce(state.disk.doc
     ? `已载入落盘版本 ${state.disk.revision}。`
     : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
-  void loadAssets();
-  void loadTimeline();
+  const ticket = resetTimelineData();
+  void loadAssets(ticket);
+  void loadTimeline(ticket);
 }
 
-async function loadTimeline() {
+let timelineDataEpoch = 0;
+function resetTimelineData() {
+  const ticket = ++timelineDataEpoch;
+  state.assets = new Map(); state.assetsReady = false;
+  timeline.reset();
+  refreshMedia();
+  return ticket;
+}
+async function loadTimeline(ticket) {
   try {
     const data = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/timeline`);
+    if (ticket !== timelineDataEpoch) return;
     timeline.setProjection(data);
-  } catch { timeline.setError('时间轴数据读取失败，请重读页面。'); }
+  } catch { if (ticket === timelineDataEpoch) timeline.setError('时间轴数据读取失败，请重读页面。'); }
 }
 
 // 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
-async function loadAssets() {
+async function loadAssets(ticket) {
   try {
     const body = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`);
+    if (ticket !== timelineDataEpoch) return;
     state.assets = new Map((Array.isArray(body.assets) ? body.assets : []).map(asset => [asset.path, asset]));
     state.assetsReady = true;
   } catch {
+    if (ticket !== timelineDataEpoch) return;
     state.assets = new Map();
     state.assetsReady = false;
+    timeline.setError('素材列表读取失败，时间轴媒体不可用，请重读页面。');
   }
   refreshMedia();
   timeline.setAssets(state.assets);
@@ -786,6 +799,7 @@ async function rereadReal() {
   const dirty = formDirty() || unsavedDiffCount() > 0;
   if (dirty && !(await confirmDiscard('重读', '重读会以服务端最新版本重建本页：未落盘的内存修改与表单输入都会放弃。', true))) return;
   beginBusy('正在重读');
+  const ticket = resetTimelineData();
   // 文案在 applyDraftResponse 之后按最新落盘状态取值（旧值会在重建前求值）
   const rebuild = body => {
     applyDraftResponse(body);
@@ -795,14 +809,15 @@ async function rereadReal() {
       : state.disk.doc ? `已重读服务端内容：现在基于落盘版本 ${state.disk.revision}，未落盘修改已放弃。`
       : state.disk.revision === 0 ? '已重读服务端内容：草稿已不存在，回到首存基线（版本 0），未落盘修改已放弃。'
       : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
-    void loadAssets();
+    void loadAssets(ticket);
+    void loadTimeline(ticket);
   };
   try {
     rebuild(await api(DRAFT_URL));
   } catch (err) {
     // 草稿被外部删除等 404 附快照场景：同样重建，回到首存基线或只读展示
     if (err.status === 404 && err.body?.storyboard) rebuild(err.body);
-    else announce(`重读失败：${err.message} 本页内容未变。`, true);
+    else { timeline.setError('重读失败，时间轴数据未更新，请重试。'); announce(`重读失败：${err.message} 分镜内容未变，时间轴数据已清空。`, true); }
   } finally {
     endBusy();
   }
