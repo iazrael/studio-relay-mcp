@@ -163,6 +163,7 @@ function endBusy() {
 // 统一追加序号，保证生成键与真实键互不相撞（同键要求 id 与位置都相同）。
 // 行键只用于选择、aria-current 与回焦，不回写 shot.id、不参与素材映射。
 function rowKeyOf(shot, index) {
+  if (!state.readonly) return shot.id;
   const shots = state.session.doc.shots;
   const first = shots.findIndex(item => item.id === shot.id);
   const anyHash = shots.some(item => item.id.includes('#'));

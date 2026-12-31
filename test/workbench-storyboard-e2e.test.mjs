@@ -1187,3 +1187,26 @@ test('真实 id 含井号的重号列表：行键互不撞键，逐行可独立�
   });
   await rm(base, { recursive: true, force: true });
 });
+
+test('含井号的可编辑镜头排序和撤回后仍选中原镜头', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-hash-move-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const projects = await makeIssueProjects(base);
+  const shots = [
+    { id: 'scene#1', start: 0, end: 3 },
+    { id: 'scene2', start: 3, end: 5 },
+  ];
+  await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify({ shots }));
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    const selected = page.locator('.sb-shot[aria-current="true"]');
+    await page.click('#move-down');
+    assert.deepEqual(await selected.evaluateAll(rows => rows.map(r => r.dataset.id)), ['scene#1']);
+    assert.match(await page.innerText('#meta'), /第 2 \/ 2 镜/);
+    await page.click('#undo');
+    assert.equal(await selected.getAttribute('data-id'), 'scene#1');
+    assert.match(await page.innerText('#meta'), /第 1 \/ 2 镜/);
+    assert.deepEqual(failures, []);
+  });
+});
