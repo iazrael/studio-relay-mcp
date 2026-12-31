@@ -1,3 +1,4 @@
+import * as context from '../tools/workbench-ai-context.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -12,19 +13,6 @@ import { createMockCloudCLI } from '../tools/workbench-ai-mock.mjs';
 const combo = { provider: 'mock', model: 'small', effort: 'high' };
 const original = { projectId: 'p1', shotId: 's1', prompt: '牧场', narration: '清晨',
   locked: false, referenceVersions: ['ref'], constraints: ['保留造型'] };
-const context = {
-  snapshotOf: shot => ({ ...shot, baseVersion: shot.referenceVersions[0] }),
-  buildContext: ({ prompt, narration, constraints, baseVersion }, ids) =>
-    ({ ...ids, prompt, narration, constraints, baseVersion }),
-  validateSuggestions(raw, ctx) {
-    const { requestId, shotId, baseVersion, suggestions } = JSON.parse(raw);
-    assert.deepEqual([requestId, shotId, baseVersion], [ctx.requestId, ctx.shotId, ctx.baseVersion]);
-    assert.equal(suggestions.length, 3);
-    return suggestions.map(after => ({ id: after, reason: '构图', generationCount: 1,
-      diff: [{ field: 'prompt', before: ctx.prompt, after }] }));
-  },
-};
-
 async function fixture(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'wb-ai-'));
   const file = join(dir, 'shot.json');
@@ -76,7 +64,7 @@ async function fixture(t, options = {}) {
   }
   const caps = await api('capabilities');
   const body = { requestId: caps.requestPrefix + 'one', projectId: 'p1', shotId: 's1',
-    baseVersion: 'ref', intent: '推近', confirmed: true, ...combo };
+    baseVersion: context.snapshotOf(original).baseVersion, intent: '推近', confirmed: true, ...combo };
   const submit = (changes, status = 202) => api('suggestions', { ...body, ...changes }, status);
   const detail = (id, ...args) => api('suggestions/' + id, ...args);
   return Object.assign(f, { api, upstream, caps, body, submit, detail });
@@ -129,7 +117,8 @@ test('并发同号、归属、最小上下文、回放和拒绝', async t => {
   run.page.events = [{ seq: 2 }, { seq: 1 }, { seq: 2 }];
   const ready = await detail(a.id);
   assert.equal(ready.state, 'ready');
-  assert.equal(ready.suggestions[0].diff[0].before, '牧场');
+  assert.deepEqual(ready.suggestions.map(item => item.diff), ['近景', '中景', '远景'].map(after =>
+    [{ field: 'prompt', before: original.prompt, after }]));
   const page = await detail(a.id + '/events?after=0');
   assert.deepEqual(page.events.map(e => e.state), ['pending', 'running', 'ready']);
   assert.ok(page.events.every(e => e.at === 100));
@@ -156,7 +145,7 @@ test('收结果和读详情时重查版本、锁和删除', async t => {
     const stale = await f.detail(id);
     assert.equal(stale.state, 'stale');
     assert.equal(stale.suggestions, undefined);
-    assert.equal(stale.currentVersion, shot?.referenceVersions[0] ?? null);
+    assert.equal(stale.currentVersion, shot ? context.snapshotOf(shot).baseVersion : null);
     await f.submit(changes, 409);
   }
 });
@@ -185,6 +174,7 @@ test('按原轮核验，回放缺口可查完整回复，空闲或尾段不算�
     [r => { r.result.runId = 'other'; }, 'needs_review'],
     [r => { r.result.reply = 'raw-secret'; }, 'failed'],
     [r => { r.result.reply = '{}'; }, 'failed'],
+    [r => r.finish(['近景', '中景', '远景']), 'failed'],
   ];
   for (const [i, [mutate, expected]] of cases.entries()) {
     const { id } = await f.submit({ requestId: f.body.requestId + i });

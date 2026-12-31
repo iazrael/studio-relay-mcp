@@ -17,7 +17,10 @@ export function createMockCloudCLI(combination) {
       const run = {
         sessionId, runId, page: { streamEpoch: 1, lastSeq: 0, events: [] },
         status: { state: 'running', runId }, result: null,
-        finish(suggestions = ['近景', '中景', '远景']) {
+        finish(suggestions = ['近景', '中景', '远景'].map((frame, i) => ({
+          id: String(i + 1), reason: '调整景别', generationCount: 1,
+          changes: { prompt: input.message.prompt === frame ? frame + '构图' : frame },
+        }))) {
           run.page = { streamEpoch: 1, lastSeq: 2, events: [{ seq: 1 }, { seq: 2 }] };
           run.status = { state: 'idle', runId };
           run.result = { runId, success: true, complete: true,
