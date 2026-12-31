@@ -1,0 +1,229 @@
+// 制作工作台 · 分镜内存编辑与撤回（第四批第1轮，临时约定样例）。
+// 纯函数：不落盘、不接服务、不改入参；session 在共享结构 {projectId, shots, warnings}
+// 之上附加 revision（版本号）与 history（撤回历史），每次操作返回新 session。
+// 版本比较口径：镜头顺序 + 每镜的锁定、时长与编辑字段（旁白/提示词/参考素材），
+// 不含 source/start/end/captionTexts/candidateIds；原始来源与原始时间不可通过任何命令修改。
+
+const DOC_FIELDS = ['projectId', 'shots', 'warnings'];
+const SHOT_FIELDS = ['id', 'source', 'start', 'end', 'duration', 'captionTexts', 'narration', 'prompt', 'referenceIds', 'locked', 'candidateIds'];
+export const EDITABLE_FIELDS = ['narration', 'prompt', 'referenceIds', 'duration'];
+const FIELD_LABELS = { narration: '旁白', prompt: '提示词', referenceIds: '参考素材', duration: '时长' };
+const COMMAND_FIELDS = {
+  edit: ['type', 'shotId', 'field', 'value', 'baseRevision'],
+  lock: ['type', 'shotId', 'baseRevision'],
+  unlock: ['type', 'shotId', 'baseRevision'],
+  move: ['type', 'shotId', 'toIndex', 'baseRevision'],
+  undo: ['type', 'baseRevision'],
+};
+
+export class WorkbenchEditError extends Error {
+  constructor(code, message, details = undefined) {
+    super(message);
+    this.name = 'WorkbenchEditError';
+    this.code = code;
+    if (details !== undefined) this.details = details;
+  }
+}
+
+const fail = (code, message, details) => { throw new WorkbenchEditError(code, message, details); };
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = value => typeof value === 'string';
+const nonEmpty = value => typeof value === 'string' && value.length > 0;
+const stringList = value => Array.isArray(value) && value.every(x => typeof x === 'string');
+const second = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const arrayEqual = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const checkFields = (value, allowed, label) => {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) fail('UNKNOWN_FIELD', `${label}含未知字段：${key}`, { field: key });
+  }
+};
+
+function validateReferences(value, label) {
+  if (!Array.isArray(value)) fail('INVALID_SHAPE', `${label}必须是字符串数组`);
+  if (!value.every(x => nonEmpty(x))) fail('INVALID_SHAPE', `${label}不能包含空或非字符串编号`);
+  if (new Set(value).size !== value.length) fail('INVALID_SHAPE', `${label}存在重复编号`);
+}
+
+export function validateShot(raw, { label = '分镜' } = {}) {
+  if (!object(raw)) fail('INVALID_SHAPE', `${label}不是对象`);
+  checkFields(raw, SHOT_FIELDS, label);
+  if (!nonEmpty(raw.id)) fail('INVALID_SHAPE', `${label}的 id 必须是非空字符串`);
+  if (raw.source !== null && !nonEmpty(raw.source)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 source 必须是字符串或 null`);
+  if (!second(raw.start) || !second(raw.end) || raw.start > raw.end) fail('INVALID_SHAPE', `${label} ${raw.id} 的 start/end 必须是非负秒数且 start ≤ end`);
+  if (!(typeof raw.duration === 'number' && Number.isFinite(raw.duration) && raw.duration > 0)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 duration 必须是正的有限秒数`);
+  if (!stringList(raw.captionTexts) || !stringList(raw.candidateIds)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 captionTexts/candidateIds 必须是字符串数组`);
+  if (!text(raw.narration) || !text(raw.prompt)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 narration/prompt 必须是字符串`);
+  validateReferences(raw.referenceIds, `${label} ${raw.id} 的 referenceIds`);
+  if (typeof raw.locked !== 'boolean') fail('INVALID_SHAPE', `${label} ${raw.id} 的 locked 必须是布尔值`);
+  return { ...raw, captionTexts: [...raw.captionTexts], referenceIds: [...raw.referenceIds], candidateIds: [...raw.candidateIds] };
+}
+
+export function validateDoc(raw) {
+  if (!object(raw)) fail('INVALID_SHAPE', '文档不是对象');
+  checkFields(raw, DOC_FIELDS, '文档');
+  if (!nonEmpty(raw.projectId)) fail('INVALID_SHAPE', 'projectId 必须是非空字符串');
+  if (!Array.isArray(raw.shots)) fail('INVALID_SHAPE', 'shots 必须是数组');
+  if (!stringList(raw.warnings)) fail('INVALID_SHAPE', 'warnings 必须是字符串数组');
+  const seen = new Set();
+  const shots = raw.shots.map((item, index) => {
+    const shot = validateShot(item, { label: `shots[${index}]` });
+    if (seen.has(shot.id)) fail('INVALID_SHAPE', `分镜 id 重复：${shot.id}`);
+    seen.add(shot.id);
+    return shot;
+  });
+  return { projectId: raw.projectId, shots, warnings: [...raw.warnings] };
+}
+
+const cloneShot = shot => ({ ...shot, captionTexts: [...shot.captionTexts], referenceIds: [...shot.referenceIds], candidateIds: [...shot.candidateIds] });
+const cloneDoc = doc => ({ projectId: doc.projectId, shots: doc.shots.map(cloneShot), warnings: [...doc.warnings] });
+const copyValue = (field, value) => field === 'referenceIds' ? [...value] : value;
+const sameValue = (field, a, b) => field === 'referenceIds' ? arrayEqual(a, b) : a === b;
+
+// 版本比较口径：顺序 + 每镜的锁、时长与编辑字段。
+export function shotFingerprint(shot) {
+  return { id: shot.id, locked: shot.locked, duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: [...shot.referenceIds] };
+}
+export function shotsFingerprint(shots) { return shots.map(shotFingerprint); }
+export function sameFingerprint(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+// 对比两份镜头列表，返回面向人的变更描述；只看版本比较口径内的字段。
+export function diffShots(before, after) {
+  const changes = [];
+  const beforeIds = before.map(shot => shot.id);
+  const afterIds = after.map(shot => shot.id);
+  if (!sameFingerprint(beforeIds, afterIds)) changes.push(`顺序 ${JSON.stringify(beforeIds)} → ${JSON.stringify(afterIds)}`);
+  const beforeById = new Map(before.map(shot => [shot.id, shot]));
+  for (const shot of after) {
+    const prev = beforeById.get(shot.id);
+    if (!prev) continue;
+    if (prev.locked !== shot.locked) changes.push(`分镜 ${shot.id} ${shot.locked ? '锁定' : '解锁'}`);
+    if (prev.duration !== shot.duration) changes.push(`分镜 ${shot.id} 时长 ${prev.duration} → ${shot.duration}`);
+    if (prev.narration !== shot.narration) changes.push(`分镜 ${shot.id} 旁白变更`);
+    if (prev.prompt !== shot.prompt) changes.push(`分镜 ${shot.id} 提示词变更`);
+    if (!arrayEqual(prev.referenceIds, shot.referenceIds)) changes.push(`分镜 ${shot.id} 参考素材 ${JSON.stringify(prev.referenceIds)} → ${JSON.stringify(shot.referenceIds)}`);
+  }
+  return changes;
+}
+
+export function createSession(raw) {
+  return { doc: validateDoc(raw), revision: 0, history: [] };
+}
+
+function findShot(doc, shotId) {
+  if (!nonEmpty(shotId)) fail('INVALID_SHAPE', 'shotId 必须是非空字符串');
+  const index = doc.shots.findIndex(shot => shot.id === shotId);
+  if (index === -1) fail('SHOT_NOT_FOUND', `分镜不存在：${shotId}`, { shotId });
+  return index;
+}
+
+function validateValue(field, value) {
+  if (field === 'duration') {
+    if (!(typeof value === 'number' && Number.isFinite(value) && value > 0)) fail('INVALID_SHAPE', '时长必须是正的有限秒数');
+  } else if (field === 'referenceIds') {
+    validateReferences(value, '参考素材编号');
+  } else if (!text(value)) {
+    fail('INVALID_SHAPE', `${FIELD_LABELS[field]}必须是字符串`);
+  }
+}
+
+function applyEdit(session, { shotId, field, value }) {
+  if (!EDITABLE_FIELDS.includes(field)) fail('INVALID_SHAPE', `不支持的编辑字段：${String(field)}（原始来源、原始时间与字幕、候选等字段不可编辑）`);
+  const index = findShot(session.doc, shotId);
+  const shot = session.doc.shots[index];
+  if (shot.locked) fail('LOCKED', `分镜 ${shotId} 已锁定，不能修改${FIELD_LABELS[field]}`, { shotId, field });
+  validateValue(field, value);
+  if (sameValue(field, shot[field], value)) {
+    // 输入不变：不推进版本、不进历史，只记一条 warning。
+    const doc = cloneDoc(session.doc);
+    doc.warnings.push(`分镜 ${shotId} 的${FIELD_LABELS[field]}未变化，本次编辑忽略`);
+    return { session: { doc, revision: session.revision, history: [...session.history] }, applied: { changed: false, kind: 'edit', shotId, field, revision: session.revision } };
+  }
+  const doc = cloneDoc(session.doc);
+  doc.shots[index] = { ...doc.shots[index], [field]: copyValue(field, value) };
+  const entry = { kind: 'edit', shotId, field, before: copyValue(field, shot[field]), after: copyValue(field, value), fingerprintAfter: shotFingerprint(doc.shots[index]) };
+  return { session: { doc, revision: session.revision + 1, history: [...session.history, entry] }, applied: { changed: true, kind: 'edit', shotId, field, revision: session.revision + 1 } };
+}
+
+function applyLock(session, { shotId }, locked) {
+  const index = findShot(session.doc, shotId);
+  const shot = session.doc.shots[index];
+  if (shot.locked === locked) fail(locked ? 'ALREADY_LOCKED' : 'ALREADY_UNLOCKED', `分镜 ${shotId} ${locked ? '已经锁定' : '本就未锁定'}`, { shotId });
+  const doc = cloneDoc(session.doc);
+  doc.shots[index] = { ...doc.shots[index], locked };
+  const entry = { kind: 'lock', shotId, before: !locked, after: locked, fingerprintAfter: shotFingerprint(doc.shots[index]) };
+  return { session: { doc, revision: session.revision + 1, history: [...session.history, entry] }, applied: { changed: true, kind: 'lock', shotId, revision: session.revision + 1 } };
+}
+
+// toIndex 是移动完成后在 shots 数组中的最终下标；区间内其余镜头整体让位。
+function applyMove(session, { shotId, toIndex }) {
+  const shots = session.doc.shots;
+  if (!Number.isSafeInteger(toIndex) || toIndex < 0 || toIndex >= shots.length) fail('INVALID_SHAPE', `toIndex 必须是 0 到 ${shots.length - 1} 的整数`);
+  const fromIndex = findShot(session.doc, shotId);
+  if (shots[fromIndex].locked) fail('LOCKED', `分镜 ${shotId} 已锁定，不能移动`, { shotId });
+  if (fromIndex === toIndex) {
+    const doc = cloneDoc(session.doc);
+    doc.warnings.push(`分镜 ${shotId} 移动目标与当前位置相同，本次排序忽略`);
+    return { session: { doc, revision: session.revision, history: [...session.history] }, applied: { changed: false, kind: 'move', shotId, revision: session.revision } };
+  }
+  const lo = Math.min(fromIndex, toIndex);
+  const hi = Math.max(fromIndex, toIndex);
+  for (let i = lo; i <= hi; i++) {
+    if (i !== fromIndex && shots[i].locked) fail('LOCKED', `移动会跨位挤动已锁定分镜 ${shots[i].id}`, { shotId: shots[i].id });
+  }
+  const orderBefore = shots.map(shot => shot.id);
+  const doc = cloneDoc(session.doc);
+  const [moved] = doc.shots.splice(fromIndex, 1);
+  doc.shots.splice(toIndex, 0, moved);
+  const entry = { kind: 'move', shotId, fromIndex, toIndex, orderBefore, fingerprintAfter: shotsFingerprint(doc.shots) };
+  return { session: { doc, revision: session.revision + 1, history: [...session.history, entry] }, applied: { changed: true, kind: 'move', shotId, revision: session.revision + 1 } };
+}
+
+const describeEntry = entry => {
+  if (entry.kind === 'edit') return `分镜 ${entry.shotId} 的${FIELD_LABELS[entry.field]}编辑`;
+  if (entry.kind === 'lock') return `分镜 ${entry.shotId} ${entry.after ? '锁定' : '解锁'}`;
+  return `分镜 ${entry.shotId} 从位置 ${entry.fromIndex} 移到 ${entry.toIndex}`;
+};
+
+function applyUndo(session) {
+  if (session.history.length === 0) fail('EMPTY_HISTORY', '没有可撤回的操作');
+  const entry = session.history[session.history.length - 1];
+  const doc = cloneDoc(session.doc);
+  // 撤回前先做版本比较：受影响范围必须仍处于该操作完成后的状态，否则视为新修改，拒绝撤回。
+  if (entry.kind === 'move') {
+    if (!sameFingerprint(shotsFingerprint(session.doc.shots), entry.fingerprintAfter)) {
+      fail('UNDO_CONFLICT', `分镜 ${entry.shotId} 的排序结果之后又有新修改，撤回终止`, { kind: entry.kind, shotId: entry.shotId });
+    }
+    const byId = new Map(doc.shots.map(shot => [shot.id, shot]));
+    if (entry.orderBefore.some(id => !byId.has(id))) fail('UNDO_CONFLICT', `分镜 ${entry.shotId} 的撤回目标顺序不完整，撤回终止`, { kind: entry.kind, shotId: entry.shotId });
+    doc.shots = entry.orderBefore.map(id => byId.get(id));
+  } else {
+    const index = findShot(doc, entry.shotId);
+    if (!sameFingerprint(shotFingerprint(session.doc.shots[index]), entry.fingerprintAfter)) {
+      fail('UNDO_CONFLICT', `分镜 ${entry.shotId} 在待撤回操作之后又有新修改，撤回终止`, { kind: entry.kind, shotId: entry.shotId });
+    }
+    doc.shots[index] = entry.kind === 'edit'
+      ? { ...doc.shots[index], [entry.field]: copyValue(entry.field, entry.before) }
+      : { ...doc.shots[index], locked: entry.before };
+  }
+  doc.warnings.push(`已撤回：${describeEntry(entry)}`);
+  return { session: { doc, revision: session.revision + 1, history: session.history.slice(0, -1) }, applied: { changed: true, kind: 'undo', undone: describeEntry(entry), revision: session.revision + 1 } };
+}
+
+export function applyCommand(session, command) {
+  if (!object(session) || !object(session.doc) || !Array.isArray(session.history) || !Number.isSafeInteger(session.revision)) {
+    fail('INVALID_SHAPE', 'session 不是有效的编辑会话');
+  }
+  if (!object(command)) fail('INVALID_SHAPE', '命令不是对象');
+  const allowed = COMMAND_FIELDS[command.type];
+  if (!allowed) fail('UNKNOWN_COMMAND', `未知命令类型：${String(command.type)}`);
+  checkFields(command, allowed, '命令');
+  if (!Number.isSafeInteger(command.baseRevision) || command.baseRevision < 0) fail('INVALID_SHAPE', 'baseRevision 必须是非负整数');
+  if (command.baseRevision !== session.revision) fail('REVISION_CONFLICT', `命令基于版本 ${command.baseRevision}，当前已是版本 ${session.revision}，旧版本命令不生效`);
+  switch (command.type) {
+    case 'edit': return applyEdit(session, command);
+    case 'lock': return applyLock(session, command, true);
+    case 'unlock': return applyLock(session, command, false);
+    case 'move': return applyMove(session, command);
+    case 'undo': return applyUndo(session);
+  }
+}
