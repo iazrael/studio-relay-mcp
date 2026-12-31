@@ -447,3 +447,14 @@ body.sb-page .topbar__note { margin-left: auto; }
   .sb-dirty { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .sb-shot:active { transform: none; } }
+@media (max-width: 999px) {
+  .sb-workspace { scroll-padding-bottom: 56px; }
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor { height: 100%; min-height: 168px; }
+}
+@media (max-width: 767px) {
+  .sb-page:has(.timeline:not([hidden])) .sb-banner--info { display: none; }
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor__head { height: 36px; }
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor__head .sb-sec-title { display: none; }
+  .sb-page:has(.timeline:not([hidden])) .sb-transport { padding-block: 4px; }
+  .sb-page:has(.timeline:not([hidden])) .sb-detail__title { display: none; }
+}

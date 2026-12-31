@@ -67,3 +67,11 @@
   .timeline-note { padding: 4px 8px; }
   .sb-page:has(.timeline:not([hidden])) .sb-status:not(.is-error) { position: absolute; clip-path: inset(50%); }
 }
+.timeline-bar { flex-wrap: wrap; }
+.timeline-units { padding-left: 16px; }
+@media (max-width: 767px) {
+  .timeline-units { padding-left: 8px; }
+  .timeline-rail .timeline-label:nth-child(2), .timeline-picture { height: 44px; }
+  .timeline-picture .timeline-clip { height: 36px; }
+  .timeline-thumb { height: 28px; }
+}

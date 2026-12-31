@@ -35,7 +35,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   const writes = []; page.on('request', req => { if (!['GET','HEAD'].includes(req.method())) writes.push(req.method()); if (!req.url().startsWith(origin)) writes.push('外部请求'); });
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`);
   await page.locator('#shot-list button').first().waitFor();
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   await page.getByText('跨镜字幕', {exact:true}).last().waitFor();
   assert.equal(await page.locator('.timeline-captions .timeline-clip').count(),1);
   await page.getByText('配音超出画面', {exact:false}).waitFor();
@@ -44,15 +44,15 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   assert.equal(await page.locator('.timeline-picture img').count(), 1);
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).textContent(), /缺媒体/);
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'), /4–8/);
-  await page.getByRole('button',{name:'原稿',exact:true}).click();
+  await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'), /6–10/);
   await page.getByRole('slider', {name:'播放头'}).focus();
   await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight');
   assert.equal(await page.getByRole('slider', {name:'播放头'}).getAttribute('aria-valuenow'), '2');
   await page.keyboard.press('Home');
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   await page.locator('#f-prompt').fill('保留输入');
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   await page.locator('.timeline-picture .timeline-clip').nth(1).click();
   await page.locator('#discard-cancel').click();
   assert.equal(await page.locator('#f-prompt').inputValue(),'保留输入');
@@ -60,13 +60,13 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   await page.screenshot({path:'/tmp/workbench-timeline-desktop.png'});
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:'/tmp/workbench-timeline-mobile.png'});
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   assert.equal(await page.locator('#f-prompt').inputValue(),'保留输入');
   await page.setViewportSize({width:1440,height:900});
   page.once('dialog', dialog => dialog.accept());
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent('第11期-重号')}`);
   await page.locator('#shot-list button').nth(1).waitFor();
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   await page.locator('.timeline-picture .timeline-clip').nth(1).click();
   assert.equal(await page.locator('#shot-list button').nth(1).getAttribute('aria-current'), 'true');
   assert.match(await page.locator('.timeline-note').last().textContent(), /^4\.0 秒/);
@@ -75,3 +75,8 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   assert.deepEqual(await readdir(dir), ['assets','draft.json','project.json']);
   for (const [i,f] of files.entries()) assert.deepEqual(await readFile(join(dir,f)),before[i]);
 });
+
+async function showTimeline(page) {
+  if (await page.locator('#timeline').isHidden()) await page.locator('#timeline-open').click();
+  await page.locator('#timeline').waitFor();
+}

@@ -32,20 +32,20 @@ async function save(page) { await page.locator('#save').click(); await page.loca
 
 test('冲突重读刷新字幕和替换或移除的音轨', async t => {
   const {page,dir,draft,project,writes,url} = await fixture(t);
-  await open(page,url); await page.locator('#timeline-open').click();
-  await page.getByRole('button',{name:'原稿',exact:true}).click();
+  await open(page,url); await showTimeline(page);
+  await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'),/4–8/);
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   await page.locator('#f-duration').fill('6'); await save(page);
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'),/6–10/);
   assert.match(await page.locator('.timeline-captions .timeline-clip').getAttribute('title'),/3–7/);
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   draft.captions = [{start:1,end:3,text:'新字幕'}]; await writeFile(join(dir,'draft.json'),JSON.stringify(draft));
   delete project.voiceover; project.bgm = 'assets/voice.wav'; await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('触发冲突'); await page.locator('#save').click();
   await page.locator('#reread').waitFor({state:'visible'}); await page.locator('#reread').click(); await page.locator('#discard-confirm').click();
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   await page.getByText('新字幕',{exact:true}).waitFor();
   assert.equal(await page.locator('.timeline-captions .timeline-clip').count(),1);
   assert.equal(await page.locator('.timeline-voice .timeline-clip').count(),0);
@@ -56,12 +56,12 @@ test('冲突重读刷新字幕和替换或移除的音轨', async t => {
 test('切换较短原稿时播放头和字幕受限', async t => {
   const {page,url} = await fixture(t,{voice:false}); await open(page,url);
   await page.locator('#f-duration').fill('6'); await save(page);
-  await page.locator('#timeline-open').click(); await page.getByRole('button',{name:'原稿',exact:true}).click();
+  await showTimeline(page); await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   const slider = page.getByRole('slider',{name:'播放头'}); await slider.focus(); await page.keyboard.press('End');
   assert.equal(await slider.getAttribute('aria-valuenow'),'10');
   for (let i = 0; i < 4; i++) await page.getByRole('button',{name:'放大',exact:true}).click();
   await page.locator('.timeline-scroll').evaluate(el => { el.scrollLeft = el.scrollWidth; });
-  await page.getByRole('button',{name:'草稿预排 · 预估'}).click();
+  await page.getByRole('button',{name:'原稿',exact:true}).click();
   assert.equal(await slider.getAttribute('aria-valuemax'),'8'); assert.equal(await slider.getAttribute('aria-valuenow'),'8');
   assert.match(await page.locator('.timeline-note').last().textContent(),/^8\.0 秒 · 当前无字幕/);
   assert.equal(await page.locator('.timeline-scroll').evaluate(el => { const line = el.querySelector('.timeline-head').getBoundingClientRect(), box = el.getBoundingClientRect(); return line.left >= box.left && line.left <= box.right; }),true);
@@ -69,7 +69,7 @@ test('切换较短原稿时播放头和字幕受限', async t => {
 
 test('同起点画面块各自选镜且取消保留输入', async t => {
   const {page,url,writes} = await fixture(t,{overlap:true}); await open(page,url);
-  await page.locator('#f-prompt').fill('保留'); await page.locator('#timeline-open').click();
+  await page.locator('#f-prompt').fill('保留'); await showTimeline(page);
   await page.locator('.timeline-picture .timeline-clip').nth(1).click(); await page.locator('#discard-cancel').click();
   assert.equal(await page.locator('#f-prompt').inputValue(),'保留');
   assert.equal(await page.locator('#shot-list button').first().getAttribute('aria-current'),'true');
@@ -83,14 +83,14 @@ test('同起点画面块各自选镜且取消保留输入', async t => {
 
 test('重读后空时间轴将播放头归零', async t => {
   const {page,dir,draft,project,url} = await fixture(t); await open(page,url);
-  await page.locator('#timeline-open').click(); await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await showTimeline(page); await page.locator('.timeline-voice .timeline-clip').waitFor();
   await page.getByRole('slider',{name:'播放头'}).focus(); await page.keyboard.press('End');
   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'),'15');
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   draft.shots = []; draft.captions = []; delete project.voiceover; delete project.bgm;
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click(); await page.locator('#reread').waitFor({state:'visible'});
-  await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await page.locator('#timeline-open').click();
+  await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await showTimeline(page);
   await page.getByText('暂无可定位画面', {exact:false}).waitFor();
   const slider = page.getByRole('slider',{name:'播放头'});
   assert.equal(await slider.getAttribute('aria-valuemax'),'0'); assert.equal(await slider.getAttribute('aria-valuenow'),'0');
@@ -113,7 +113,7 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
   delete project.voiceover; delete project.bgm; await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click();
   await page.locator('#reread').waitFor({state:'visible'}); await page.locator('#reread').click(); await page.locator('#discard-confirm').click();
-  await page.locator('#timeline-open').click(); await page.locator('.timeline-captions .timeline-clip').getByText('重读字幕',{exact:true}).waitFor();
+  await showTimeline(page); await page.locator('.timeline-captions .timeline-clip').getByText('重读字幕',{exact:true}).waitFor();
   release(); await finished;
   await page.waitForFunction(() => ['timeline','assets'].every(suffix => performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('/' + suffix)).length >= 2));
   assert.equal(await page.locator('.timeline-captions .timeline-clip').textContent(),'重读字幕');
@@ -144,7 +144,7 @@ test('旧音频元数据迟到及投影失败时不恢复旧轨', async t => {
   delete project.voiceover; delete project.bgm; await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click(); await page.locator('#reread').waitFor({state:'visible'});
   await page.route('**/api/projects/*/timeline', route => route.fulfill({status:503,contentType:'application/json',body:'{"error":"模拟断盘"}'}));
-  await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await page.locator('#timeline-open').click();
+  await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await showTimeline(page);
   await page.getByText('时间轴数据读取失败，请重读页面。').waitFor(); release(); await completed;
   await page.waitForFunction(() => window.timelineAudioEvents >= 2);
   assert.equal(await page.locator('.timeline-voice .timeline-clip').count(),0);
@@ -160,23 +160,67 @@ test('分镜重读失败时说明失败并保留表单输入', async t => {
   await page.locator('#reread').click(); await page.locator('#discard-confirm').click();
   await page.locator('#status').getByText('重读失败', {exact:false}).waitFor();
   assert.equal(await page.locator('#f-prompt').inputValue(),'失败后保留');
-  await page.locator('#timeline-open').click(); await page.getByText('重读失败，时间轴数据未更新，请重试。').waitFor();
+  await showTimeline(page); await page.getByText('重读失败，时间轴数据未更新，请重试。').waitFor();
 });
 
 test('手机从列表进入详情和时间轴，返回保留滚动及输入', async t => {
   const {page,url,writes} = await fixture(t,{mobile:true}); await open(page,url);
   await page.locator('#shot-list button').nth(1).click();
   await page.locator('#f-prompt').fill('手机输入');
-  const detail = page.locator('#detail-scroll'); await detail.evaluate(el => { el.scrollTop = 200; });
+  const detail = page.locator('.sb-workspace'); await detail.evaluate(el => { el.scrollTop = 200; });
   const detailScroll = await detail.evaluate(el => el.scrollTop);
-  await page.locator('#timeline-open').click();
+  await showTimeline(page);
   const track = page.locator('.timeline-scroll'); await track.evaluate(el => { el.scrollLeft = 180; });
   const trackScroll = await track.evaluate(el => el.scrollLeft); assert.ok(trackScroll > 0);
   await page.screenshot({path:'/tmp/workbench-timeline-recovery-mobile.png'});
-  await page.locator('#timeline button', {hasText:'返回'}).click();
+  await page.locator('#timeline button', {hasText:'收起'}).click();
   assert.equal(await page.locator('body').getAttribute('data-view'),'detail');
   assert.equal(await page.locator('#f-prompt').inputValue(),'手机输入');
   assert.equal(await detail.evaluate(el => el.scrollTop),detailScroll);
-  await page.locator('#timeline-open').click(); assert.equal(await track.evaluate(el => el.scrollLeft),trackScroll);
+  await showTimeline(page); assert.equal(await track.evaluate(el => el.scrollLeft),trackScroll);
+  assert.deepEqual(writes,[]);
+});
+
+async function showTimeline(page) {
+  if (await page.locator('#timeline').isHidden()) await page.locator('#timeline-open').click();
+  await page.locator('#timeline').waitFor();
+}
+
+test('桌面同时查看镜头和编辑区，拖动秒尺切镜、查看信息、收起再打开均不写入', async t => {
+  const {page,url,writes} = await fixture(t);
+  await open(page,url);
+  const toggle = page.locator('#timeline-open');
+  assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+  const preview = await page.locator('#media').boundingBox();
+  const form = await page.locator('#editor').boundingBox();
+  assert.ok(preview.width > 0 && preview.x + preview.width <= form.x);
+  await page.click('#show-meta');
+  assert.ok(await page.locator('#meta').isVisible());
+  await page.click('#show-meta');
+  const ruler = page.locator('.timeline-ruler');
+  const box = await ruler.boundingBox();
+  const clipWidth = (await page.locator('.timeline-picture .timeline-clip').first().boundingBox()).width;
+  await page.mouse.move(box.x + 12, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + clipWidth * 1.25, box.y + 8, {steps:4});
+  await page.mouse.up();
+  await page.locator('#shot-list button').nth(1).and(page.locator('[aria-current=true]')).waitFor();
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'5');
+  await page.click('#prev-shot');
+  for (let i = 0; i < 5; i++) await page.getByRole('button',{name:'放大',exact:true}).click();
+  await page.locator('#shot-list button').nth(1).click();
+  const line = await page.locator('.timeline-head').boundingBox();
+  const track = await page.locator('.timeline-scroll').boundingBox();
+  assert.ok(line.x >= track.x && line.x + line.width <= track.x + track.width);
+  await page.click('#prev-shot');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
+  await page.fill('#f-prompt','先保留');
+  await page.click('#next-shot');
+  await page.click('#discard-cancel');
+  assert.equal(await page.inputValue('#f-prompt'),'先保留');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+  await toggle.click();
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
   assert.deepEqual(writes,[]);
 });

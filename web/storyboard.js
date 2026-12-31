@@ -147,13 +147,16 @@ if (MODE === 'sim') {
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'timeline.css'; document.head.append(link);
     const { createTimeline } = await import('./timeline.mjs');
     timeline = createTimeline($('timeline'), {select: async key => { await selectShot(key); return state.selectedKey === key; }});
-    $('timeline-open').hidden = false;
+
   } catch (err) {
     console.error('时间轴模块加载失败：', err);
     timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}, reset() {}};
   }
 }
-$('timeline-open').addEventListener('click', () => timeline.open());
+$('timeline-open').addEventListener('click', () => {
+  if ($('timeline').hidden) timeline.open();
+  else timeline.close();
+});
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -377,6 +380,8 @@ async function initReal() {
   announce(state.disk.doc
     ? `已载入落盘版本 ${state.disk.revision}。`
     : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
+  $('timeline-open').hidden = !timeline.close;
+  if (!$('timeline-open').hidden && matchMedia('(min-width: 1000px) and (min-height: 700px)').matches) timeline.open(false);
   const ticket = resetTimelineData();
   void loadAssets(ticket);
   void loadTimeline(ticket);
@@ -523,6 +528,7 @@ async function selectShot(key) {
   }
   if (window.matchMedia('(max-width: 767px)').matches) {
     document.body.dataset.view = 'detail';
+    if (switched) document.querySelector('.sb-workspace').scrollTop = 0;
     $('back-to-list').focus();
   } else if (switched) {
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
@@ -951,11 +957,11 @@ for (const [id, step] of [['prev-shot', -1], ['next-shot', 1]]) {
 
 function renderDetail() {
   const idx = currentIndex(), total = state.session.doc.shots.length;
+  const shot = state.session.doc.shots[idx];
   $('prev-shot').disabled = idx <= 0;
   $('next-shot').disabled = idx < 0 || idx >= total - 1;
-  $('shot-position').textContent = idx < 0 ? '暂无镜头' : `${idx + 1} / ${total} · ${currentShot().id || '缺编号'}`;
-  $('shot-range').textContent = idx < 0 || currentShot().end <= currentShot().start ? '时间未知' : `${currentShot().start} s  –  ${currentShot().end} s`;
-  const shot = currentShot();
+  $('shot-position').textContent = idx < 0 ? '暂无镜头' : `${idx + 1} / ${total} · ${shot.id || '缺编号'}`;
+  $('shot-range').textContent = !shot || shot.end <= shot.start ? '时间未知' : `原稿 ${shot.start} – ${shot.end} 秒`;
   if (!shot) return renderEmptyDetail();
   $('detail-title').textContent = shot.id || '（缺编号）';
   renderMedia(shot);
