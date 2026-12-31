@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>分镜制作 · 制作工作台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="storyboard.css">
+</head>
+<body class="sb-page" data-view="list">
+
+<!-- 单一图标集：24 栅格，1.6 描边，跟随 currentColor -->
+<svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 21 19H3z"/><path d="M12 10.2v3.6"/><path d="M12 16.4v.2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="6.5" y="10.5" width="11" height="8.5" rx="1.5"/><path d="M9 10.5V8a3 3 0 0 1 6 0v2.5"/></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="6.5" y="10.5" width="11" height="8.5" rx="1.5"/><path d="M9 10.5V8a3 3 0 0 1 5.8-1"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 3.5 9.5 8 14"/><path d="M3.5 9.5H15a5.5 5.5 0 0 1 0 11H8"/></symbol>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <h1 class="topbar__title">分镜制作</h1>
+  <span class="topbar__note">内存原型 · 刷新丢失 · 不写工程文件</span>
+</header>
+
+<div class="sb-shell">
+  <section class="sb-list" aria-label="分镜列表">
+    <div class="sb-list__head">
+      <p class="sb-list__title" id="list-title">分镜列表</p>
+      <p class="sb-count" id="shot-count"></p>
+    </div>
+    <ul class="sb-shots" id="shot-list"></ul>
+  </section>
+
+  <section class="sb-detail" aria-label="镜头详情与编辑">
+    <div class="sb-detail__bar">
+      <button type="button" class="btn btn--ghost ui-press" id="back-to-list">
+        <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>列表
+      </button>
+      <p class="sb-detail__title" id="detail-title"></p>
+    </div>
+
+    <div class="sb-detail__scroll" id="detail-scroll">
+      <section aria-label="镜头预览">
+        <h2 class="sb-sec-title">预览</h2>
+        <div class="sb-media" id="media"></div>
+        <dl class="sb-meta" id="meta"></dl>
+      </section>
+
+      <form id="editor" novalidate>
+        <h2 class="sb-sec-title">编辑镜头</h2>
+        <p class="sb-lock-note" id="lock-note" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>已锁定：需显式解锁后才能编辑。
+        </p>
+        <fieldset class="sb-fields" id="fields">
+          <legend class="visually-hidden">镜头编辑字段</legend>
+          <div class="sb-field">
+            <label for="f-narration">旁白</label>
+            <textarea id="f-narration" rows="2" placeholder="输入该镜旁白，可留空"></textarea>
+          </div>
+          <div class="sb-field">
+            <label for="f-prompt">提示词</label>
+            <textarea id="f-prompt" rows="3" placeholder="输入该镜画面提示词，可留空"></textarea>
+          </div>
+          <div class="sb-field">
+            <label for="f-duration">目标时长（秒）</label>
+            <input type="number" id="f-duration" min="0" step="0.5" inputmode="decimal" placeholder="未知时长">
+            <p class="sb-hint" id="duration-hint" hidden>未知时长：原稿没有可用时间，以 0 占位；填正数并保存即可补正。</p>
+          </div>
+          <div class="sb-field">
+            <span class="sb-field__label" id="refs-label">参考素材</span>
+            <ul class="sb-refs" id="refs-list" aria-labelledby="refs-label"></ul>
+            <div class="sb-ref-add">
+              <label class="visually-hidden" for="f-ref">添加参考素材编号</label>
+              <input type="text" id="f-ref" placeholder="素材编号，如 mat-1" autocomplete="off" spellcheck="false">
+              <button type="button" class="btn ui-press" id="ref-add">添加</button>
+            </div>
+          </div>
+        </fieldset>
+        <p class="sb-form-error" id="form-error" role="alert" hidden></p>
+        <div class="sb-actions">
+          <button type="submit" class="btn btn--primary ui-press" id="save">保存修改</button>
+          <button type="button" class="btn ui-press" id="toggle-lock"></button>
+        </div>
+        <div class="sb-field">
+          <span class="sb-field__label">排序</span>
+          <div class="sb-order__btns">
+            <button type="button" class="btn ui-press" id="move-up"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>上移</button>
+            <button type="button" class="btn ui-press" id="move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下移</button>
+          </div>
+        </div>
+      </form>
+
+      <section aria-label="与原稿差异">
+        <h2 class="sb-sec-title">与原稿差异</h2>
+        <p class="sb-diff__summary" id="diff-summary"></p>
+        <ul class="sb-diff__list" id="diff-list"></ul>
+      </section>
+
+      <section aria-label="提示与告警">
+        <h2 class="sb-sec-title">提示与告警</h2>
+        <ul class="sb-log__list" id="log-list"></ul>
+      </section>
+
+      <p class="sb-memory-note">本页为内存原型：所有修改只存在于当前页面，刷新或关闭后即丢失，原稿与工程文件不会被写入。存在未保存修改时，浏览器会在离开前询问确认。</p>
+    </div>
+  </section>
+</div>
+
+<footer class="sb-statusbar">
+  <button type="button" class="btn ui-press" id="undo">
+    <svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>撤回上一步
+  </button>
+  <p class="sb-rev" id="revision"></p>
+  <p class="sb-status" id="status" role="status"></p>
+  <p class="sb-dirty" id="dirty"></p>
+</footer>
+
+<script type="module" src="storyboard.js"></script>
+</body>
+</html>
