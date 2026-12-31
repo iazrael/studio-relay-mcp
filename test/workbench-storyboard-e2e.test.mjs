@@ -646,7 +646,315 @@ test('手机逐层返回：列表→详情→返回→返回素材库，无横�
       await page.setViewportSize({ width, height: 800 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}px 无横向溢出`);
     }
+    // 320px 真机档截图：列表、详情与首页各一张，供目检
+    await page.setViewportSize({ width: 320, height: 844 });
     await shotPath(page, 'mobile-storyboard-320.png');
+    await page.click('.sb-shot[data-id="shot-01"]');
+    await page.waitForSelector('.sb-detail');
+    await shotPath(page, 'mobile-detail-320.png');
+    await page.goto(`${origin}/index.html`);
+    await page.waitForSelector('.project-item');
+    await shotPath(page, 'mobile-index-320.png');
+    assert.deepEqual(failures, [], '320px 截图段无页面异常');
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+// ── 4C1 验收返工（真实在途、断线、本地锁、缺号只读展示） ──────────────
+
+// 页面级 PUT 拦截：route.fetch 仍到达真实后端（契约不变），再按脚本决定放行/中断。
+function interceptDraftPut(page, handle) {
+  return page.route('**/storyboard-draft', async route => {
+    if (route.request().method() !== 'PUT') return void route.continue();
+    await handle(route);
+  });
+}
+
+test('保存在途冻结：PUT 回执延迟期间控件冻结、不能改输新内容，回执后恢复且不重复落盘', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-inflight-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    let releaseGate;
+    const gate = new Promise(done => { releaseGate = done; });
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      const response = await route.fetch(); // 真实后端已处理并落盘
+      await gate;                           // 先不 fulfill：页面停在在途
+      await route.fulfill({ response });
+    });
+    await waitReady(page);
+    await page.click('.sb-shot[data-id="shot-01"]');
+    await page.fill('#f-prompt', '在途前的提示词 A');
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('正在保存'));
+
+    // 在途：编辑、保存、锁定、排序全部冻结；切镜头被拒绝，选中不变
+    assert.equal(await page.locator('#f-prompt').isDisabled(), true, '在途期间表单冻结');
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    assert.equal(await page.locator('#toggle-lock').isDisabled(), true);
+    assert.equal(await page.locator('#move-up').isDisabled(), true);
+    assert.equal(await page.locator('#undo').isDisabled(), true);
+    await page.click('.sb-shot[data-id="shot-02"]');
+    assert.equal(await page.locator('.sb-shot[data-id="shot-01"]').getAttribute('aria-current'), 'true', '在途期间不能切换镜头');
+    await shotPath(page, 'desktop-inflight-frozen.png');
+
+    releaseGate();
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('已落盘为版本 1'));
+    assert.equal(putCount, 1, '回执后不重复请求');
+    assert.equal(await page.locator('#f-prompt').inputValue(), '在途前的提示词 A', '回执后表单与落盘一致');
+    assert.equal(await page.locator('#f-prompt').isDisabled(), false, '回执后解冻');
+    assert.equal(await page.locator('#save').isDisabled(), false);
+    assert.match(await page.locator('#dirty').innerText(), /已落盘版本 1/);
+    // 回执后重复点保存：没有可落盘差异，不发新请求
+    await page.click('#save');
+    assert.match(await page.locator('#status').innerText(), /没有需要保存的修改/);
+    await new Promise(done => setTimeout(done, 600));
+    assert.equal(putCount, 1, '重复保存不发 PUT');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('断线首存：请求未送达不丢输入、不自动重试，formRevision 同步后手动保存成功', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-netfail-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      if (putCount === 1) return void route.abort('connectionreset'); // 首次 PUT 未送达后端
+      return void route.continue();
+    });
+    await waitReady(page);
+    await page.click('.sb-shot[data-id="shot-01"]');
+    await page.fill('#f-narration', '断线前的旁白');
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('保存未完成'));
+    assert.equal(await page.locator('#f-narration').inputValue(), '断线前的旁白', '失败后输入保留');
+    assert.equal(await readdir(join(projects, ISSUE, '制作')).then(names => names.includes('workbench-draft.json')), false, '未送达则不落盘');
+    // 不自动重试：静置一段时间后请求数不变
+    await new Promise(done => setTimeout(done, 1200));
+    assert.equal(putCount, 1, '失败后不自动重试');
+    assert.equal(await page.locator('#save').isDisabled(), false, '失败后控件恢复');
+    assert.equal(await page.locator('#f-narration').isDisabled(), false, '失败后表单可继续编辑');
+
+    // 接回后手动保存：本地版本已同步，不再被表单版本检查截住，第二次 PUT 成功
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('已落盘为版本 1'));
+    assert.equal(putCount, 2, '手动保存发出第二次 PUT');
+    const disk = await readDiskDraft(projects);
+    assert.equal(disk.version, 1);
+    assert.equal(disk.doc.shots.find(shot => shot.id === 'shot-01').narration, '断线前的旁白');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('回执断线：后端已落盘但页面未收到，重存 409 后人工重读，不自动覆盖', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-acklost-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      if (putCount === 1) {
+        const response = await route.fetch(); // 后端已写入版本 1
+        return void route.abort('connectionreset'); // 回执不送达页面
+      }
+      return void route.continue();
+    });
+    await waitReady(page);
+    await page.click('.sb-shot[data-id="shot-01"]');
+    await page.fill('#f-narration', '第一次的旁白 A');
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('保存未完成'));
+    const disk1 = await readDiskDraft(projects);
+    assert.equal(disk1.version, 1, '后端已落盘版本 1');
+    assert.equal(disk1.doc.shots.find(shot => shot.id === 'shot-01').narration, '第一次的旁白 A');
+
+    // 页面不知道已落盘：改输入后手动重存 → 409，输入保留、磁盘不被覆盖
+    await page.fill('#f-narration', '第二次的旁白 B');
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('保存被拒'));
+    assert.equal(putCount, 2);
+    assert.equal(await page.locator('#f-narration').inputValue(), '第二次的旁白 B', '冲突后本地输入保留');
+    assert.equal(await page.locator('#reread').isDisabled(), false, '冲突后有可用的重读入口');
+    const disk2 = await readDiskDraft(projects);
+    assert.equal(disk2.version, 1, '409 不覆盖磁盘');
+    assert.equal(disk2.doc.shots.find(shot => shot.id === 'shot-01').narration, '第一次的旁白 A');
+    await shotPath(page, 'desktop-acklost-409.png');
+
+    // 人工核对后重读：确认放弃本地内容，以服务端为准；取消则保留本地
+    await page.click('#reread');
+    await settleDiscard(page, false);
+    assert.equal(await page.locator('#f-narration').inputValue(), '第二次的旁白 B', '取消重读不丢本地内容');
+    await page.click('#reread');
+    await settleDiscard(page, true);
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('已重读服务端内容'));
+    assert.equal(await page.locator('#f-narration').inputValue(), '第一次的旁白 A', '确认重读后以服务端为准');
+    assert.match(await page.locator('#dirty').innerText(), /已落盘版本 1/);
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('离开保护边界：刚打开、只读、损坏草稿未修改时返回不误报，未落盘与在途必提醒', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-leave-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    // 无草稿刚打开：不应误报离开确认
+    const first = await openPage(t, origin, storyboardUrl());
+    await waitReady(first.page);
+    await first.page.reload();
+    await waitReady(first.page);
+    assert.equal(first.dialogs.length, 0, '无草稿未修改直接刷新不提醒');
+    // 有未落盘修改：提醒
+    await first.page.click('.sb-shot[data-id="shot-01"]');
+    await first.page.fill('#f-narration', '未落盘的修改');
+    await first.page.reload();
+    await waitReady(first.page);
+    assert.equal(first.dialogs.length, 1, '未落盘修改刷新前提醒');
+    assert.deepEqual(first.failures, []);
+  }, { write: true });
+
+  // 默认只读：未修改直接返回不误报
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    await page.reload();
+    await waitReady(page);
+    assert.equal(dialogs.length, 0, '只读未修改直接刷新不提醒');
+    assert.deepEqual(failures, []);
+  }, { write: false });
+
+  // 损坏草稿：只读展示，未修改返回不误报
+  await writeFile(join(projects, ISSUE, '制作', 'workbench-draft.json'), '{corrupt!!', 'utf8');
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    await page.reload();
+    await waitReady(page);
+    assert.equal(dialogs.length, 0, '损坏草稿只读展示未修改刷新不提醒');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('本地未落盘锁：解锁不发 PUT，撤回恢复锁，保存落盘；磁盘锁仍走独立命令', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-localock-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      return void route.continue();
+    });
+    await waitReady(page);
+    // 无草稿（首存基线）：锁定是纯本地状态
+    await page.click('.sb-shot[data-id="shot-02"]');
+    await page.click('#toggle-lock');
+    assert.match(await page.locator('#status').innerText(), /已锁定/);
+    await page.click('#toggle-lock');
+    await page.waitForSelector('#unlock-confirm[open]');
+    assert.match(await page.locator('#unlock-detail').innerText(), /尚未保存到磁盘/, '本地锁解锁文案按磁盘锁状态区分');
+    await page.click('#unlock-ok');
+    assert.match(await page.locator('#status').innerText(), /已解锁（本地，未落盘）/);
+    assert.equal(putCount, 0, '纯本地解锁不发 PUT');
+    // 撤回恢复本地锁，再保存落盘
+    await page.click('#undo');
+    assert.match(await page.locator('.sb-shot[data-id="shot-02"]').innerText(), /已锁定/, '撤回恢复本地锁定');
+    await page.click('#save');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('已落盘为版本 1'));
+    assert.equal(putCount, 1);
+    const disk1 = await readDiskDraft(projects);
+    assert.equal(disk1.doc.shots.find(shot => shot.id === 'shot-02').locked, true, '锁定落盘');
+
+    // 已有草稿：对磁盘未锁定的镜头做本地锁再解锁，同样不发 PUT
+    await page.click('.sb-shot[data-id="shot-04"]');
+    await page.click('#toggle-lock');
+    await page.click('#toggle-lock');
+    await page.waitForSelector('#unlock-confirm[open]');
+    await page.click('#unlock-ok');
+    assert.match(await page.locator('#status').innerText(), /已解锁（本地，未落盘）/);
+    await new Promise(done => setTimeout(done, 600));
+    assert.equal(putCount, 1, '本地锁解锁仍不发 PUT');
+    assert.equal((await readDiskDraft(projects)).version, 1, '磁盘版本不变');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不可用', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-missingid-'));
+  const projects = await makeIssueProjects(base);
+  // draft.json 第二镜缺 id：服务端重建含缺编号镜头 + 告警，saveable=false
+  const brokenDraft = {
+    shots: [
+      { id: 'shot-01', source: 'assets/shot-01.png', start: 0, end: 4 },
+      { source: 'assets/shot-02.png', start: 4, end: 8.5 },
+    ],
+  };
+  await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(brokenDraft));
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    // 镜头仍展示（含缺编号条目），整页不进入错误兜底
+    assert.equal(await page.locator('.sb-loadstate').isHidden(), true, '缺号不整页不可用');
+    assert.equal(await page.locator('.sb-shot').count(), 2);
+    assert.match(await page.locator('.sb-shot').nth(1).innerText(), /（缺编号）/, '缺编号镜头按占位名展示');
+    assert.match(await page.locator('.sb-shot').nth(1).innerText(), /5 秒|未知时长/, '缺号镜头时长等元信息仍可读');
+    // 告警与只读横幅
+    assert.match(await page.locator('#log-list').innerText(), /缺编号/);
+    assert.match(await page.locator('#banner-text').innerText(), /缺号或重号/);
+    assert.match(await page.locator('#dirty').innerText(), /只读/);
+    // 全部编辑入口禁用
+    await page.locator('.sb-shot').first().click();
+    assert.equal(await page.locator('#f-narration').isDisabled(), true);
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    assert.equal(await page.locator('#toggle-lock').isDisabled(), true);
+    assert.equal(await page.locator('#move-up').isDisabled(), true);
+    await shotPath(page, 'desktop-missing-id-readonly.png');
+    // 未修改返回不误报
+    await page.reload();
+    await waitReady(page);
+    assert.equal(dialogs.length, 0, '只读展示未修改刷新不提醒');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('重号分镜：只读展示，刷新不误报离开确认，不显示假「已修改」徽标', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-dupid-'));
+  const projects = await makeIssueProjects(base);
+  // draft.json 两个 shot-02（时长不同）：服务端重建重号镜头 + 告警，saveable=false
+  const dupDraft = {
+    shots: [
+      { id: 'shot-01', source: 'assets/shot-01.png', start: 0, end: 4 },
+      { id: 'shot-02', source: 'assets/shot-02.png', start: 4, end: 8.5 },
+      { id: 'shot-02', source: 'assets/shot-02.png', start: 8.5, end: 12 },
+    ],
+  };
+  await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(dupDraft));
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    assert.equal(await page.locator('.sb-loadstate').isHidden(), true, '重号不整页不可用');
+    assert.equal(await page.locator('.sb-shot').count(), 3);
+    assert.match(await page.locator('#log-list').innerText(), /镜头编号重复：shot-02/);
+    assert.match(await page.locator('#banner-text').innerText(), /缺号或重号/);
+    // 只读且未改动：不显示假「已修改」徽标（重号列表自比不得产生假差异）
+    assert.equal(await page.locator('.sb-badge--ok').count(), 0, '重号只读不显示已修改徽标');
+    assert.equal(await page.locator('#f-narration').isDisabled(), true);
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    await page.reload();
+    await waitReady(page);
+    assert.equal(dialogs.length, 0, '重号只读未修改刷新不提醒');
+    assert.deepEqual(failures, []);
   });
   await rm(base, { recursive: true, force: true });
 });

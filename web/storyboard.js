@@ -12,7 +12,7 @@
 import { buildStoryboard } from '../tools/workbench-storyboard.mjs';
 import {
   createSession, applyCommand, WorkbenchEditError,
-  diffShots, shotFingerprint, sameFingerprint,
+  diffShots, shotFingerprint, shotsFingerprint, sameFingerprint,
 } from '../tools/workbench-storyboard-edit.mjs';
 
 // 模拟样例：第 10 期形态（6 镜头、5 条视频记录，缺 V05）。shot-04 无来源键 → 来源
@@ -133,22 +133,49 @@ const state = {
   writable: { enabled: false, reason: 'unknown' },
   lastConflict: null,
   rereadHinted: false,
+  // 缺号/重号等 createSession 拒绝：降级为只读展示会话（4A1 口径保留镜头与告警）
+  readonly: false,
   assets: new Map(), assetsReady: false,
   saving: false,
+  busyLabel: null,
 };
+// 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
+const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
+// 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
+// 回执重绘不会覆盖冻结期间的新输入，也杜绝重复请求；离开保护覆盖在途请求。
+function beginBusy(label) {
+  state.saving = true;
+  state.busyLabel = label;
+  syncEditingEnabled();
+  updateFormState();
+  renderStatus();
+  announce(`${label}…`);
+}
+function endBusy() {
+  state.saving = false;
+  state.busyLabel = null;
+  syncEditingEnabled();
+  updateFormState();
+  renderStatus();
+}
 const currentShot = () => state.session?.doc.shots.find(shot => shot.id === state.selectedId) ?? null;
 const currentIndex = () => state.session?.doc.shots.findIndex(shot => shot.id === state.selectedId) ?? -1;
 const sourceHint = shot => shot.source === null ? state.sourceHints.get(shot.id) ?? '来源缺失' : null;
 // 与落盘内容比对的基线：真实模式用最近一次落盘草稿；首存基线与模拟模式用载入原稿。
 const baselineShots = () => (MODE === 'real' && state.disk.doc ? state.disk.doc.shots : state.originalDoc?.shots) ?? [];
 const isModified = shot => {
+  if (state.readonly) return false; // 降级只读会话不可编辑：重号镜头自比不得产生假「已修改」
   const original = baselineShots().find(item => item.id === shot.id);
   return Boolean(original) && !sameFingerprint(shotFingerprint(original), shotFingerprint(shot));
 };
-// 会话相对落盘还有多少处未保存；首存前整份草稿都算未落盘。
+// 会话相对落盘还有多少处未保存。首存基线（版本 0）与载入快照整体比对指纹：diffShots
+// 按 id 配对，重号列表自比会塌缩出假差异，故这里不用它；其余未知落盘状态不虚报。
 function unsavedDiffCount() {
   if (MODE !== 'real' || !state.session) return 0;
-  if (!state.disk.doc) return state.disk.revision === 0 ? 1 : 0;
+  if (!state.disk.doc) {
+    if (state.disk.revision !== 0) return 0;
+    return sameFingerprint(shotsFingerprint(state.originalDoc.shots), shotsFingerprint(state.session.doc.shots)) ? 0 : 1;
+  }
   return diffShots(state.disk.doc.shots, state.session.doc.shots).length;
 }
 function needPersist() {
@@ -245,8 +272,12 @@ function applyDraftResponse(body) {
     // 告警一律用服务端按当前来源重建的口径，反映最新来源状态。
     const shots = body.draft ? body.draft.shots : storyboard.shots;
     session = createSession({ projectId: storyboard.projectId, shots, warnings: [...(storyboard.warnings ?? [])] });
+    state.readonly = false;
   } catch (err) {
-    throw new Error(`服务端分镜无法进入编辑（${err.message}）。`);
+    // 缺号/重号等：按 4A1 口径仍只读展示镜头与告警，禁写（writable.reason=storyboard_readonly），
+    // 不做整页错误兜底；所有编辑入口由 readOnlyNow 统一禁用。
+    state.readonly = true;
+    session = { doc: { projectId: storyboard.projectId, shots: body.draft ? body.draft.shots : storyboard.shots, warnings: [...(storyboard.warnings ?? [])] }, revision: 0, history: [] };
   }
   parseSourceHints(storyboard.warnings ?? []);
   state.session = session;
@@ -354,15 +385,8 @@ function settleDiscard(value) {
   resolve(value);
 }
 
-// 真实模式 · 独立解锁确认：解锁是向服务端提交的独立命令，立即落盘新版本。
+// 真实模式 · 独立解锁确认：解锁是向服务端提交的独立命令（文案见 confirmUnlock）。
 let unlockResolve = null;
-function confirmUnlock(shotId) {
-  return new Promise(resolve => {
-    unlockResolve = resolve;
-    $('unlock-detail').textContent = `将向服务端提交独立解锁命令，立即解除分镜 ${shotId} 的锁定并保存为新版本。解锁不能通过撤回恢复；如需重新锁定，请之后再执行锁定并保存。`;
-    $('unlock-confirm').showModal();
-  });
-}
 function settleUnlock(value) {
   if (!unlockResolve) return;
   const resolve = unlockResolve;
@@ -408,6 +432,7 @@ function bind() {
   $('simulate-conflict').addEventListener('click', onSimulateConflict);
   $('undo').addEventListener('click', async () => {
     if (!state.session || state.session.history.length === 0) return;
+    if (MODE === 'real' && (state.saving || readOnlyNow())) return; // 按钮已禁用，防御
     if (!(await confirmDiscard('撤回'))) return;
     run({ type: 'undo', baseRevision: state.session.revision }, applied =>
       MODE === 'real' ? `已撤回：${applied.undone}（仅内存，点「保存修改」落盘）。` : `已撤回：${applied.undone}。`);
@@ -425,6 +450,7 @@ function bind() {
 }
 
 async function selectShot(id) {
+  if (state.saving) return; // 请求在途冻结一切交互，防止回执重绘覆盖中途输入
   const switched = id !== state.selectedId;
   if (switched) {
     if (!(await confirmDiscard('切换镜头'))) return; // 取消：选中、版本、输入全部保留
@@ -461,7 +487,7 @@ function onSave(event) {
   if (!shot) return;
   // 锁定镜头不能改字段；但真实模式下锁定本身要经「保存修改」落盘，无新输入时允许保存。
   if (shot.locked && formDirty()) { showFormError('分镜已锁定：需显式解锁后才能编辑。'); return; }
-  if (MODE === 'real' && !state.writable.enabled) { showFormError('当前只读，保存已停用。'); return; }
+  if (readOnlyNow()) { showFormError('当前只读，保存已停用。'); return; }
   // 表单绑定打开时版本：他处修改后拒绝保存，输入保留，提示重读。
   if (state.session.revision !== state.formRevision) {
     showFormError(`此镜在表单打开后又有新修改（表单基于版本 ${state.formRevision}，当前版本 ${state.session.revision}）。当前输入已保留，请核对后点击「重读最新」再保存。`);
@@ -502,6 +528,9 @@ function onSave(event) {
     return;
   }
   state.session = session;
+  // 本地命令已应用且与表单输入一致：同步表单绑定版本。磁盘落盘版本只在 PUT 成功后推进；
+  // 断线失败后再次点保存不会被版本检查截住，可直接手动重发（不自动重试）。
+  state.formRevision = session.revision;
   if (MODE === 'sim') {
     announce(`已保存分镜 ${shot.id} 的修改：${changes.map(([field]) => FIELD_LABELS[field]).join('、')}。`);
     renderAll();
@@ -512,14 +541,12 @@ function onSave(event) {
 }
 
 // 真实模式 · 保存落盘：PUT 携带磁盘持久化版本 baseRevision；首存额外回执 sources 指纹。
+// 在途期间冻结编辑控件（回执重绘不会覆盖冻结期间的新输入，也防重复提交）；
 // 失败一律保留输入与内存修改，不自动覆盖、不自动重试。
 async function persist(baseNote) {
   const payload = { baseRevision: state.disk.revision, doc: state.session.doc };
   if (state.disk.revision === 0) payload.sources = state.disk.sources; // 首存回执
-  state.saving = true;
-  $('save').disabled = true;
-  renderStatus();
-  announce('正在保存…');
+  beginBusy('正在保存');
   try {
     const body = await api(DRAFT_URL, {
       method: 'PUT',
@@ -531,22 +558,24 @@ async function persist(baseNote) {
     state.writable = body.writable ?? state.writable;
     state.lastConflict = null;
     state.rereadHinted = false;
-    announce(`${baseNote}已落盘为版本 ${body.version}。`);
     renderAll();
+    announce(`${baseNote}已落盘为版本 ${body.version}。`);
   } catch (err) {
     // 服务端在错误体里带回最新可写状态（如 write_locked）时合并展示，不让横幅停留在旧状态
     if (err.body?.writable) state.writable = err.body.writable;
     if (err.status === 409) {
       state.lastConflict = { message: err.message, currentVersion: err.body?.currentVersion ?? null };
+    }
+    renderExceptForm();
+    if (err.status === 409) {
       announce(`保存被拒：${err.message} 本页输入与未落盘修改已保留，不会自动覆盖或自动重试；请点击「重读最新」以服务端版本为准，或人工比对后再操作。`, true);
+    } else if (readOnlyNow()) {
+      announce(`保存未完成：${err.message} 当前已按只读处理，保存已停用；本页输入与未落盘修改已保留，未自动重试。`, true);
     } else {
       announce(`保存未完成：${err.message} 本页输入与未落盘修改已保留，未自动重试；请检查服务与磁盘后再次点击「保存修改」。`, true);
     }
-    renderExceptForm();
   } finally {
-    state.saving = false;
-    $('save').disabled = false;
-    renderStatus();
+    endBusy();
   }
 }
 
@@ -554,12 +583,17 @@ function onToggleLock() {
   const shot = currentShot();
   if (!shot) return;
   if (MODE === 'real') {
+    if (state.saving || readOnlyNow()) return; // 按钮已禁用，防御在途与只读
     if (shot.locked) {
-      // 解锁走独立流程：先保护表单输入，再独立确认，最后单独向服务端提交解锁命令。
+      // 按磁盘锁状态区分：磁盘已锁定 → 独立确认 + 服务端解锁命令；纯本地锁（尚未落盘）
+      // → 明确确认后仅本页解锁，不发请求。解锁后都可撤回恢复锁定，再保存落盘。
+      const persistedLock = Boolean(state.disk.doc?.shots.find(item => item.id === shot.id)?.locked);
       void (async () => {
         if (!(await confirmDiscard('解锁'))) return;
-        if (!(await confirmUnlock(shot.id))) return;
-        await serverUnlock(shot.id);
+        if (!(await confirmUnlock(shot.id, persistedLock))) return;
+        if (persistedLock) await serverUnlock(shot.id);
+        else run({ type: 'unlock', shotId: shot.id, baseRevision: state.session.revision },
+          `分镜 ${shot.id} 已解锁（本地，未落盘）。`);
       })();
       return;
     }
@@ -577,8 +611,21 @@ function onToggleLock() {
   });
 }
 
-// 真实模式 · 独立解锁：服务端先解锁落盘（携带磁盘持久化版本），成功后才同步内存会话。
+// 真实模式 · 解锁确认文案按锁的落盘状态区分。
+function confirmUnlock(shotId, persistedLock) {
+  return new Promise(resolve => {
+    unlockResolve = resolve;
+    $('unlock-detail').textContent = persistedLock
+      ? `将向服务端提交独立解锁命令，立即解除分镜 ${shotId} 的锁定并保存为新版本。如需重新锁定，请之后再执行锁定并保存；本页撤回可恢复锁定状态（需再保存落盘）。`
+      : `分镜 ${shotId} 的锁定尚未保存到磁盘：确认后仅在本页解锁，不向服务端发送请求。撤回可恢复锁定；点「保存修改」可把当前状态落盘。`;
+    $('unlock-confirm').showModal();
+  });
+}
+
+// 真实模式 · 独立解锁（磁盘已锁定的镜头）：在途冻结控件，服务端先解锁落盘
+//（携带磁盘持久化版本），成功后才同步内存会话；失败保留输入，不自动重试。
 async function serverUnlock(shotId) {
+  beginBusy('正在解锁');
   try {
     const body = await api(DRAFT_URL, {
       method: 'PUT',
@@ -587,32 +634,42 @@ async function serverUnlock(shotId) {
     });
     const result = applyCommand(state.session, { type: 'unlock', shotId, baseRevision: state.session.revision });
     state.session = result.session;
+    state.formRevision = result.session.revision;
     state.disk.revision = body.version;
     state.disk.doc = body.draft;
     state.writable = body.writable ?? state.writable;
     state.lastConflict = null;
-    announce(`分镜 ${shotId} 已解锁并落盘为版本 ${body.version}。`);
     renderAll();
+    announce(`分镜 ${shotId} 已解锁并落盘为版本 ${body.version}。`);
   } catch (err) {
     if (err instanceof WorkbenchEditError) {
       // 防御分支：磁盘已解锁但内存同步失败，本页状态不可信，给人工重读入口
       state.rereadHinted = true;
+      renderExceptForm();
       announce(`解锁已在服务端完成，但本页会话同步失败：${err.message} 请「重读最新」后再编辑。`, true);
-    } else if (err.status === 409) {
-      if (err.body?.writable) state.writable = err.body.writable;
-      state.lastConflict = { message: err.message, currentVersion: err.body?.currentVersion ?? null };
-      announce(`解锁未完成：${err.message} 本页锁定状态未变，不会自动重试；请点击「重读最新」后再解锁。`, true);
     } else {
       if (err.body?.writable) state.writable = err.body.writable;
-      announce(`解锁未完成：${err.message} 本页锁定状态未变，请检查服务后重试。`, true);
+      if (err.status === 409) {
+        state.lastConflict = { message: err.message, currentVersion: err.body?.currentVersion ?? null };
+      }
+      renderExceptForm();
+      if (err.status === 409) {
+        announce(`解锁未完成：${err.message} 本页锁定状态未变，不会自动重试；请点击「重读最新」后再解锁。`, true);
+      } else if (readOnlyNow()) {
+        announce(`解锁未完成：${err.message} 当前已按只读处理，解锁已停用；本页锁定状态未变。`, true);
+      } else {
+        announce(`解锁未完成：${err.message} 本页锁定状态未变，请检查服务后重试。`, true);
+      }
     }
-    renderExceptForm();
+  } finally {
+    endBusy();
   }
 }
 
 function onMove(direction) {
   const shot = currentShot();
   if (!shot) return;
+  if (state.saving || readOnlyNow()) return; // 按钮已禁用，防御在途与只读
   const toIndex = currentIndex() + direction;
   void confirmDiscard('排序').then(ok => {
     if (!ok) return;
@@ -670,29 +727,34 @@ function showRefLinks(refId) {
   }
 }
 
-// 真实模式 · 重读：以服务端最新内容重建本页（放弃未落盘修改），先经确认。
+// 真实模式 · 重读：以服务端最新内容重建本页（放弃未落盘修改），先经确认；
+// GET 在途同样冻结控件，防止重建回执覆盖飞行中的输入。
 async function rereadReal() {
-  if (state.saving) return; // 保存进行中不接受重读，避免读到提交前快照盖掉回执
+  if (state.saving) return; // 其他请求在途时不接受重读，避免读到提交前快照盖掉回执
   const dirty = formDirty() || unsavedDiffCount() > 0;
   if (dirty && !(await confirmDiscard('重读', '重读会以服务端最新版本重建本页：未落盘的内存修改与表单输入都会放弃。', true))) return;
-  try {
-    const body = await api(DRAFT_URL);
+  beginBusy('正在重读');
+  const rebuild = (body, note) => {
     applyDraftResponse(body);
     applyModeChrome();
-    announce(`已重读服务端内容：现在基于${state.disk.doc ? `落盘版本 ${state.disk.revision}` : '首存基线（版本 0）'}，未落盘修改已放弃。`);
     renderAll();
+    announce(note);
     void loadAssets();
+  };
+  try {
+    const body = await api(DRAFT_URL);
+    rebuild(body, `已重读服务端内容：现在基于${state.disk.doc ? `落盘版本 ${state.disk.revision}` : '首存基线（版本 0）'}，未落盘修改已放弃。`);
   } catch (err) {
     // 草稿被外部删除等 404 附快照场景：同样重建，回到首存基线或只读展示
     if (err.status === 404 && err.body?.storyboard) {
-      applyDraftResponse(err.body);
-      applyModeChrome();
-      announce(`已重读服务端内容：${state.disk.revision === 0 ? '草稿已不存在，回到首存基线（版本 0）' : '草稿暂不可用，只读展示'}，未落盘修改已放弃。`);
-      renderAll();
-      void loadAssets();
-      return;
+      rebuild(err.body, state.disk.revision === 0
+        ? '已重读服务端内容：草稿已不存在，回到首存基线（版本 0），未落盘修改已放弃。'
+        : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
+    } else {
+      announce(`重读失败：${err.message} 本页内容未变。`, true);
     }
-    announce(`重读失败：${err.message} 本页内容未变。`, true);
+  } finally {
+    endBusy();
   }
 }
 
@@ -770,7 +832,8 @@ function renderAll() {
   renderLog();
   renderStatus();
 }
-// 冲突提示等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动。
+// 冲突提示等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动；控件可用性
+// 仍按最新状态同步（如 403 降级只读后编辑入口立即禁用）。
 function renderExceptForm() {
   if (!state.session) return;
   renderBanner();
@@ -778,6 +841,7 @@ function renderExceptForm() {
   renderDiff();
   renderLog();
   renderStatus();
+  syncEditingEnabled();
   updateFormState();
 }
 
@@ -991,6 +1055,23 @@ function clearFormError() {
   $('form-error').hidden = true;
 }
 
+// 按当前状态同步可编辑控件。请求在途（saving）一律冻结：回执重绘不会覆盖冻结期间
+// 的输入，也杜绝重复提交；只读（降级/服务端 writable）禁写；锁定镜头禁字段但真实
+// 模式保留「保存修改」用于落盘锁定。
+function syncEditingEnabled() {
+  const shot = currentShot();
+  if (!shot) return;
+  const locked = shot.locked;
+  const frozen = state.saving || readOnlyNow();
+  $('fields').disabled = locked || frozen;
+  $('save').disabled = MODE === 'sim' ? (locked || readOnlyNow()) : frozen;
+  $('toggle-lock').disabled = frozen;
+  const index = currentIndex();
+  $('move-up').disabled = frozen || locked || index <= 0;
+  $('move-down').disabled = frozen || locked || index === state.session.doc.shots.length - 1;
+  $('reread').disabled = state.saving;
+}
+
 // 表单从当前会话同步，并重新绑定到该时刻的版本（表单打开时版本）。
 function renderForm(shot) {
   state.formRevision = state.session.revision;
@@ -1003,37 +1084,37 @@ function renderForm(shot) {
   $('f-ref').value = '';
   $('ref-links').hidden = true;
   clearFormError();
-  const locked = shot.locked;
-  const readOnly = MODE === 'real' && !state.writable.enabled;
-  $('fields').disabled = locked || readOnly;
-  // 真实模式：锁定镜头仍可点「保存修改」把锁定落盘（改字段已被禁用）；模拟模式沿用原禁用。
-  $('save').disabled = MODE === 'sim' ? (locked || readOnly) : readOnly;
-  $('lock-note').hidden = !locked;
+  $('lock-note').hidden = !shot.locked;
   const lockButton = $('toggle-lock');
-  lockButton.disabled = readOnly;
   lockButton.textContent = '';
-  lockButton.append(icon(locked ? '#i-unlock' : '#i-lock'), textNode(locked ? '解锁' : '锁定'));
-  const index = currentIndex();
-  $('move-up').disabled = locked || readOnly || index <= 0;
-  $('move-down').disabled = locked || readOnly || index === state.session.doc.shots.length - 1;
+  lockButton.append(icon(shot.locked ? '#i-unlock' : '#i-lock'), textNode(shot.locked ? '解锁' : '锁定'));
+  syncEditingEnabled();
   updateFormState();
 }
 
 // 轻量刷新：不重绘表单，只更新版本绑定徽标、脏徽标与重读按钮。
 function updateFormState() {
   const stale = state.session.revision !== state.formRevision;
-  $('form-base').textContent = stale
-    ? `表单基于版本 ${state.formRevision} · 当前版本 ${state.session.revision}`
-    : `表单基于版本 ${state.formRevision}`;
-  $('form-base').classList.toggle('sb-pill--stale', stale);
+  $('form-base').textContent = state.readonly ? '只读展示 · 不能编辑'
+    : stale ? `表单基于版本 ${state.formRevision} · 当前版本 ${state.session.revision}`
+      : `表单基于版本 ${state.formRevision}`;
+  $('form-base').classList.toggle('sb-pill--stale', stale && !state.readonly);
   $('form-dirty').hidden = !formDirty();
-  $('reread').hidden = MODE === 'real' ? !(stale || state.lastConflict || state.rereadHinted) : !stale;
+  // 缺号/重号与草稿损坏是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
+  const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable';
+  $('reread').hidden = MODE === 'real'
+    ? !(stale || state.lastConflict || state.rereadHinted || rereadUseful)
+    : !stale;
 }
 
 function renderDiff() {
   const changes = diffShots(baselineShots(), state.session.doc.shots);
   const list = $('diff-list');
   list.textContent = '';
+  if (state.readonly) {
+    $('diff-summary').textContent = '当前分镜缺号或重号，只读展示，没有可编辑内容。';
+    return;
+  }
   if (!changes.length) {
     $('diff-summary').textContent = MODE !== 'real' ? '与原稿一致，没有修改。'
       : state.disk.doc ? '与已落盘内容一致，没有未落盘修改。' : '与首存基线一致，尚无落盘内容。';
@@ -1082,37 +1163,26 @@ function renderStatusReal() {
   const { revision, history } = state.session;
   const undoable = undoableCount();
   const blocker = undoable === 0 && history.length > 0 ? undoBlocker() : null;
-  const rev = `内存版本 ${revision} · 落盘版本 ${state.disk.revision ?? '—'} · 可撤回 ${undoable} 步`;
-  $('revision').textContent = blocker
+  const rev = state.readonly ? '只读展示（缺号或重号，不能编辑）'
+    : `内存版本 ${revision} · 落盘版本 ${state.disk.revision ?? '—'} · 可撤回 ${undoable} 步`;
+  $('revision').textContent = blocker && !state.readonly
     ? `${rev}（被分镜 ${blocker.shotId} 的锁定挡住，需显式解锁）`
     : rev;
   const undo = $('undo');
-  undo.disabled = undoable === 0 || state.saving || !state.writable.enabled;
+  undo.disabled = state.readonly || readOnlyNow() || state.saving || undoable === 0;
   undo.title = blocker ? `撤回被分镜 ${blocker.shotId} 的锁定挡住：请先对该镜显式解锁` : '';
   const chip = $('dirty');
-  if (state.saving) {
-    chip.textContent = '正在保存…';
-    chip.classList.add('sb-dirty--dirty');
-    chip.classList.remove('sb-dirty--clean');
-    return;
-  }
-  if (state.disk.doc === null && state.disk.revision === 0) {
-    chip.textContent = '尚未保存 · 基线版本 0';
-    chip.classList.add('sb-dirty--dirty');
-    chip.classList.remove('sb-dirty--clean');
-    return;
-  }
-  if (!state.disk.doc) {
-    // 草稿损坏或路径不安全：只读展示，落盘版本未知
-    chip.textContent = '只读 · 落盘内容不可用';
-    chip.classList.add('sb-dirty--dirty');
-    chip.classList.remove('sb-dirty--clean');
-    return;
-  }
+  const setChip = (text, dirty) => {
+    chip.textContent = text;
+    chip.classList.toggle('sb-dirty--dirty', dirty);
+    chip.classList.toggle('sb-dirty--clean', !dirty);
+  };
+  if (state.readonly) return setChip('只读 · 不能保存', true);
+  if (state.saving) return setChip(`${state.busyLabel ?? '正在保存'}…`, true);
+  if (state.disk.doc === null && state.disk.revision === 0) return setChip('尚未保存 · 基线版本 0', true);
+  if (!state.disk.doc) return setChip('只读 · 落盘内容不可用', true);
   const dirty = diffShots(state.disk.doc.shots, state.session.doc.shots).length;
-  chip.textContent = dirty ? `未落盘 ${dirty} 处` : `已落盘版本 ${state.disk.revision}`;
-  chip.classList.toggle('sb-dirty--dirty', dirty > 0);
-  chip.classList.toggle('sb-dirty--clean', dirty === 0);
+  setChip(dirty ? `未落盘 ${dirty} 处` : `已落盘版本 ${state.disk.revision}`, dirty > 0);
 }
 
 try {
