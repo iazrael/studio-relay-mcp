@@ -126,7 +126,7 @@ const READONLY_REASONS = {
 };
 
 const state = {
-  session: null, originalDoc: null, selectedId: null, refs: [],
+  session: null, originalDoc: null, selectedKey: null, refs: [],
   sourceHints: new Map(), formRevision: 0, simCount: 0,
   // 真实模式：disk.revision 是磁盘持久化版本（0=尚无草稿），disk.doc 是最近一次落盘内容
   disk: { revision: null, doc: null, sources: null },
@@ -158,8 +158,29 @@ function endBusy() {
   updateFormState();
   renderStatus();
 }
-const currentShot = () => state.session?.doc.shots.find(shot => shot.id === state.selectedId) ?? null;
-const currentIndex = () => state.session?.doc.shots.findIndex(shot => shot.id === state.selectedId) ?? -1;
+// 行键：正常模式即镜头 id（唯一、排序后按 id 跟随同一镜头）；缺号/重号只读展示时，
+// 重复或空 id 的后续行按出现序次追加序号区分；列表中任一真实 id 含「#」时所有行
+// 统一追加序号，保证生成键与真实键互不相撞（同键要求 id 与位置都相同）。
+// 行键只用于选择、aria-current 与回焦，不回写 shot.id、不参与素材映射。
+function rowKeyOf(shot, index) {
+  const shots = state.session.doc.shots;
+  const first = shots.findIndex(item => item.id === shot.id);
+  const anyHash = shots.some(item => item.id.includes('#'));
+  if (anyHash || first !== index) return `${shot.id || '（缺编号）'}#${index + 1}`;
+  return shot.id;
+}
+function shotIndexByKey(key) {
+  const shots = state.session.doc.shots;
+  for (let index = 0; index < shots.length; index += 1) {
+    if (rowKeyOf(shots[index], index) === key) return index;
+  }
+  return -1;
+}
+const currentShot = () => {
+  const index = state.session ? shotIndexByKey(state.selectedKey) : -1;
+  return index >= 0 ? state.session.doc.shots[index] ?? null : null;
+};
+const currentIndex = () => (state.session ? shotIndexByKey(state.selectedKey) : -1);
 const sourceHint = shot => shot.source === null ? state.sourceHints.get(shot.id) ?? '来源缺失' : null;
 // 与落盘内容比对的基线：真实模式用最近一次落盘草稿；首存基线与模拟模式用载入原稿。
 const baselineShots = () => (MODE === 'real' && state.disk.doc ? state.disk.doc.shots : state.originalDoc?.shots) ?? [];
@@ -254,7 +275,7 @@ function init() {
   parseSourceHints(built.warnings);
   state.session = createSession({ projectId: built.projectId, shots: built.shots, warnings: [...built.warnings] });
   state.originalDoc = state.session.doc; // 会话对象不可变：版本 0 的 doc 即原稿
-  state.selectedId = state.session.doc.shots[0]?.id ?? null;
+  state.selectedKey = state.session.doc.shots.length ? rowKeyOf(state.session.doc.shots[0], 0) : null;
   state.formRevision = state.session.revision;
   renderAll();
 }
@@ -282,7 +303,7 @@ function applyDraftResponse(body) {
   parseSourceHints(storyboard.warnings ?? []);
   state.session = session;
   state.originalDoc = session.doc;
-  state.selectedId = session.doc.shots[0]?.id ?? null;
+  state.selectedKey = session.doc.shots.length ? rowKeyOf(session.doc.shots[0], 0) : null;
   state.formRevision = session.revision;
   if (body.draft) {
     state.disk = { revision: body.version, doc: body.draft, sources: null };
@@ -398,11 +419,11 @@ function settleUnlock(value) {
 function bind() {
   $('shot-list').addEventListener('click', event => {
     const button = event.target.closest('.sb-shot');
-    if (button) selectShot(button.dataset.id);
+    if (button) selectShot(button.dataset.rowKey);
   });
   $('back-to-list').addEventListener('click', () => {
     document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
-    $('shot-list').querySelector(`[data-id="${CSS.escape(state.selectedId)}"]`)?.focus();
+    $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
   });
   $('editor').addEventListener('submit', onSave);
   $('fields').addEventListener('input', updateFormState);
@@ -412,8 +433,8 @@ function bind() {
   $('ref-add').addEventListener('click', onAddRef);
   $('refs-list').addEventListener('click', onRefsClick);
   $('ref-links-list').addEventListener('click', event => {
-    const button = event.target.closest('button[data-shot-id]');
-    if (button) selectShot(button.dataset.shotId);
+    const button = event.target.closest('button[data-row-key]');
+    if (button) selectShot(button.dataset.rowKey);
   });
   $('discard-confirm').addEventListener('click', () => settleDiscard(true));
   $('discard-cancel').addEventListener('click', () => settleDiscard(false));
@@ -449,13 +470,14 @@ function bind() {
   });
 }
 
-async function selectShot(id) {
+async function selectShot(key) {
   if (state.saving) return; // 请求在途冻结一切交互，防止回执重绘覆盖中途输入
-  const switched = id !== state.selectedId;
+  if (shotIndexByKey(key) === -1) return; // 未知行键（空列表或已重建）不响应
+  const switched = key !== state.selectedKey;
   if (switched) {
     if (!(await confirmDiscard('切换镜头'))) return; // 取消：选中、版本、输入全部保留
     const hadInput = formDirty();
-    state.selectedId = id;
+    state.selectedKey = key;
     renderAll();
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
   }
@@ -463,7 +485,7 @@ async function selectShot(id) {
     document.body.dataset.view = 'detail';
     $('back-to-list').focus();
   } else if (switched) {
-    $('shot-list').querySelector(`[data-id="${CSS.escape(state.selectedId)}"]`)?.focus();
+    $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
   }
 }
 
@@ -484,7 +506,7 @@ function onSave(event) {
   if (state.saving) return;
   clearFormError();
   const shot = currentShot();
-  if (!shot) return;
+  if (!shot) { announce('当期没有可编辑的分镜镜头，请先补齐工程分镜后重读。', true); return; }
   // 锁定镜头不能改字段；但真实模式下锁定本身要经「保存修改」落盘，无新输入时允许保存。
   if (shot.locked && formDirty()) { showFormError('分镜已锁定：需显式解锁后才能编辑。'); return; }
   if (readOnlyNow()) { showFormError('当前只读，保存已停用。'); return; }
@@ -705,23 +727,26 @@ function onRefsClick(event) {
 }
 
 // 反查按当前会话计算：同一素材编号关联一或多镜，可点击跳转（跳转走同一输入保护）。
+// 重号/缺号行按行键跳转，保证落到被点击的那一条。
 function showRefLinks(refId) {
-  const shots = state.session.doc.shots.filter(shot => shot.referenceIds.includes(refId));
+  const links = state.session.doc.shots
+    .map((shot, index) => ({ shot, key: rowKeyOf(shot, index) }))
+    .filter(({ shot }) => shot.referenceIds.includes(refId));
   const panel = $('ref-links');
   panel.hidden = false;
-  $('ref-links-hint').textContent = `素材 ${refId} 按当前会话关联 ${shots.length} 个镜头：`;
+  $('ref-links-hint').textContent = `素材 ${refId} 按当前会话关联 ${links.length} 个镜头：`;
   const list = $('ref-links-list');
   list.textContent = '';
-  if (!shots.length) {
+  if (!links.length) {
     list.append(el('li', 'sb-refs__empty', '仅表单中的未保存输入，尚未关联任何镜头'));
     return;
   }
-  for (const shot of shots) {
+  for (const { shot, key } of links) {
     const li = el('li');
     const button = el('button', 'btn btn--ghost ui-press sb-ref-link',
-      shot.id === state.selectedId ? `${shot.id}（当前）` : shot.id);
+      key === state.selectedKey ? `${shot.id || '（缺编号）'}（当前）` : shot.id || '（缺编号）');
     button.type = 'button';
-    button.dataset.shotId = shot.id;
+    button.dataset.rowKey = key;
     li.append(button);
     list.append(li);
   }
@@ -734,25 +759,23 @@ async function rereadReal() {
   const dirty = formDirty() || unsavedDiffCount() > 0;
   if (dirty && !(await confirmDiscard('重读', '重读会以服务端最新版本重建本页：未落盘的内存修改与表单输入都会放弃。', true))) return;
   beginBusy('正在重读');
-  const rebuild = (body, note) => {
+  // 文案在 applyDraftResponse 之后按最新落盘状态取值（旧值会在重建前求值）
+  const rebuild = body => {
     applyDraftResponse(body);
     applyModeChrome();
     renderAll();
-    announce(note);
+    announce(state.readonly ? '已重读服务端内容：分镜缺号或重号，只读展示，未落盘修改已放弃。'
+      : state.disk.doc ? `已重读服务端内容：现在基于落盘版本 ${state.disk.revision}，未落盘修改已放弃。`
+      : state.disk.revision === 0 ? '已重读服务端内容：草稿已不存在，回到首存基线（版本 0），未落盘修改已放弃。'
+      : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
     void loadAssets();
   };
   try {
-    const body = await api(DRAFT_URL);
-    rebuild(body, `已重读服务端内容：现在基于${state.disk.doc ? `落盘版本 ${state.disk.revision}` : '首存基线（版本 0）'}，未落盘修改已放弃。`);
+    rebuild(await api(DRAFT_URL));
   } catch (err) {
     // 草稿被外部删除等 404 附快照场景：同样重建，回到首存基线或只读展示
-    if (err.status === 404 && err.body?.storyboard) {
-      rebuild(err.body, state.disk.revision === 0
-        ? '已重读服务端内容：草稿已不存在，回到首存基线（版本 0），未落盘修改已放弃。'
-        : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
-    } else {
-      announce(`重读失败：${err.message} 本页内容未变。`, true);
-    }
+    if (err.status === 404 && err.body?.storyboard) rebuild(err.body);
+    else announce(`重读失败：${err.message} 本页内容未变。`, true);
   } finally {
     endBusy();
   }
@@ -870,11 +893,35 @@ function renderBanner() {
 
 function renderDetail() {
   const shot = currentShot();
-  if (!shot) return;
-  $('detail-title').textContent = shot.id;
+  if (!shot) return renderEmptyDetail();
+  $('detail-title').textContent = shot.id || '（缺编号）';
   renderMedia(shot);
   renderMeta(shot);
   renderForm(shot);
+}
+
+// 空列表详情：清掉旧媒体/元信息/表单值，只留空态说明与恢复入口（重读/返回素材库）。
+function renderEmptyDetail() {
+  $('detail-title').textContent = '（无分镜）';
+  const media = $('media');
+  media.className = 'sb-media sb-media--missing';
+  media.replaceChildren(icon('#i-image-off'), el('span', undefined, '当期没有可编辑的分镜镜头'));
+  $('meta').replaceChildren();
+  $('f-narration').value = '';
+  $('f-prompt').value = '';
+  $('f-duration').value = '';
+  $('duration-hint').hidden = true;
+  state.refs = [];
+  renderRefs();
+  $('f-ref').value = '';
+  $('ref-links').hidden = true;
+  $('lock-note').hidden = true;
+  const lockButton = $('toggle-lock');
+  lockButton.textContent = '';
+  lockButton.append(icon('#i-lock'), textNode('锁定'));
+  clearFormError();
+  syncEditingEnabled();
+  updateFormState();
 }
 
 function renderList() {
@@ -883,12 +930,19 @@ function renderList() {
   $('shot-count').textContent = `${doc.shots.length} 个镜头`;
   const list = $('shot-list');
   list.textContent = '';
+  if (!doc.shots.length) {
+    list.append(el('li', 'sb-empty',
+      '当期没有分镜镜头（draft.shots 为空）。在工程中补齐分镜后点「重读最新」重新载入，或返回素材库核对当期。'));
+    return;
+  }
   doc.shots.forEach((shot, index) => {
+    const key = rowKeyOf(shot, index);
     const li = el('li');
     const button = el('button', 'sb-shot ui-press ui-press--surface');
     button.type = 'button';
     button.dataset.id = shot.id;
-    if (shot.id === state.selectedId) button.setAttribute('aria-current', 'true');
+    button.dataset.rowKey = key;
+    if (key === state.selectedKey) button.setAttribute('aria-current', 'true');
     const thumb = el('span', 'sb-thumb');
     const art = MODE === 'sim' ? shotArt(shot) : shotThumbReal(shot);
     if (art) thumb.append(art);
@@ -1057,10 +1111,18 @@ function clearFormError() {
 
 // 按当前状态同步可编辑控件。请求在途（saving）一律冻结：回执重绘不会覆盖冻结期间
 // 的输入，也杜绝重复提交；只读（降级/服务端 writable）禁写；锁定镜头禁字段但真实
-// 模式保留「保存修改」用于落盘锁定。
+// 模式保留「保存修改」用于落盘锁定；空列表没有可编辑对象，只保留重读入口。
 function syncEditingEnabled() {
   const shot = currentShot();
-  if (!shot) return;
+  if (!shot) {
+    $('fields').disabled = true;
+    $('save').disabled = true;
+    $('toggle-lock').disabled = true;
+    $('move-up').disabled = true;
+    $('move-down').disabled = true;
+    $('reread').disabled = state.saving;
+    return;
+  }
   const locked = shot.locked;
   const frozen = state.saving || readOnlyNow();
   $('fields').disabled = locked || frozen;
@@ -1095,13 +1157,15 @@ function renderForm(shot) {
 // 轻量刷新：不重绘表单，只更新版本绑定徽标、脏徽标与重读按钮。
 function updateFormState() {
   const stale = state.session.revision !== state.formRevision;
+  const empty = state.session.doc.shots.length === 0;
   $('form-base').textContent = state.readonly ? '只读展示 · 不能编辑'
+    : empty ? '空分镜 · 无可编辑对象'
     : stale ? `表单基于版本 ${state.formRevision} · 当前版本 ${state.session.revision}`
       : `表单基于版本 ${state.formRevision}`;
-  $('form-base').classList.toggle('sb-pill--stale', stale && !state.readonly);
+  $('form-base').classList.toggle('sb-pill--stale', stale && !state.readonly && !empty);
   $('form-dirty').hidden = !formDirty();
-  // 缺号/重号与草稿损坏是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
-  const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable';
+  // 缺号/重号、草稿损坏与空列表是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
+  const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable' || empty;
   $('reread').hidden = MODE === 'real'
     ? !(stale || state.lastConflict || state.rereadHinted || rereadUseful)
     : !stale;
@@ -1163,9 +1227,11 @@ function renderStatusReal() {
   const { revision, history } = state.session;
   const undoable = undoableCount();
   const blocker = undoable === 0 && history.length > 0 ? undoBlocker() : null;
+  const empty = state.session.doc.shots.length === 0;
   const rev = state.readonly ? '只读展示（缺号或重号，不能编辑）'
+    : empty ? '空分镜 · 无可编辑对象'
     : `内存版本 ${revision} · 落盘版本 ${state.disk.revision ?? '—'} · 可撤回 ${undoable} 步`;
-  $('revision').textContent = blocker && !state.readonly
+  $('revision').textContent = blocker && !state.readonly && !empty
     ? `${rev}（被分镜 ${blocker.shotId} 的锁定挡住，需显式解锁）`
     : rev;
   const undo = $('undo');
@@ -1178,6 +1244,7 @@ function renderStatusReal() {
     chip.classList.toggle('sb-dirty--clean', !dirty);
   };
   if (state.readonly) return setChip('只读 · 不能保存', true);
+  if (empty) return setChip('空分镜 · 无可编辑内容', true);
   if (state.saving) return setChip(`${state.busyLabel ?? '正在保存'}…`, true);
   if (state.disk.doc === null && state.disk.revision === 0) return setChip('尚未保存 · 基线版本 0', true);
   if (!state.disk.doc) return setChip('只读 · 落盘内容不可用', true);

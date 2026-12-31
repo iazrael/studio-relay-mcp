@@ -892,11 +892,12 @@ test('本地未落盘锁：解锁不发 PUT，撤回恢复锁，保存落盘；�
 test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不可用', async t => {
   const base = await mkdtemp(join(tmpdir(), 'sb-e2e-missingid-'));
   const projects = await makeIssueProjects(base);
-  // draft.json 第二镜缺 id：服务端重建含缺编号镜头 + 告警，saveable=false
+  // draft.json 后两镜缺 id：服务端重建含缺编号镜头 + 告警，saveable=false
   const brokenDraft = {
     shots: [
       { id: 'shot-01', source: 'assets/shot-01.png', start: 0, end: 4 },
       { source: 'assets/shot-02.png', start: 4, end: 8.5 },
+      { source: 'assets/shot-02.png', start: 8.5, end: 12 },
     ],
   };
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(brokenDraft));
@@ -905,9 +906,9 @@ test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不
     await waitReady(page);
     // 镜头仍展示（含缺编号条目），整页不进入错误兜底
     assert.equal(await page.locator('.sb-loadstate').isHidden(), true, '缺号不整页不可用');
-    assert.equal(await page.locator('.sb-shot').count(), 2);
+    assert.equal(await page.locator('.sb-shot').count(), 3);
     assert.match(await page.locator('.sb-shot').nth(1).innerText(), /（缺编号）/, '缺编号镜头按占位名展示');
-    assert.match(await page.locator('.sb-shot').nth(1).innerText(), /5 秒|未知时长/, '缺号镜头时长等元信息仍可读');
+    assert.match(await page.locator('.sb-shot').nth(1).innerText(), /4\.5 秒/, '缺号镜头时长等元信息仍可读');
     // 告警与只读横幅
     assert.match(await page.locator('#log-list').innerText(), /缺编号/);
     assert.match(await page.locator('#banner-text').innerText(), /缺号或重号/);
@@ -918,6 +919,18 @@ test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不
     assert.equal(await page.locator('#save').isDisabled(), true);
     assert.equal(await page.locator('#toggle-lock').isDisabled(), true);
     assert.equal(await page.locator('#move-up').isDisabled(), true);
+    // 逐行独立：两条缺编号行各自可点击，显示本行顺序与时间，仅一行选中
+    await page.locator('.sb-shot').nth(1).click();
+    let meta = await page.locator('#meta').innerText();
+    assert.match(meta, /第 2 \/ 3 镜/, '缺编号第一行独立选中');
+    assert.match(meta, /4 秒 – 8\.5 秒/);
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1);
+    assert.equal(await page.locator('#detail-title').innerText(), '（缺编号）');
+    await page.locator('.sb-shot').nth(2).click();
+    meta = await page.locator('#meta').innerText();
+    assert.match(meta, /第 3 \/ 3 镜/, '缺编号第二行独立选中');
+    assert.match(meta, /8\.5 秒 – 12 秒/);
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1, '仅一行选中');
     await shotPath(page, 'desktop-missing-id-readonly.png');
     // 未修改返回不误报
     await page.reload();
@@ -928,10 +941,10 @@ test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不
   await rm(base, { recursive: true, force: true });
 });
 
-test('重号分镜：只读展示，刷新不误报离开确认，不显示假「已修改」徽标', async t => {
+test('重号分镜：只读展示，逐行独立点击详情与窄屏回焦正确，刷新不误报', async t => {
   const base = await mkdtemp(join(tmpdir(), 'sb-e2e-dupid-'));
   const projects = await makeIssueProjects(base);
-  // draft.json 两个 shot-02（时长不同）：服务端重建重号镜头 + 告警，saveable=false
+  // draft.json 两个 shot-02（时间不同）：服务端重建重号镜头 + 告警，saveable=false
   const dupDraft = {
     shots: [
       { id: 'shot-01', source: 'assets/shot-01.png', start: 0, end: 4 },
@@ -951,9 +964,225 @@ test('重号分镜：只读展示，刷新不误报离开确认，不显示假�
     assert.equal(await page.locator('.sb-badge--ok').count(), 0, '重号只读不显示已修改徽标');
     assert.equal(await page.locator('#f-narration').isDisabled(), true);
     assert.equal(await page.locator('#save').isDisabled(), true);
+    // 默认选第一行；两条重号行逐行独立点击，显示本行顺序与时间
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1);
+    await page.locator('.sb-shot').nth(2).click();
+    let meta = await page.locator('#meta').innerText();
+    assert.match(meta, /第 3 \/ 3 镜/, '点击第二条重号行显示本行位置');
+    assert.match(meta, /8\.5 秒 – 12 秒/, '点击第二条重号行显示本行时间，不串到第一条');
+    assert.equal(await page.locator('#media img').count(), 1, '重号行来源照常映射预览');
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1, '仅一行选中');
+    assert.equal(await page.locator('.sb-shot').nth(2).getAttribute('aria-current'), 'true');
+    await page.locator('.sb-shot').nth(1).click();
+    meta = await page.locator('#meta').innerText();
+    assert.match(meta, /第 2 \/ 3 镜/);
+    assert.match(meta, /4 秒 – 8\.5 秒/);
+    assert.equal(await page.locator('.sb-shot').nth(1).getAttribute('aria-current'), 'true');
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1);
+    await shotPath(page, 'desktop-duplicate-id-rows.png');
+
+    // 窄屏：进入第二条重号行详情，返回列表后回焦本行（独立 UI 标识，非 id）
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('.sb-shot').nth(2).click();
+    assert.equal(await page.locator('.sb-detail').isVisible(), true);
+    assert.match(await page.locator('#meta').innerText(), /第 3 \/ 3 镜/);
+    await page.click('#back-to-list');
+    assert.equal(await page.locator('.sb-list').isVisible(), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset.rowKey), 'shot-02#3', '窄屏返回后回焦本行（行键按位置序次）');
+
     await page.reload();
     await waitReady(page);
     assert.equal(dialogs.length, 0, '重号只读未修改刷新不提醒');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('正常模式排序：选中跟随同一镜头，不产生写请求', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-follow-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    const { page, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      return void route.continue();
+    });
+    await waitReady(page);
+    // 首存基线下排序是内存命令：选中按编号跟随移动后的镜头
+    await page.click('.sb-shot[data-id="shot-03"]');
+    await page.click('#move-up');
+    assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1, '仅一行选中');
+    assert.equal(await page.locator('.sb-shot').nth(1).getAttribute('aria-current'), 'true', '选中行停在新位置');
+    assert.match(await page.locator('.sb-shot').nth(1).innerText(), /shot-03/, '选中跟随被移动镜头');
+    assert.match(await page.locator('#meta').innerText(), /第 2 \/ 6 镜/);
+    await page.click('#move-down');
+    assert.match(await page.locator('#meta').innerText(), /第 3 \/ 6 镜/, '移回后选中仍跟随 shot-03');
+    assert.equal(await page.locator('.sb-shot').nth(2).getAttribute('aria-current'), 'true');
+    await new Promise(done => setTimeout(done, 600));
+    assert.equal(putCount, 0, '排序不产生写请求');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+// ── 4C1 预览边界返工：空分镜列表 ──────────────────────────────────────
+
+// 空草稿 envelope：doc.shots 为空但格式合法（模拟用户在他处清空镜头）。
+async function writeEmptyDraftEnvelope(projects) {
+  const disk = await readDiskDraft(projects);
+  const empty = { ...disk, version: disk.version + 1, savedAt: new Date().toISOString(), doc: { projectId: disk.doc.projectId, shots: [], warnings: [] } };
+  await writeFile(join(projects, ISSUE, '制作', 'workbench-draft.json'), JSON.stringify(empty, null, 2));
+  return empty.version;
+}
+
+test('空分镜列表：清晰空态、禁写不发 PUT、重读与返回路径可用，刷新不误报', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-empty-'));
+  const projects = await makeIssueProjects(base);
+  // draft.json 无镜头（老项目缺分镜形态）
+  await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify({ shots: [], captions: [] }));
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    let putCount = 0;
+    await interceptDraftPut(page, async route => {
+      putCount += 1;
+      return void route.continue();
+    });
+    // 空列表没有 .sb-shot：等空态说明出现即为就绪
+    await page.waitForSelector('.sb-empty');
+    // 列表空态：清晰说明与恢复路径
+    assert.equal(await page.locator('.sb-shot').count(), 0);
+    assert.equal(await page.locator('#shot-count').innerText(), '0 个镜头');
+    assert.match(await page.locator('.sb-empty').innerText(), /没有分镜镜头/);
+    assert.match(await page.locator('.sb-empty').innerText(), /重读最新|返回素材库/);
+    // 详情无旧内容可编辑：媒体与元信息为空态，表单禁用且清空，不允许无目标编辑
+    assert.match(await page.locator('#media').innerText(), /没有可编辑的分镜镜头/);
+    assert.equal(await page.locator('#meta').innerText().then(text => text.trim()), '');
+    assert.equal(await page.locator('#f-narration').isDisabled(), true);
+    assert.equal(await page.locator('#f-prompt').isDisabled(), true);
+    assert.equal(await page.locator('#f-prompt').inputValue(), '');
+    assert.equal(await page.locator('#save').isDisabled(), true);
+    assert.equal(await page.locator('#toggle-lock').isDisabled(), true);
+    assert.equal(await page.locator('#move-up').isDisabled(), true);
+    assert.equal(await page.locator('#undo').isDisabled(), true);
+    // 重读与返回路径保留
+    assert.equal(await page.locator('#reread').isHidden(), false, '空列表保留重读入口');
+    await page.click('#reread');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('已重读服务端内容'));
+    assert.equal(await page.locator('.sb-shot').count(), 0, '重读后仍是空态');
+    assert.equal(putCount, 0, '空列表不发写请求');
+    // 状态栏不提供可保存目标
+    assert.match(await page.locator('#dirty').innerText(), /空分镜/);
+    await shotPath(page, 'desktop-empty-storyboard.png');
+    // 未修改返回不误报
+    await page.reload();
+    await page.waitForSelector('.sb-empty');
+    assert.equal(dialogs.length, 0, '空分镜未修改刷新不提醒');
+
+    // 手机：列表层空态可见，无详情可进，无横向溢出
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.locator('.sb-list').isVisible(), true);
+    assert.equal(await page.locator('.sb-detail').isVisible(), false);
+    assert.match(await page.locator('.sb-empty').innerText(), /没有分镜镜头/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '手机空态无横向溢出');
+    await shotPath(page, 'mobile-empty-storyboard.png');
+    assert.deepEqual(failures, []);
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('重读到空列表：清掉旧详情并禁写，不产生写请求', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-empty2-'));
+  const projects = await makeIssueProjects(base);
+  await withWorkbench(projects, async origin => {
+    assert.equal(await apiFirstSave(origin), 1);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const makePage = async () => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      const failures = [];
+      page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+      page.on('console', message => {
+        if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
+          failures.push(`console: ${message.text()}`);
+        }
+      });
+      await page.goto(`${origin}${storyboardUrl()}`);
+      await waitReady(page);
+      return { context, page, failures };
+    };
+    let putCount = 0;
+    // A 窗先打开并保存到版本 2，B 窗基于版本 1 的保存才会 409、出现重读入口；PUT 计数只挂 B 窗
+    const a = await makePage();
+    const b = await makePage();
+    await a.page.click('.sb-shot[data-id="shot-01"]');
+    await a.page.fill('#f-narration', 'A 的修改');
+    await a.page.click('#save');
+    await a.page.waitForFunction(() => document.getElementById('status').textContent.includes('已落盘为版本 2'));
+    await b.page.route('**/storyboard-draft', async route => {
+      if (route.request().method() === 'PUT') putCount += 1;
+      return void route.continue();
+    });
+    await b.page.click('.sb-shot[data-id="shot-01"]');
+    await b.page.fill('#f-narration', 'B 的输入');
+    await b.page.click('#save');
+    await b.page.waitForFunction(() => document.getElementById('status').textContent.includes('保存被拒'));
+    assert.equal(await b.page.locator('#reread').isHidden(), false);
+    // 他处把草稿清成合法空 shots envelope（版本 3：A 已存到版本 2）
+    assert.equal(await writeEmptyDraftEnvelope(projects), 3);
+    const putBeforeReread = putCount;
+    await b.page.click('#reread');
+    await settleDiscard(b.page, true);
+    await b.page.waitForFunction(() => document.getElementById('status').textContent.includes('已重读服务端内容'));
+    // 旧详情被清掉：列表空态、表单禁用且清空、元信息清空
+    assert.equal(await b.page.locator('.sb-shot').count(), 0);
+    assert.match(await b.page.locator('.sb-empty').innerText(), /没有分镜镜头/);
+    assert.match(await b.page.locator('#media').innerText(), /没有可编辑的分镜镜头/);
+    assert.equal(await b.page.locator('#f-narration').inputValue(), '');
+    assert.equal(await b.page.locator('#f-narration').isDisabled(), true);
+    assert.equal(await b.page.locator('#save').isDisabled(), true);
+    assert.equal(await b.page.locator('#meta').innerText().then(text => text.trim()), '');
+    assert.match(await b.page.locator('#dirty').innerText(), /空分镜/);
+    await shotPath(b.page, 'desktop-reread-to-empty.png');
+    await new Promise(done => setTimeout(done, 600));
+    assert.equal(putCount, putBeforeReread, '重读到空列表不发写请求');
+    assert.deepEqual(a.failures, []);
+    assert.deepEqual(b.failures, []);
+    await a.context.close();
+    await b.context.close();
+  });
+  await rm(base, { recursive: true, force: true });
+});
+
+test('真实 id 含井号的重号列表：行键互不撞键，逐行可独立选中', async t => {
+  const base = await mkdtemp(join(tmpdir(), 'sb-e2e-hashid-'));
+  const projects = await makeIssueProjects(base);
+  // 对抗输入：首行真实 id 恰与生成行键同形（shot-02#3），后随两条重号 shot-02
+  const hashDraft = {
+    shots: [
+      { id: 'shot-02#3', source: 'assets/shot-02.png', start: 0, end: 4 },
+      { id: 'shot-02', source: 'assets/shot-02.png', start: 4, end: 8.5 },
+      { id: 'shot-02', source: 'assets/shot-02.png', start: 8.5, end: 12 },
+    ],
+  };
+  await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(hashDraft));
+  await withWorkbench(projects, async origin => {
+    const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
+    await waitReady(page);
+    assert.equal(await page.locator('.sb-loadstate').isHidden(), true);
+    assert.equal(await page.locator('.sb-shot').count(), 3);
+    // id 含 # 时所有行统一追加位置序号：生成键与真实键不再可能相同
+    const keys = [];
+    for (let row = 0; row < 3; row += 1) {
+      await page.locator('.sb-shot').nth(row).click();
+      keys.push(await page.locator('.sb-shot').nth(row).getAttribute('data-row-key'));
+      assert.match(await page.locator('#meta').innerText(), new RegExp(`第 ${row + 1} \\/ 3 镜`), `第 ${row + 1} 行独立选中`);
+      assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1, '仅一行选中');
+    }
+    assert.deepEqual(keys, ['shot-02#3#1', 'shot-02#2', 'shot-02#3'], '三行行键互不相同且不与真实 id 混淆');
+    assert.equal(await page.locator('.sb-shot').nth(2).getAttribute('data-row-key'), 'shot-02#3');
+    assert.notEqual(await page.locator('.sb-shot').nth(0).getAttribute('data-row-key'), 'shot-02#3');
     assert.deepEqual(failures, []);
   });
   await rm(base, { recursive: true, force: true });
