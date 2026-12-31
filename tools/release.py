@@ -373,6 +373,7 @@ def audit(args):
     copy_path = pub/'发布文案.md'
     covers = check_copy(copy_path, require_landscape=getattr(args, 'require_landscape', False))
     files = ([src for s in p['shots'] for src in ([s['source'], s['end_source']] if 'end_source' in s else [s['source']])]
+             + [ov['source'] for ov in p.get('overlays', []) if 'source' in ov]
              + [p[k] for k in ('voiceover', 'bgm') if k in p])
     for name, record in zip(files, edit['inputs'], strict=True):
         path = (work/name).resolve()
