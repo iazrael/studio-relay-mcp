@@ -20,11 +20,13 @@
 //   candidateIds 与服务端口径不一致即 400；缺号、重号镜头过不了校验，保持只读
 //   （writable.reason=storyboard_readonly）。
 // - 同一期写请求按项目串行化：排队后重读磁盘、比对、再「临时文件+fsync+原子改名」，
-//   失败删除临时文件保留上一版。跨进程写锁：link 原子获取；陈旧锁（持锁进程已死）
-//   用 rename 到监狱路径做原子接管，同一时刻只有一个接管者；写前复核锁内容确为
-//   本实例 token，失效即停止写（不凭内存放行）；释放与清理只删自己的文件，非
-//   ENOENT 故障按错误码脱敏记录。已知残留竞态：接管者取得锁后的极小窗口内文件被
-//   外部破坏时，靠写前复核兜底停写。
+//   失败删除临时文件保留上一版。跨进程写锁：link 原子获取；写锁陈旧（持锁进程死亡）
+//   的接管在「接管互斥锁」（<写锁>.steal）保护下完成——互斥内权威重读并 rename 原子
+//   偷锁，判定与偷锁之间不存在第三方穿插窗口，普通抢锁方在写锁存在时只会得到
+//   EEXIST；互斥锁持有者存活或无法判定时宁可只读并明确告警，持有进程死亡由后来者
+//   rename 原子夺走。写前复核锁内容确为本实例 token，失效即停止写（不凭内存放行）；
+//   释放与清理只删自己的文件，非 ENOENT 故障按错误码脱敏记录。接管者中途崩溃安全：
+//   偷走写锁后崩溃 → 写锁缺失可被干净获取；持互斥锁崩溃 → pid 死亡被后来者夺走。
 // - 错误响应只含面向人的中文说明，不包含服务器绝对路径。
 // - 威胁模型口径：projects 根本身是受信外接盘链接；期目录由白名单（listProjects）跳过
 //   符号链接后选定，其后制作目录、来源、草稿、写锁一律不跟随子链接。同一本机用户的
@@ -250,13 +252,15 @@ async function verifyLockOwnership(store, rootReal, projectId) {
   return ensureLock(store, rootReal, projectId);
 }
 
-// 自愈清扫：接管成功后清掉历史崩溃留下的监狱文件（持有进程已死或无法解析才删）。
+// 自愈清扫：接管成功后清掉历史崩溃留下的监狱文件（写锁与接管互斥锁两处，
+// 持有进程已死或无法解析才删）。
 async function sweepJails(dir) {
   let names;
   try { names = await readdir(dir); }
   catch (err) { if (err.code !== 'ENOENT') console.warn('草稿监狱清扫失败：', err.code); return; }
+  const prefixes = [`${DRAFT_LOCK}.jail.`, `${DRAFT_LOCK}.steal.jail.`];
   for (const name of names) {
-    if (!name.startsWith(`${DRAFT_LOCK}.jail.`)) continue;
+    if (!prefixes.some(prefix => name.startsWith(prefix))) continue;
     const jailPath = join(dir, name);
     const lock = await readLock(jailPath);
     if (lock.kind === 'missing') { await unlinkQuiet(jailPath, '草稿监狱文件清理'); continue; }
@@ -268,14 +272,79 @@ async function sweepJails(dir) {
   }
 }
 
-// 取写锁：临时文件 + 原子 link；陈旧锁用 rename 到监狱路径做原子接管（互斥：
-// 两个接管者只有一个 rename 成功，其余得到 ENOENT 后按新一轮竞争处理）。
+// 接管互斥锁（<写锁>.steal）：所有「判定陈旧 → 偷走写锁」的接管动作必须在持有它
+// 之后进行，互斥内的权威重读 + rename 之间不存在第三方可穿插的窗口。获取用 link
+// 原子完成；持有进程死亡后由后来者 rename 到监狱路径原子夺走（两争夺者只有一个
+// rename 成功）；持有者存活或无法判定时宁可只读并明确告警。接管者中途崩溃是安全的：
+// 偷走写锁后崩溃 → 写锁缺失，他人可干净获取；持有互斥锁崩溃 → 其 pid 死亡，后续接管
+// 者夺走它。普通抢锁方（link 直取）在写锁存在时只会得到 EEXIST，无法与接管穿插。
+const stealMutexPathOf = lockPath => `${lockPath}.steal`;
+
+async function acquireStealMutex(mutexPath) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const token = randomUUID();
+    const tmp = `${mutexPath}.${process.pid}.${token}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify({pid: process.pid, token, at: new Date().toISOString()}), {flag: 'wx'});
+    } catch (err) {
+      await unlinkQuiet(tmp, '接管互斥临时文件清理');
+      if (err.code === 'ENOENT') fail(400, '该期没有制作目录，无法保存草稿。');
+      if (err.code === 'EACCES' || err.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
+      throw err;
+    }
+    try {
+      await link(tmp, mutexPath);
+      await unlinkQuiet(tmp, '接管互斥临时文件清理');
+      return token;
+    } catch (err) {
+      await unlinkQuiet(tmp, '接管互斥临时文件清理');
+      if (err.code !== 'EEXIST') throw err;
+      const lock = await readLock(mutexPath);
+      if (lock.kind === 'missing') continue;
+      if (lock.kind === 'unsafe') {
+        console.warn('接管互斥锁是符号链接，无法判定接管权，按只读处理：', 'ELOOP');
+        return null;
+      }
+      let holder;
+      try { holder = JSON.parse(lock.raw); } catch {
+        console.warn('接管互斥锁无法解析，无法判定接管权，按只读处理');
+        return null;
+      }
+      if (holder.pid === process.pid || pidAlive(holder.pid)) return null; // 本进程另一实例或其他进程接管中：不穿插
+      const jail = `${mutexPath}.jail.${process.pid}.${randomUUID()}`;
+      try { await rename(mutexPath, jail); }
+      catch (stealErr) {
+        if (stealErr.code === 'ENOENT') continue; // 其他夺锁者先走：下一轮 link
+        if (stealErr.code === 'EACCES' || stealErr.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
+        throw stealErr;
+      }
+      await unlinkQuiet(jail, '接管互斥监狱文件清理');
+      continue;
+    }
+  }
+  console.warn('接管互斥锁多次争用未决，无法判定接管权，按只读处理');
+  return null;
+}
+
+async function releaseStealMutex(mutexPath, token) {
+  try {
+    const lock = await readLock(mutexPath);
+    if (lock.kind === 'raw' && lock.raw.includes(token)) await unlink(mutexPath);
+    else if (lock.kind === 'unsafe') console.warn('接管互斥锁是符号链接，释放跳过：', 'ELOOP');
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.warn('接管互斥锁释放失败：', err.code);
+  }
+}
+
+// 取写锁：临时文件 + 原子 link。写锁存在但陈旧（持锁进程已死）时，进入接管互斥锁，
+// 在互斥内做权威重读与 rename 接管；互斥不可得即只读。link 成功后复核内容确为
+// 本实例 token，不凭内存放行。
 async function ensureLock(store, rootReal, projectId) {
   const path = lockPathOf(rootReal, projectId);
   const token = randomUUID();
   const content = JSON.stringify({pid: process.pid, token, at: new Date().toISOString()});
   const tmp = `${path}.${process.pid}.${token}.tmp`;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     try {
       await writeFile(tmp, content, {flag: 'wx'});
     } catch (err) {
@@ -293,21 +362,32 @@ async function ensureLock(store, rootReal, projectId) {
         console.warn('草稿写锁是符号链接，拒绝写入：', 'ELOOP');
         return false;
       }
-      if (lock.kind === 'raw') {
-        // 双重复核：rename 前重读，内容仍与判陈旧时一致才发起接管。复核与 rename 之间
-        // 无 await（进程内原子）；跨进程只剩微秒级 syscall 间隙，且活锁 pid 不会被判陈旧。
-        const confirm = await readLock(path);
-        if (confirm.kind !== 'raw' || confirm.raw !== lock.raw) continue;
+      // 写锁缺失（他人接管中）或陈旧：进接管互斥锁统一裁定，杜绝判定与偷锁之间的穿插
+      const mutexPath = stealMutexPathOf(path);
+      const mutexToken = await acquireStealMutex(mutexPath);
+      if (mutexToken === null) {
+        console.warn('接管互斥不可用，无法判定接管权，按只读处理：', projectId);
+        return false;
       }
-      // 陈旧确认：原子接管。rename 到独占监狱路径，同时刻只有一个进程成功。
-      const jail = `${path}.jail.${process.pid}.${randomUUID()}`;
-      try { await rename(path, jail); }
-      catch (stealErr) {
-        if (stealErr.code === 'ENOENT') continue; // 别的接管者先走了：下一轮 link 其新锁或成功
-        if (stealErr.code === 'EACCES' || stealErr.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
-        throw stealErr;
+      try {
+        const fresh = await readLock(path); // 互斥内的权威裁定：此刻写锁的真实状态
+        if (fresh.kind === 'missing') continue; // 上一接管者已偷走、尚未装新锁：外层重试 link
+        if (fresh.kind === 'unsafe') {
+          console.warn('草稿写锁是符号链接，拒绝写入：', 'ELOOP');
+          return false;
+        }
+        if (!lockStale(fresh.raw)) return false; // 活锁出现（他人接管完成或正常持有）：只读
+        const jail = `${path}.jail.${process.pid}.${randomUUID()}`;
+        try { await rename(path, jail); }
+        catch (stealErr) {
+          if (stealErr.code === 'ENOENT') continue;
+          if (stealErr.code === 'EACCES' || stealErr.code === 'EROFS') fail(503, '草稿目录暂不可写，请检查磁盘或权限后重试。');
+          throw stealErr;
+        }
+        await unlinkQuiet(jail, '草稿监狱文件清理');
+      } finally {
+        await releaseStealMutex(mutexPath, mutexToken);
       }
-      await unlinkQuiet(jail, '草稿监狱文件清理');
       continue;
     } finally {
       await unlinkQuiet(tmp, '草稿临时锁清理');
@@ -325,6 +405,7 @@ async function ensureLock(store, rootReal, projectId) {
     }
     // 内容不符或文件刚被外部删除：丢弃本轮重试
   }
+  console.warn('草稿写锁多次争用未决，按只读处理');
   return false;
 }
 

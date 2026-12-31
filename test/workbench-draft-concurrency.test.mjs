@@ -12,6 +12,7 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createWorkbench } from '../tools/workbench.mjs';
 
 const REPO_TOOLS = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools');
@@ -89,7 +90,8 @@ const nextPayload = (draftBody, version, narration) => ({
     projectId: draftBody.draft.projectId,
     shots: draftBody.draft.shots.map((shot, index) => ({
       ...shot, captionTexts: [...shot.captionTexts], referenceIds: [...shot.referenceIds],
-      candidateIds: [...shot.candidateIds], narration: index === 0 ? narration : shot.narration,
+      candidateIds: [...shot.candidateIds],
+      narration: index === 0 && narration !== undefined ? narration : shot.narration,
     })),
     warnings: [...draftBody.draft.warnings],
   },
@@ -479,6 +481,121 @@ test('在途关闭：close 先停接单，等在途保存结束，最后释放�
     assert.equal((await retry.json()).version, version + 1);
   } finally {
     await second.close();
+  }
+  await rm(base, {recursive: true, force: true});
+});
+
+// 确定性双写者竞争：磁盘遗留死进程旧锁时，B 显式解锁与 C 同版本保存并发。
+// 用 rename 调度钩子把两个实例停在旧代码的竞争窗口上（接管偷锁前 / 草稿落盘前），
+// 修复后互斥路径会提前拒绝，钩子不触发、测试不挂起（全部有界等待）。
+test('确定性接管竞争：旧锁上并发的同版本解锁与保存只能一个成功', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'workbench-draft-mutex-'));
+  const {projects, web} = await makeWorkspace(base);
+  const lockPath = lockPathOf(projects);
+  // 实例 A 保存 v1 并锁定 shot-01，正常关闭
+  const first = spawnWorkbench(projects, web);
+  const originA = await first.ready;
+  const snapshot = await getDraft(originA, ISSUE);
+  const lockPayload = payloadFor(snapshot.body, 'A 的基线');
+  lockPayload.doc.shots[0].locked = true;
+  assert.equal((await putDraft(originA, ISSUE, lockPayload)).status, 200);
+  await first.close();
+  // 模拟磁盘遗留死进程旧锁
+  const deadPid = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', '']);
+    child.on('exit', () => resolve(child.pid));
+    child.on('error', reject);
+  });
+  await writeFile(lockPath, JSON.stringify({pid: deadPid, token: 'stale-lock', at: '2026-12-31T00:00:00.000Z'}));
+
+  // rename 调度钩子：一次性截停「接管偷锁」与「草稿落盘」两个点位
+  const require = createRequire(import.meta.url);
+  const fsp = require('node:fs/promises');
+  const realRename = fsp.rename;
+  const gate = () => {
+    const state = {};
+    state.promise = new Promise(resolve => { state.fire = resolve; });
+    return state;
+  };
+  const jailHit = gate(), jailHold = gate();
+  const draftHit = gate(), draftHold = gate();
+  let jailArmed = true, draftArmed = true;
+  fsp.rename = async (src, dest) => {
+    const s = String(src), d = String(dest);
+    if (jailArmed && s.endsWith('workbench-draft.lock') && d.includes('.jail.')) {
+      jailArmed = false; jailHit.fire(); await jailHold.promise;
+    } else if (draftArmed && s.endsWith('.tmp') && d.endsWith('workbench-draft.json')) {
+      draftArmed = false; draftHit.fire(); await draftHold.promise;
+    }
+    return realRename(src, dest);
+  };
+  syncBuiltinESMExports();
+
+  const second = spawnWorkbench(projects, web); // B：解锁
+  const third = spawnWorkbench(projects, web);  // C：同版保存
+  const originB = await second.ready;
+  const originC = await third.ready;
+  const bounded = (promise, label, ms = 5000) => Promise.race([
+    promise,
+    delay(ms).then(() => { throw new Error(`有界等待超时：${label}`); }),
+  ]);
+  try {
+    const unlockPromise = putDraft(originB, ISSUE, {action: 'unlock', shotId: 'shot-01', confirmed: true, baseRevision: 1})
+      .then(async res => ({status: res.status, body: await res.json()}));
+    unlockPromise.catch(() => {}); // 竞速超时先行结算时不产生未处理拒绝
+    await bounded(jailHit.promise, 'B 未到达接管截停点');
+
+    // C：同版本 PUT 原锁定文档（不改内容）；要么到达落盘截停点（旧时序），要么提前被拒（新互斥）
+    const savePromise = putDraft(originC, ISSUE, nextPayload((await getDraft(originB, ISSUE)).body, 1))
+      .then(async res => ({status: res.status, body: await res.json()}));
+    savePromise.catch(() => {});
+    const outcome = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve({kind: 'timeout'}), 5000);
+      savePromise.then(
+        r => { clearTimeout(timer); resolve({kind: 'done', r}); },
+        () => { clearTimeout(timer); resolve({kind: 'timeout'}); },
+      );
+      draftHit.promise.then(() => { clearTimeout(timer); resolve({kind: 'paused'}); });
+    });
+    let unlockResult;
+    let saveResult;
+    if (outcome.kind === 'paused') {
+      // 旧时序：C 停在落盘前，竞争窗口已形成。必须顺序放行：先放 B 的接管并等它
+      // 完成解锁（B 偷走 C 的活锁、绕过其 readState），再放 C 落盘——旧代码会得到
+      // 双 200（断言失败）。同时放行会让 C 的落盘 rename 先完成、B 的版本复核兜底
+      // 409，掩盖缺陷。修复后 C 在接管互斥处提前被拒，不会进入本分支。
+      jailHold.fire();
+      unlockResult = await bounded(unlockPromise, 'B 解锁未完成');
+      draftHold.fire();
+      saveResult = await bounded(savePromise, 'C 保存未完成');
+    } else {
+      // 新互斥路径：C 在接管互斥处被提前拒绝（或超时兜底报错）。
+      draftHold.fire(); // 预放行落盘停靠点：B 的接管放行后一路畅通，不再停靠
+      jailHold.fire();
+      unlockResult = await bounded(unlockPromise, 'B 解锁未完成');
+      saveResult = await bounded(outcome.r === undefined ? Promise.reject(new Error('no result')) : outcome.r, 'C 保存未完成');
+    }
+    const results = [unlockResult, saveResult];
+
+    // 验收：只能一个成功，另一方只读或冲突；胜者结果与写锁不丢
+    const winners = results.filter(r => r.status === 200);
+    assert.equal(winners.length, 1, `同版本并发写只能一个成功，实际 [${results.map(r => r.status)}]`);
+    const loser = results.find(r => r.status !== 200);
+    assert.ok([403, 409].includes(loser.status), `败者应只读或冲突，实际 ${loser.status}`);
+    const winner = winners[0];
+    assert.equal(winner.body.version, 2);
+    const disk = await readDiskDraft(projects);
+    assert.equal(disk.version, 2, '磁盘版本与胜者一致');
+    assert.equal(disk.doc.shots[0].locked, winner.body.draft.shots[0].locked, '胜者结果未被覆盖');
+    const lock = JSON.parse(await readFile(lockPath, 'utf8'));
+    assert.equal(lock.pid, process.pid, '胜者写锁仍在');
+  } finally {
+    jailHold.fire();
+    draftHold.fire();
+    fsp.rename = realRename;
+    syncBuiltinESMExports();
+    await second.close();
+    await third.close();
   }
   await rm(base, {recursive: true, force: true});
 });
