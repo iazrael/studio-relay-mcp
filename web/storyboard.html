@@ -23,6 +23,7 @@
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></symbol>
     <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 3.5 9.5 8 14"/><path d="M3.5 9.5H15a5.5 5.5 0 0 1 0 11H8"/></symbol>
+    <symbol id="i-image-off" viewBox="0 0 24 24"><path d="M3.5 4.5h17v13h-4"/><path d="M3.5 15.5 8 11l3.5 3"/><path d="M20.5 3.5 3.5 20.5"/></symbol>
   </defs>
 </svg>
 
@@ -56,7 +57,11 @@
       </section>
 
       <form id="editor" novalidate>
-        <h2 class="sb-sec-title">编辑镜头</h2>
+        <div class="sb-sec-head">
+          <h2 class="sb-sec-title">编辑镜头</h2>
+          <span class="sb-pill" id="form-base">表单基于版本 0</span>
+          <span class="sb-pill sb-pill--dirty" id="form-dirty" hidden>表单有未保存输入</span>
+        </div>
         <p class="sb-lock-note" id="lock-note" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>已锁定：需显式解锁后才能编辑。
         </p>
@@ -83,12 +88,18 @@
               <input type="text" id="f-ref" placeholder="素材编号，如 mat-1" autocomplete="off" spellcheck="false">
               <button type="button" class="btn ui-press" id="ref-add">添加</button>
             </div>
+            <div class="sb-ref-links" id="ref-links" hidden>
+              <span class="sb-field__label" id="ref-links-title">反查</span>
+              <p class="sb-ref-links__hint" id="ref-links-hint"></p>
+              <ul class="sb-ref-links__list" id="ref-links-list" aria-labelledby="ref-links-title"></ul>
+            </div>
           </div>
         </fieldset>
         <p class="sb-form-error" id="form-error" role="alert" hidden></p>
         <div class="sb-actions">
           <button type="submit" class="btn btn--primary ui-press" id="save">保存修改</button>
           <button type="button" class="btn ui-press" id="toggle-lock"></button>
+          <button type="button" class="btn ui-press" id="reread" hidden>重读最新（放弃表单输入）</button>
         </div>
         <div class="sb-field">
           <span class="sb-field__label">排序</span>
@@ -97,6 +108,11 @@
             <button type="button" class="btn ui-press" id="move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下移</button>
           </div>
         </div>
+        <details class="sb-sim">
+          <summary>模拟冲突（仅本页内存）</summary>
+          <p class="sb-sim__hint">假装此镜在其他窗口被修改并推进一个版本，用于验证保存冲突与重读；不发生真实并发，也不写任何文件。</p>
+          <button type="button" class="btn ui-press" id="simulate-conflict">模拟其他窗口修改此镜</button>
+        </details>
       </form>
 
       <section aria-label="与原稿差异">
@@ -123,6 +139,15 @@
   <p class="sb-status" id="status" role="status"></p>
   <p class="sb-dirty" id="dirty"></p>
 </footer>
+
+<dialog class="sb-dialog" id="discard" aria-labelledby="discard-title" aria-describedby="discard-detail">
+  <p class="sb-dialog__title" id="discard-title">放弃未保存的表单输入？</p>
+  <p class="sb-dialog__detail" id="discard-detail"></p>
+  <div class="sb-dialog__actions">
+    <button type="button" class="btn ui-press" id="discard-cancel">继续编辑</button>
+    <button type="button" class="btn btn--primary ui-press" id="discard-confirm">放弃并继续</button>
+  </div>
+</dialog>
 
 <script type="module" src="storyboard.js"></script>
 </body>

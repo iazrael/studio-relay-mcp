@@ -32,8 +32,8 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   padding: 0 var(--sp-2) var(--sp-4);
 }
 .sb-shot {
-  display: flex; align-items: flex-start; gap: var(--sp-3);
-  width: 100%; padding: var(--sp-3);
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  width: 100%; padding: var(--sp-2);
   text-align: left; cursor: pointer; color: var(--text);
   border: 1px solid var(--hairline); border-radius: var(--r-m);
   background: var(--surface);
@@ -43,8 +43,24 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   background: var(--accent-fill);
   box-shadow: inset 3px 0 0 var(--accent);
 }
+/* 缩略图：自绘样例画面；无来源镜头显示缺失态 */
+.sb-thumb {
+  position: relative; flex: none;
+  width: 58px; height: 38px;
+  border-radius: var(--r-s);
+  border: 1px solid var(--hairline);
+  background: var(--well);
+  overflow: hidden;
+}
+.sb-thumb > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sb-thumb--missing {
+  display: grid; place-items: center;
+  background: var(--danger-fill);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.sb-thumb--missing .icon { width: 16px; height: 16px; color: var(--danger); }
 .sb-shot__order {
-  flex: none; width: 28px; height: 28px;
+  flex: none; width: 28px; height: 28px; margin-top: 5px;
   display: grid; place-items: center;
   border-radius: var(--r-s);
   background: var(--well); color: var(--text-2);
@@ -100,6 +116,7 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
   content: ""; position: absolute; inset: 0;
   background: var(--preview-art) center / min(56%, 300px) no-repeat;
 }
+.sb-media > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sb-media__note {
   position: absolute; left: 50%; bottom: var(--sp-3); translate: -50% 0;
   max-width: calc(100% - var(--sp-5) * 2);
@@ -237,9 +254,56 @@ body.sb-page { display: flex; flex-direction: column; height: 100dvh; }
 .sb-dirty--clean { color: var(--green); background: var(--green-fill); }
 .sb-dirty--dirty { color: var(--orange); background: var(--orange-fill); }
 
+/* 表单状态 pill：版本绑定与脏状态 */
+.sb-sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.sb-pill {
+  padding: 2px 10px; border-radius: 999px;
+  background: var(--well); color: var(--text-2);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.sb-pill--dirty { background: var(--orange-fill); color: var(--orange); }
+.sb-pill--stale { background: var(--yellow-fill); color: var(--yellow); }
+
+/* 参考素材 chip：编号可点（反查），× 移除 */
+.sb-ref__find {
+  border: 0; background: none; cursor: pointer; padding: 0;
+  font: inherit; color: var(--accent);
+  text-decoration: underline dotted transparent;
+  transition: color var(--ui-hover) var(--ui-ease-color), text-decoration-color var(--ui-hover) var(--ui-ease-color);
+}
+.sb-ref__find:hover { text-decoration-color: currentColor; }
+
+/* 反查面板 */
+.sb-ref-links {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--hairline); border-radius: var(--r-m);
+  background: var(--raised);
+}
+.sb-ref-links__hint { font-size: 12px; color: var(--text-3); }
+.sb-ref-links__list { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+/* 模拟冲突 */
+.sb-sim { border-top: 1px dashed var(--hairline); padding-top: var(--sp-3); }
+.sb-sim > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.sb-sim__hint { margin: var(--sp-2) 0; font-size: 12px; color: var(--text-3); line-height: 1.6; }
+
+/* 放弃确认对话框 */
+.sb-dialog {
+  width: min(92vw, 420px);
+  border: 1px solid var(--line-strong); border-radius: var(--r-l);
+  background: var(--surface); color: var(--text);
+  padding: var(--sp-5);
+  box-shadow: var(--shadow);
+}
+.sb-dialog::backdrop { background: rgb(15 43 87 / 45%); }
+.sb-dialog__title { font-size: 16px; font-weight: 650; }
+.sb-dialog__detail { margin-top: var(--sp-2); font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.sb-dialog__actions { margin-top: var(--sp-4); display: flex; justify-content: flex-end; gap: var(--sp-2); }
+
 /* ── 中屏：列表收窄 ───────────────────────────────────── */
-@media (min-width: 768px) and (max-width: 1119px) {
-  .sb-list { width: 260px; }
+@media (min-width: 768px) and (max-width: 1119px) {  .sb-list { width: 260px; }
   .sb-detail__scroll { padding: var(--sp-4); }
 }
 
