@@ -33,6 +33,8 @@ const STATIC_FILES = new Map([
   ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
   ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
+  // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
+  ['/storyboard-ai.js', 'storyboard-ai.js'],
 ]);
 const STATIC_TYPES = {
   'ai.html': 'text/html; charset=utf-8',
@@ -47,6 +49,7 @@ const STATIC_TYPES = {
   'storyboard.html': 'text/html; charset=utf-8',
   'storyboard.css': 'text/css; charset=utf-8',
   'storyboard.js': 'text/javascript; charset=utf-8',
+  'storyboard-ai.js': 'text/javascript; charset=utf-8',
 };
 // 分镜页直接依赖的两个浏览器纯模块（tools/ 下的只读纯函数）：按固定白名单从仓库根
 // 提供，文件名写死在此处，不开放整个 tools/ 目录，也没有路径拼接面。
