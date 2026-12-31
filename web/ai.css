@@ -10,3 +10,6 @@ button:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visi
 @media(max-width:850px) { .ai-layout { grid-template-columns:1fr; padding:16px; } #suggestions { grid-template-columns:1fr; } }
 
 details { border-top:1px solid var(--hairline); padding-top:16px; } summary { cursor:pointer; } .scenario { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+.suggestion--selected { border-color:var(--accent); background:var(--accent-fill); }
+.suggestion--selected button { border-color:var(--accent); color:var(--accent); }
+.btn.ui-press:active:not(:disabled) { transition: none; }
