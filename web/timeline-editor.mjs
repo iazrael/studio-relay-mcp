@@ -1,3 +1,4 @@
+import {ownGesture} from './timeline-authoring.mjs';
 // Native labelled controls remain accessible without a precise drag gesture.
 export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,notice=''}){
   const el=(tag,txt)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e};
@@ -63,9 +64,9 @@ export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause
     const handle=document.createElement('span');handle.className='timeline-trim-'+edge;
     handle.title=edge==='in'?'拖动入点':'拖动出点';handle.setAttribute('aria-hidden','true');clip.append(handle);
     handle.onclick=e=>{e.preventDefault();e.stopPropagation();};
-    let pending=null;
-    const reset=()=>{pending=null;handle.style.transform='';};
-    handle.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();e.stopPropagation();pause();pending={x:e.clientX,id:e.pointerId,value:edge==='in'?item.localIn:item.localOut};handle.setPointerCapture(e.pointerId);};
+    let pending=null,releaseGesture;
+    const reset=()=>{releaseGesture?.();pending=null;handle.style.transform='';};
+    handle.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();e.stopPropagation();pause();releaseGesture=ownGesture(reset);pending={x:e.clientX,id:e.pointerId,value:edge==='in'?item.localIn:item.localOut};handle.setPointerCapture(e.pointerId);};
     const position=e=>{
       const parts=getParts(),p=parts[item.part],base=p[edge],lo=edge==='in'?(parts[item.part-1]?.out??0):p.in+.2,hi=edge==='in'?p.out-.2:(parts[item.part+1]?.in??item.duration);
       let delta=(e.clientX-pending.x)/scale;

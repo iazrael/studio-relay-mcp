@@ -6,6 +6,16 @@ const round=s=>Math.round(s*1000)/1000;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const audioList=assets=>[...assets.values()].filter(a=>a.kind==='audio' && a.path?.startsWith('制作/assets/') && a.url==='/media/'+a.id);
 const uid=()=>crypto.randomUUID();
+let pendingGesture=null;
+export function ownGesture(cancel){
+  pendingGesture?.();pendingGesture=cancel;
+  return ()=>{if(pendingGesture===cancel)pendingGesture=null;};
+}
+if(typeof window!=='undefined'){
+  window.addEventListener('blur',()=>pendingGesture?.());
+  window.addEventListener('pagehide',()=>pendingGesture?.());
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)pendingGesture?.();});
+}
 function action(text,fn,glyph){const b=n('button',text,'btn');b.type='button';if(glyph)b.dataset.glyph=glyph;b.onclick=fn;return b;}
 const states={queued:'已排队',submitted:'已提交',uncertain:'待核对',running:'生成中',generating:'生成中',downloading:'下载中',download_queued:'待下载',abandoned:'已放弃',failed:'失败',blocked:'被阻止',mismatch:'待核对',unverified:'待核对'};
 const fingerprint=a=>a.id+':'+a.bytes+':'+(a.sha256??'');
@@ -104,7 +114,7 @@ export function openTrackSheet(opts){
     const size=input(fields,'字号','number',item?.style?.size??86);size.step='1';size.min='42';size.max='120';
     const color=options(fields,'颜色',[['white','白色'],['cream','暖白'],['yellow','黄色']],item?.style?.color??'white');
     const legacy=!auth.cues && model.captions.length>0;
-    const replace=legacy?checked(body,'将原字幕复制为绝对时间，不再跟随镜头',false):null;
+    const replace=legacy?checked(body,'复制原字幕文字和时间，套用统一样式，不再跟随镜头（可恢复原轨）',false):null;
     if(auth.cues && opts.hasLegacyCaptions)body.append(action('恢复原稿字幕轨',()=>guarded(async()=>{if(!window.confirm('移除自编字幕轨并恢复原稿字幕？可撤回。'))return;const next={...auth};delete next.cues;await update(next);exit();})));
     const sample=n('div',undefined,'timeline-cue-sample'),sampleText=n('span');
     sample.setAttribute('aria-hidden','true');sample.append(sampleText);body.append(sample);
@@ -187,10 +197,10 @@ export function openTrackSheet(opts){
 // One pointer gesture = one undoable edit. Numeric fields in the sheet are
 // always exact and are an equivalent alternative to a narrow trim handle.
 export function attachTrackDrag(el,clip,{scale,anchors,commit,pause,open,error,snapping,canEdit}){
-  let drag=null,suppress=false;
+  let drag=null,suppress=false,releaseGesture;
   for(const edge of ['in','out']){const h=n('span',undefined,'timeline-trim-'+edge);h.dataset.trim=edge;h.setAttribute('aria-hidden','true');el.append(h);}
   el.onclick=e=>{if(suppress){suppress=false;return;}open(e);};
-  const reset=()=>{drag=null;el.style.transform='';el.style.removeProperty('--gesture-width');el.classList.remove('timeline-dragging');};
+  const reset=()=>{releaseGesture?.();drag=null;el.style.transform='';el.style.removeProperty('--gesture-width');el.classList.remove('timeline-dragging');};
   function calc(e){
     const delta=(e.clientX-drag.x)/scale,mode=drag.edge;
     let d=delta;
@@ -206,7 +216,7 @@ export function attachTrackDrag(el,clip,{scale,anchors,commit,pause,open,error,s
   }
   el.onpointerdown=e=>{
     if(!e.isPrimary||e.button!==0||!canEdit())return;
-    suppress=false;pause();
+    suppress=false;pause();releaseGesture=ownGesture(reset);
     drag={id:e.pointerId,x:e.clientX,edge:e.target.closest('[data-trim]')?.dataset.trim,active:false,duration:cachedDuration.get(clip.assetKey)};
     // Keep vertical scrolling native. A vertical gesture yields pointercancel;
     // no draft write, even if it started on a clip.
