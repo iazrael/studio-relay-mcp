@@ -106,7 +106,10 @@ async function boot(){
       h.replaceChildren(trigger);
     }
   }
+  // Initial markup has placeholder links and inactive controls. Enable it only
+  // after the page module has bound the correct project and workspace context.
+  try{await pages[page]();}
+  catch{gate('工作台暂不可用','页面未加载完成，请重新读取。');return;}
   document.documentElement.dataset.workspaceReady='true';
-  await pages[page]();
 }
 void boot();

@@ -88,6 +88,8 @@ async function open(t, { width = 1280, height = 800 } = {}) {
   t.after(() => { if (failures.length) console.error(failures.join('\n')); });
   const url = `http://127.0.0.1:${server.address().port}/storyboard.html`;
   await page.goto(url);
+  // The shared page entry initializes asynchronously; do not exercise invisible startup controls.
+  await page.waitForSelector('html[data-workspace-ready=true]',{state:'attached'});
   return { page, failures, dialogs, url };
 }
 

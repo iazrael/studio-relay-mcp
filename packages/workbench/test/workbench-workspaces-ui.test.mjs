@@ -63,8 +63,16 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
       await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
       await page.reload();await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
       const requests=[];page.on('request',r=>requests.push(new URL(r.url())));
-      await Promise.all([page.waitForRequest(r=>new URL(r.url()).pathname==='/api/events'),page.locator('#project-tasks').click()]);
-      await page.waitForFunction(()=>!!document.querySelector('#return-to-project')?.href.includes('workspace=science'));
+      const slowTasks=async route=>{await new Promise(resolve=>setTimeout(resolve,800));await route.continue();};
+      await page.route('**/tasks.js',slowTasks);
+      try{
+        const events=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/events');
+        await page.locator('#project-tasks').click();
+        await page.locator('#return-to-project').click();await events;
+      }finally{await page.unroute('**/tasks.js',slowTasks);}
+      assert.equal(new URL(page.url()).searchParams.get('workspace'),'science');
+      assert.equal(new URL(page.url()).searchParams.get('project'),project);
+      await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
       assert.ok(requests.some(u=>u.pathname==='/api/tasks'));assert.ok(requests.some(u=>u.pathname==='/api/events'));
       assert.ok(requests.filter(u=>u.pathname.startsWith('/api/')&&u.pathname!=='/api/workspaces').every(u=>u.searchParams.get('workspace')==='science'));
       await page.goto(base+'/?workspace=not-mounted&project='+encodeURIComponent(project));

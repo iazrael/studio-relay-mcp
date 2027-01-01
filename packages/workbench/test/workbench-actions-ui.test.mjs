@@ -667,8 +667,16 @@ test('工程筛选往返恢复，返回列表后刷新仍在列表', async () =>
   await page.click('#kind-filter [data-kind=image]');
   await page.click('#asset-filter-done');
   await page.waitForFunction(()=>document.querySelectorAll('.card[data-id]').length===1);
-  await page.click('#project-tasks');
-  await page.click('#return-to-project');
+  // A slow module download must not expose the undecorated '/' back link.
+  const slowTasks=async route=>{
+    await new Promise(resolve=>setTimeout(resolve,800));await route.continue();
+  };
+  await page.route('**/tasks.js',slowTasks);
+  try {
+    await page.click('#project-tasks');
+    await page.click('#return-to-project');
+    assert.equal(new URL(page.url()).searchParams.get('project'),id,'返回链接必须保留工程上下文');
+  } finally { await page.unroute('**/tasks.js',slowTasks); }
   await page.waitForSelector('.card[data-id=b]');
   assert.equal(await page.locator('.card[data-id]').count(),1);
   assert.equal(await page.inputValue('#search'),'b.png');
