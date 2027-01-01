@@ -62,7 +62,7 @@ test('same-size byte replacement and source-window edits invalidate accepted rev
   view=await get('/reviews');assert.ok(view.history.every(r=>r.stale));
 });
 ui('mobile Chromium compares real clips at one time and records review without adoption',async t=>{
-  const {origin,project,get}=await fixture(t);
+  const {origin,project,get,send,doc}=await fixture(t);
   const browser=await chromium.launch(process.env.STUDIO_CHROMIUM?{executablePath:process.env.STUDIO_CHROMIUM}:{});
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:390,height:844}});
@@ -85,14 +85,46 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.equal(await a.isVisible(),false);assert.equal(await b.isVisible(),true);
   await b.evaluate(v=>v.readyState?null:new Promise(r=>v.addEventListener('loadedmetadata',r,{once:true})));
   assert.ok(Math.abs(await b.evaluate(v=>v.currentTime)-.8)<.05);
+  assert.equal(await page.getByLabel('审片对象').inputValue(),'B');
+  assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'B');
+  await page.setViewportSize({width:1200,height:844});
+  assert.equal(await a.isVisible(),true);assert.equal(await b.isVisible(),true);
+  await page.getByLabel('审片对象').selectOption('A');
+  assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'A');
   await page.getByLabel('审片对象').selectOption('B');
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await b.isVisible(),true);assert.equal(await a.isVisible(),false);
   await page.getByLabel('审片备注').fill('左边太暗');
   await page.getByLabel('记录当前时间点').check();
+  let releaseRequest;
+  const delayed=new Promise(r=>{releaseRequest=r;});
+  let arrive;
+  const requested=new Promise(r=>{arrive=r;});
+  await page.route('**/reviews',async route=>{
+    if(route.request().method()==='POST'){arrive();await delayed;}
+    await route.continue();
+  });
   await page.getByRole('button',{name:'需修改',exact:true}).click();
+  await requested;
+  try{
+    assert.equal(await page.getByLabel('查看候选 A').isDisabled(),true);
+    assert.equal(await page.getByLabel('审片对象').isDisabled(),true);
+    assert.equal(await page.getByLabel('B 候选',{exact:true}).isDisabled(),true);
+  }finally{releaseRequest();}
+
   await page.locator('.sb-review__history summary').waitFor();
   await page.locator('.sb-review__history summary').click();
   assert.match(await page.locator('.sb-review__entry').innerText(),/左边太暗/);
   const record=(await get('/reviews')).history[0];
   assert.equal(record.candidateId,'B');assert.equal(record.time,.8);
   assert.equal((await get('/storyboard-draft')).draft.shots[0].adoptedCandidate,undefined);
+  // Another tab saved a different shot input while this panel was open.
+  doc.shots[0].prompt='另一个页面更改';
+  assert.equal((await send('/storyboard-draft','PUT',{baseRevision:1,doc})).status,200);
+  await page.getByLabel('审片备注').fill('旧页面尚有备注');
+  await page.getByRole('button',{name:'通过',exact:true}).click();
+  await page.locator('.sb-review__message').filter({hasText:'草稿版本或来源已改变'}).waitFor();
+  assert.equal(await page.getByLabel('审片备注').inputValue(),'旧页面尚有备注');
+  assert.equal((await get('/reviews')).history.length,1);
+
 });

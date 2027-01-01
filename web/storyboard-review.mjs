@@ -33,7 +33,9 @@ export function createShotReview(host,{projectId,api,getContext}){
     if(!pick(aId))aId=items[0].candidateId;
     if(!pick(bId)||bId===aId)bId=items.find(x=>x.candidateId!==aId)?.candidateId??aId;
     const cards=el('div',undefined,'sb-review__pair'),players=[],sides=[];
-    const mobile=matchMedia('(max-width: 600px)');let visibleSide='A';
+    const mobile=matchMedia('(max-width: 600px)');let visibleSide=items.length>1?reviewSide:'A';
+    let syncFocus=()=>{};
+    const selectionControls=[];
     const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
     const slider=el('input');slider.type='range';slider.min='0';slider.step='.01';slider.setAttribute('aria-label','共同播放时间');
     const elapsed=el('output','0.00 秒'),play=el('button','同时播放','btn');play.type='button';
@@ -46,9 +48,9 @@ export function createShotReview(host,{projectId,api,getContext}){
     const makeCard=(side,id)=>{
       const m=pick(id),card=el('div',undefined,'sb-review__card'),heading=el('label',side+' · '),select=el('select');
       card.dataset.side=side;
-      select.setAttribute('aria-label',side+' 候选');
+      select.setAttribute('aria-label',side+' 候选');selectionControls.push(select);
       items.forEach((entry,i)=>{const opt=el('option',labelFor(entry));opt.value=String(i);opt.selected=entry===m;select.append(opt);});
-      select.onchange=()=>{if(side==='A')aId=items[+select.value].candidateId;else bId=items[+select.value].candidateId;draw();};
+      select.onchange=()=>{if(pending)return;reviewSide=side;if(side==='A')aId=items[+select.value].candidateId;else bId=items[+select.value].candidateId;draw();};
       heading.append(select);card.append(heading);
       const media=el('div',undefined,'sb-review__media');
       const n=el(m.kind==='image'?'img':'video');n.src=m.url;
@@ -69,7 +71,7 @@ export function createShotReview(host,{projectId,api,getContext}){
       for(const side of ['A','B']){
         const button=el('button',side,'btn');button.type='button';button.setAttribute('aria-label','查看候选 '+side);
         button.setAttribute('aria-pressed',String(side===visibleSide));
-        button.onclick=()=>{pause();visibleSide=side;cards.dataset.visibleSide=side;seek(time);for(const b of switcher.children)b.setAttribute('aria-pressed',String(b.textContent===side));};
+        button.onclick=()=>{if(!pending)syncFocus(side);};selectionControls.push(button);
         switcher.append(button);
       }
       cards.dataset.visibleSide=visibleSide;content.append(switcher);
@@ -86,7 +88,7 @@ export function createShotReview(host,{projectId,api,getContext}){
       raf=requestAnimationFrame(tick);
     }
     play.disabled=!players.length;
-    const resize=()=>{pause();seek(time);};mobile.addEventListener('change',resize);
+    const resize=()=>{syncFocus(reviewSide);};mobile.addEventListener('change',resize);
     play.onclick=async()=>{
       if(playing){pause();return;}
       if(time>=Number(slider.max))seek(0);
@@ -100,7 +102,17 @@ export function createShotReview(host,{projectId,api,getContext}){
     const form=el('div',undefined,'sb-review__form'),target=el('select');
     target.setAttribute('aria-label','审片对象');
     for(const {side,m} of sides){const opt=el('option',side+' · '+labelFor(m));opt.value=side;opt.selected=side===reviewSide;target.append(opt);}
-    target.onchange=()=>{reviewSide=target.value;};
+    const targetLabel=el('label','审片对象');
+    targetLabel.append(target);
+    selectionControls.push(target);
+    syncFocus=side=>{
+      pause();reviewSide=side;target.value=side;
+      visibleSide=side;cards.dataset.visibleSide=side;cards.dataset.reviewSide=side;
+      seek(time);
+      for(const button of selectionControls.filter(n=>n.matches('button')))button.setAttribute('aria-pressed',String(button.textContent===side));
+    };
+    syncFocus(reviewSide);
+    target.onchange=()=>{if(!pending)syncFocus(target.value);};
     const note=el('textarea');note.maxLength=2000;note.rows=2;note.placeholder='备注（可选）';note.setAttribute('aria-label','审片备注');
     const mark=el('input');mark.type='checkbox';mark.setAttribute('aria-label','记录当前时间点');
     const markLabel=el('label','记录当前时间点');markLabel.prepend(mark);
@@ -112,6 +124,8 @@ export function createShotReview(host,{projectId,api,getContext}){
       const live=getContext();
       const writable=!pending&&view?.version===live?.revision&&live?.canWrite&&live.shotId===context?.shotId;
       approved.disabled=changes.disabled=note.disabled=mark.disabled=!writable;
+      for(const ctrl of selectionControls)ctrl.disabled=pending;
+      slider.disabled=pending;play.disabled=pending||!players.length;
       if(!writable&&!pending)message.textContent='先保存当前草稿，再记录审片意见。';
       else if(message.textContent==='先保存当前草稿，再记录审片意见。')message.textContent='';
     };
@@ -127,7 +141,7 @@ export function createShotReview(host,{projectId,api,getContext}){
       if(seq===epoch)await refresh();
     }
     approved.onclick=()=>submit('approved');changes.onclick=()=>submit('changes');
-    actions.append(approved,changes);form.append(target,note,markLabel,actions,message);content.append(form);
+    actions.append(approved,changes);form.append(targetLabel,note,markLabel,actions,message);content.append(form);
     appendHistory();
     cleanup=()=>{pause();mobile.removeEventListener('change',resize);for(const {video} of players){video.removeAttribute('src');video.load();}};
     repaint();

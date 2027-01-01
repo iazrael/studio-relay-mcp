@@ -32,3 +32,6 @@
   .sb-review__pair[data-visible-side=A] [data-side=B],.sb-review__pair[data-visible-side=B] [data-side=A]{display:none}
   .sb-review__media{aspect-ratio:4/3}
 }
+.sb-review__pair[data-review-side=A] [data-side=A] .sb-review__media,
+.sb-review__pair[data-review-side=B] [data-side=B] .sb-review__media{outline:2px solid #24a997;outline-offset:-2px}
+.sb-review__form>label:has(select){display:grid;grid-template-columns:auto minmax(0,1fr);font-weight:650}
