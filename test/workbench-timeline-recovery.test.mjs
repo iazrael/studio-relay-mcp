@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, truncate, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
@@ -8,7 +8,21 @@ import { createWorkbench } from '../tools/workbench.mjs';
 
 async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-recovery-'));
-  t.after(() => rm(tmp, {recursive:true, force:true}));
+  const previous = process.env.STUDIO_WORKBENCH_WRITE;
+  let wb, browser;
+  // End client-owned streams before draining the server; keep its files and
+  // write configuration alive until shutdown has completed, even on setup errors.
+  t.after(async () => {
+    try { await browser?.close(); }
+    finally {
+      try { await wb?.close(); }
+      finally {
+        if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
+        else process.env.STUDIO_WORKBENCH_WRITE = previous;
+        await rm(tmp, {recursive:true, force:true});
+      }
+    }
+  });
   const issue = '第12期-测试', dir = join(tmp, 'projects', issue, '制作');
   await mkdir(join(dir,'assets'), {recursive:true});
   const draft = {shots:[{id:'s1',start:0,end:4},{id:'s2',start:overlap ? 0 : 4,end:8}],captions:[{start:3,end:7,text:'旧字幕'}]};
@@ -17,15 +31,14 @@ async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) 
   const wav = Buffer.alloc(44 + 120000,128); wav.write('RIFF',0); wav.writeUInt32LE(wav.length-8,4); wav.write('WAVEfmt ',8); wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22); wav.writeUInt32LE(8000,24); wav.writeUInt32LE(8000,28); wav.writeUInt16LE(1,32); wav.writeUInt16LE(8,34); wav.write('data',36); wav.writeUInt32LE(120000,40);
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await writeFile(join(dir,'assets','voice.wav'),wav); await writeFile(join(dir,'assets','music.wav'),wav);
-  const previous = process.env.STUDIO_WORKBENCH_WRITE; process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot:join(tmp,'projects'),dbPath:join(tmp,'none.sqlite'),port:0}); await wb.start();
-  t.after(async () => { await wb.close(); if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE; else process.env.STUDIO_WORKBENCH_WRITE = previous; });
+  process.env.STUDIO_WORKBENCH_WRITE = '1';
+  wb = createWorkbench({projectsRoot:join(tmp,'projects'),dbPath:join(tmp,'none.sqlite'),port:0}); await wb.start();
   const origin = `http://127.0.0.1:${wb.server.address().port}`;
-  const browser = await chromium.launch(); t.after(() => browser.close());
+  browser = await chromium.launch();
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1440,height:900}}); page.setDefaultTimeout(4000);
   const writes = []; page.on('request', req => { if (!['GET','HEAD'].includes(req.method())) writes.push(req.method()); });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  return {page, dir, draft, project, writes, url:`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`};
+  return {page, server: wb.server, dir, draft, project, writes, url:`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`};
 }
 async function open(page, url) { await page.goto(url); await page.locator('#shot-list button').first().waitFor(); }
 async function save(page) { await page.locator('#save').click(); await page.locator('#status').getByText('已落盘', {exact:false}).waitFor(); }
@@ -392,4 +405,32 @@ test('手机剪辑检查器不挡时间轴轨道，切换工具且未保存不�
   assert.equal(await panel.isVisible(),false);
   assert.equal(await exportButton.isVisible(),true);
   assert.deepEqual(writes,[]);
+});
+
+// Keep an actual loopback media transfer in flight: Chromium does not consume this
+// response body, so server.close() cannot finish until the browser disconnects.
+test('仍有浏览器媒体请求时也能结束回归夹具', async t => {
+  const {page, server, dir, url} = await fixture(t);
+  await open(page,url);
+  const media = join(dir,'assets','pending.wav');
+  await writeFile(media,'');
+  await truncate(media,128 * 1024 * 1024); // sparse; never buffer the body in Node or Chromium
+  const id = Buffer.from('第12期-测试/制作/assets/pending.wav').toString('base64url');
+  await page.evaluate(async id => {
+    const response = await fetch('/media/' + id);
+    if (!response.ok) throw Error('media HTTP ' + response.status);
+    window.pendingBody = response.body;
+  }, id);
+  // If shutdown is wrongly waiting on the live client, explicitly release it so
+  // a regression reports the broken lifecycle instead of stalling the whole file.
+  let neededRescue = false;
+  const rescue = setInterval(() => {
+    if (server.listening || page.isClosed() || neededRescue) return;
+    neededRescue = true;
+    page.evaluate(() => window.pendingBody.cancel()).catch(() => {});
+  }, 25);
+  t.after(() => {
+    clearInterval(rescue);
+    assert.equal(neededRescue,false,'服务端停止时仍在等待浏览器释放媒体请求');
+  });
 });
