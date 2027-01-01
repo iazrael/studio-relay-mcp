@@ -61,6 +61,7 @@ export function makeRenderPlan({doc,project={},draft={},projection={}}){
     // ID remains traceable even for a split. Prefix index prevents arbitrary IDs
     // from leaking into the renderer's output filenames.
     const out={id:'clip-'+String(index+1).padStart(3,'0'),start:seg.start,end:seg.end,source:seg.source};
+    if(seg.subtitle_y!==undefined)out.subtitle_y=seg.subtitle_y;
     const trimmed=seg.localIn!==0 || seg.localOut!==seg.duration;
     if(allowedImage.test(extname(seg.source))){
       if(trimmed && (raw.end_source||raw.motion))fail(seg.id+' 含静帧运动或叠化，请先保持完整片段');
@@ -71,7 +72,7 @@ export function makeRenderPlan({doc,project={},draft={},projection={}}){
     }
     return out;
   });
-  manifest.captions=m.captions.map(({start,end,text})=>({start,end,text})).sort((a,b)=>a.start-b.start);
+  manifest.captions=m.captions.map(({start,end,text,y})=>({start,end,text,...(y!==undefined?{y}:{})})).sort((a,b)=>a.start-b.start);
   for(const [id,name] of [['voice','voiceover'],['bgm','bgm']]){
     if(projection[name]&&!edits.audio?.[id]?.muted){
       manifest[name]=projection[name];

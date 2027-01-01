@@ -521,6 +521,15 @@ function createPlayer({onBlocked} = {}) {
       : `${modeText} · ${running ? '正在播放' : '已暂停'}${seg ? ` ${seg.id || '缺编号'} ${fmt(seg.start)}–${fmt(seg.end)} 秒` : ''}`;
   };
 
+  let captionY=null, sizing=null, observedMedia=null;
+  function alignCaption(){
+    if(!view)return;
+    if(!Number.isFinite(captionY)||!media?.el){view.caption.style.removeProperty('bottom');return;}
+    const frame=media.el.getBoundingClientRect(), pane=view.root.getBoundingClientRect();
+    // ASS coordinates use the composed 1080x1920 film, not the whole monitor panel.
+    const h=Math.min(frame.height,frame.width*16/9);
+    view.caption.style.bottom=Math.max(0,pane.bottom-frame.top-(frame.height-h)/2-h*captionY/1920)+'px';
+  }
   function ensureDom() {
     if (view?.root?.isConnected) return view;
     const monitor = document.querySelector('.sb-monitor');
@@ -544,6 +553,7 @@ function createPlayer({onBlocked} = {}) {
     for (const stale of monitor.querySelectorAll('.timeline-preview')) if (stale !== root) stale.remove();
     monitor.insertBefore(root, monitor.querySelector('.sb-media'));
     view = {root, label, caption, note, retryBtn};
+    sizing?.disconnect();sizing=new ResizeObserver(alignCaption);sizing.observe(root);
     return view;
   }
 
@@ -749,6 +759,7 @@ function createPlayer({onBlocked} = {}) {
     for (const key of ['voice', 'bgm']) { const slot = sound[key]; if (slot) release(slot.el); sound[key] = null; }
     dropMedia();
     dropPrepared();
+    sizing?.disconnect();sizing=null;observedMedia=null;captionY=null;
     view?.root?.remove();
     view = null;
     missingSeg = null;
@@ -803,7 +814,8 @@ function createPlayer({onBlocked} = {}) {
     applyPosition(head, playing && !stalled);
     updateAudio(model, head, playing);
     if (ticket !== gen) return;
-    const captionText = model.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
+    const activeCaptions = model.captions.filter(c => c.start <= head && head < c.end);
+    const captionText=activeCaptions.map(c=>c.text).join('；');
     const parts = [];
     if (blocked) parts.push(blockedMsg);
     else if (decodeBroken && media) parts.push(`${media.shotId} 无法解码`);
@@ -820,6 +832,11 @@ function createPlayer({onBlocked} = {}) {
     }
     if (view.label.textContent !== label) view.label.textContent = label;
     if (view.caption.textContent !== captionText) { view.caption.textContent = captionText; view.caption.hidden = !captionText; }
+    const y=activeCaptions[0]?.y??seg?.subtitle_y;
+    if(y!==captionY || observedMedia!==media?.el){
+      if(observedMedia)sizing?.unobserve(observedMedia);observedMedia=media?.el;
+      if(observedMedia)sizing?.observe(observedMedia);captionY=y;alignCaption();
+    }
     if (view.note.textContent !== noteText) { view.note.textContent = noteText; view.note.hidden = !noteText; }
     view.root.classList.toggle('timeline-preview--error', Boolean(blocked || decodeBroken || missingSeg));
     view.root.classList.toggle('timeline-preview--loading', Boolean(stalled && playing && !blocked));

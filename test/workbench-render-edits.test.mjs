@@ -34,7 +34,7 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   await mkdir(assets,{recursive:true});
   for(const [f,c] of [['r',[200,0,0]],['g',[0,190,0]],['b',[0,0,200]]])await writeFile(join(assets,f+'.png'),art(c));
   const shots=[{id:'a',start:0,end:1,duration:1,source:'assets/r.png'},{id:'b',start:1,end:2,duration:1,source:'assets/g.png'}];
-  const original=JSON.stringify({shots,captions:[{start:0,end:1,text:'A',shotId:'a'},{start:1,end:2,text:'B',shotId:'b'}]});
+  const original=JSON.stringify({shots:shots.map(s=>({...s,subtitle_y:1050})),captions:[{start:0,end:1,text:'A',shotId:'a'},{start:1,end:2,text:'B',shotId:'b',y:800}]});
   await writeFile(join(base,'draft.json'),original);await writeFile(join(base,'project.json'),original);
   const doc={projectId,shots:[{...shots[0],duration:2},{...shots[1],adoptedCandidate:{id:'picked',source:'assets/b.png'}}],timeline:{clips:{a:[{in:0,out:1},{in:1,out:2}]}}};
   const result=await exportTimeline(root,projectId,{revision:2,doc});
@@ -45,6 +45,7 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   const prev=frame(mp4,47),next=frame(mp4,48);
   assert.ok(prev[0]>150 && prev[2]<20);assert.ok(next[2]>150 && next[0]<20);assert.equal(frame(mp4,71).length,3);
   assert.match(await readFile(join(out,'film.srt'),'utf8'),/00:00:02,000 --> 00:00:03,000/);
+  const ass=await readFile(join(out,'film.ass'),'utf8');assert.ok(ass.includes('pos(540,1050)'));assert.ok(ass.includes('pos(540,800)'));
   assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
   await symlink(join(assets,'r.png'),join(assets,'linked.png'));
   await assert.rejects(exportTimeline(root,projectId,{revision:3,doc:{...doc,shots:[{...shots[0],source:'assets/linked.png'},shots[1]],timeline:{}}}),/符号链接/);
@@ -53,13 +54,14 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
 
 
 test('project-only 降级预览/渲染复用同一段源时间；旧整镜字幕不是随镜锚',()=>{
-  const source={id:'base',start:0,end:4,source:'assets/b.mp4',source_in:2,source_out:5,hold_end:1};
-  const project={shots:[source],captions:[{start:0,end:4,text:'绝对时间'}]};
+  const source={id:'base',start:0,end:4,source:'assets/b.mp4',source_in:2,source_out:5,hold_end:1,subtitle_y:1170};
+  const project={shots:[source],captions:[{start:0,end:4,text:'绝对时间',y:840}]};
   const doc={projectId:'demo',shots:[{id:'base',start:0,end:4,duration:5,source:source.source}]};
   const projection=timelineProjection(undefined,project);
   const preview=buildTimeline({shots:doc.shots,captions:projection.captions,timing:projection.timing,mode:'draft'});
   const plan=makeRenderPlan({doc,project,projection});
-  for(const k of ['source_in','source_out','hold_end'])assert.equal(preview.picture[0][k],plan.manifest.shots[0][k]);
-  assert.deepEqual(preview.captions,[{start:0,end:4,text:'绝对时间'}]);
+  for(const k of ['source_in','source_out','hold_end','subtitle_y'])assert.equal(preview.picture[0][k],plan.manifest.shots[0][k]);
+  assert.deepEqual(preview.captions,[{start:0,end:4,text:'绝对时间',y:840}]);
+  assert.equal(plan.manifest.captions[0].y,840);
   assert.match(preview.notes[0],/绝对时间/);
 });

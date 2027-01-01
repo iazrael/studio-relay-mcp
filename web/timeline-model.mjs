@@ -68,7 +68,8 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],mode='origin
     const slices=get(edits?.clips,s.id)??[{in:0,out:s.duration}];
     const parts=[];
     for(const [index,p] of slices.entries()){
-      const t=s.adoptedCandidate?{}:get(timing,s.id)??{}, seg={...s,...t,source:s.adoptedCandidate?.source ?? s.source,start:cursor,end:sec(cursor+p.out-p.in),localIn:p.in,localOut:p.out,part:index};
+      const original=get(timing,s.id)??{};
+      const t=s.adoptedCandidate?(own(original,'subtitle_y')?{subtitle_y:original.subtitle_y}:{}):original, seg={...s,...t,source:s.adoptedCandidate?.source ?? s.source,start:cursor,end:sec(cursor+p.out-p.in),localIn:p.in,localOut:p.out,part:index};
       picture.push(seg); parts.push(seg); cursor=seg.end;
     }
     groups.set(s.id,{shot:s,parts});
