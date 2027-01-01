@@ -216,3 +216,78 @@ test('切换项目：loading 同步清空数量与版本，失败不残留且重
     await page.close();
   }
 });
+
+// Mobile size gate: a usable feed, not just hidden labels or smaller tap targets.
+test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛选', async () => {
+  const page = await openPage();
+  try {
+    await page.setViewportSize({width:320,height:640});
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    assert.equal(await page.locator('#mobile-project-mode').isVisible(),true);
+    assert.match(await page.locator('#mobile-project-mode').textContent(),/只读/);
+    await page.getByRole('button',{name:'搜索与筛选'}).click();
+    await page.locator('#asset-filter-dialog[open]').waitFor();
+    assert.equal(await page.locator('#search').evaluate(e=>e===document.activeElement),true);
+    for(const sel of ['#back-to-projects','#search','#version','#kind-filter [data-kind="image"]']){
+      const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
+    }
+    await page.locator('#kind-filter [data-kind="image"]').click();
+    await page.locator('#search').fill('pic');
+    await page.locator('#version').selectOption('source');
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    await page.waitForFunction(()=>document.querySelector('#asset-filter-toggle').dataset.filterCount==='3');
+    assert.equal(await page.locator('#stage .card').count(),1);
+    await page.getByRole('button',{name:'搜索与筛选'}).click();
+    assert.equal(await page.locator('#search').inputValue(),'pic');
+    assert.equal(await page.locator('#version').inputValue(),'source');
+    assert.equal(await page.locator('#kind-filter [data-kind=image]').getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    assert.equal(await page.locator('#asset-filter-toggle').evaluate(e=>e===document.activeElement),true);
+    await page.getByRole('button',{name:'pic.png'}).click();
+    await page.locator('#preview img').waitFor();
+    await page.getByRole('button',{name:'放大查看'}).click();
+    await page.locator('#lightbox[open]').waitFor();
+    await page.locator('#lightbox-close').click();
+    await page.locator('.preview__close').click();
+    await page.waitForFunction(()=>document.body.dataset.preview==='closed');
+    assert.equal(await page.getByRole('button',{name:'pic.png'}).evaluate(e=>e===document.activeElement),true);
+    await page.getByRole('button',{name:'搜索与筛选'}).click();
+    await page.getByRole('button',{name:'清除筛选'}).click();await page.getByRole('button',{name:'完成筛选'}).click();
+    assert.equal(await page.locator('#stage .card').count(),4);
+    await page.locator('#asset-tabs [data-view=outputs]').click();
+    await page.getByRole('button',{name:'搜索与筛选'}).click();
+    assert.equal(await page.locator('#kind-filter').isVisible(),false);
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    assert.equal(await page.locator('#stage .card').count(),1);
+    await page.locator('#asset-tabs [data-view=library]').click();
+    await page.getByRole('button',{name:'更多项目操作'}).click();
+    assert.ok(await page.getByRole('link',{name:'AI 助手'}).isVisible());
+    await page.getByRole('button',{name:'关闭更多项目操作'}).click();
+    assert.equal(await page.locator('#project-more-toggle').evaluate(e=>e===document.activeElement),true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }finally{await page.close();}
+});
+
+test('横屏触控用宽度排工具栏，旋转后放大入口不丢失',async()=>{
+  const page=await browser.newPage({viewport:{width:852,height:393},isMobile:true,hasTouch:true});
+  try{
+    await page.goto(origin);
+    await page.getByRole('button',{name:ISSUE_A,exact:true}).tap();
+    await page.getByRole('button',{name:'pic.png'}).waitFor();
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=200);
+    assert.equal(await page.locator('.projects').isVisible(),false);
+    await page.getByRole('button',{name:'pic.png'}).tap();
+    const img=page.locator('#preview img');
+    await img.waitFor();await img.evaluate(e=>e.dataset.rotationProof='retained');
+    const zoom=page.getByRole('button',{name:'放大查看'});
+    await page.locator('#preview').evaluate(e=>Promise.all(e.getAnimations().map(a=>a.finished)));
+    const hit=await zoom.boundingBox();assert.ok(Math.round(hit.width)>=44&&Math.round(hit.height)>=44);
+    await page.touchscreen.tap(hit.x+3,hit.y+3);
+    await page.locator('#lightbox[open]').waitFor();
+    await page.locator('#lightbox-close').tap();
+    await page.setViewportSize({width:393,height:852});
+    assert.equal(await img.getAttribute('data-rotation-proof'),'retained');
+    await zoom.tap();await page.locator('#lightbox[open]').waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }finally{await page.close();}
+});

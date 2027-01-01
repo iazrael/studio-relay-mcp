@@ -48,12 +48,12 @@ test('冲突重读刷新字幕和替换或移除的音轨', async t => {
   await open(page,url); await showTimeline(page);
   await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'),/4–8/);
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#f-duration').fill('6'); await save(page);
   await showTimeline(page);
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'),/6–10/);
   assert.match(await page.locator('.timeline-captions .timeline-clip').getAttribute('title'),/3–7/);
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   draft.captions = [{start:1,end:3,text:'新字幕'}]; await writeFile(join(dir,'draft.json'),JSON.stringify(draft));
   delete project.voiceover; project.bgm = 'assets/voice.wav'; await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('触发冲突'); await page.locator('#save').click();
@@ -99,7 +99,7 @@ test('重读后空时间轴将播放头归零', async t => {
   await showTimeline(page); await page.locator('.timeline-voice .timeline-clip').waitFor();
   await page.getByRole('slider',{name:'播放头'}).focus(); await page.keyboard.press('End');
   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'),'15');
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   draft.shots = []; draft.captions = []; delete project.voiceover; delete project.bgm;
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click(); await page.locator('#reread').waitFor({state:'visible'});
@@ -193,7 +193,7 @@ test('手机从列表进入详情和时间轴，返回保留滚动及输入', as
   const track = page.locator('.timeline-scroll'); await track.evaluate(el => { el.scrollLeft = 180; });
   const trackScroll = await track.evaluate(el => el.scrollLeft); assert.ok(trackScroll > 0);
   await page.screenshot({path:'/tmp/workbench-timeline-recovery-mobile.png'});
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   assert.equal(await page.locator('body').getAttribute('data-view'),'detail');
   assert.equal(await page.locator('#f-prompt').inputValue(),'手机输入');
   assert.equal(await detail.evaluate(el => el.scrollTop),detailScroll);
@@ -342,8 +342,15 @@ test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨�
   await page.locator('.timeline-voice .timeline-clip').waitFor();
   const preview=await page.locator('.timeline-preview').boundingBox();
   const timeline=await page.locator('#timeline').boundingBox();
-  assert.ok(preview.y+preview.height<=timeline.y && preview.height>=90);
+  assert.ok(preview.x+preview.width<=timeline.x && preview.height>=90);
+  const trackBox=await page.locator('.timeline-tracks').boundingBox();
+  assert.ok(trackBox.height>=88,'横屏至少同时显示标尺和完整一轨');
+  for(const sel of ['.timeline-play','#prev-shot','#next-shot','.timeline-modes button','.timeline-settings-toggle']){
+    for(const control of await page.locator(sel).all()){const hit=await control.boundingBox();assert.ok(hit.width>=44&&hit.height>=44,sel+JSON.stringify(hit));}
+  }
+  await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   const ruler=page.locator('.timeline-ruler');
+  if(!await page.locator('#show-meta').isVisible())await page.locator('#storyboard-more summary').click();
   await page.click('#show-meta',{timeout:1000});
   assert.ok(await page.locator('#meta').isVisible());
   await page.click('#show-meta');
@@ -352,7 +359,7 @@ test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨�
   await page.waitForFunction(()=>document.querySelector('.timeline-rail').scrollTop>0);
   assert.equal((await ruler.boundingBox()).y,y);
   const label=await page.locator('.timeline-rail .timeline-label').last().boundingBox();
-  const row=await page.locator('.timeline-bgm').boundingBox();
+  const row=await page.locator('.timeline-sfx').boundingBox();
   assert.ok(Math.abs(label.y-row.y)<1);
 });
 
@@ -383,6 +390,7 @@ test('手机剪辑检查器不挡时间轴轨道，切换工具且未保存不�
   assert.equal(await exportButton.isDisabled(),true);
   const track = page.locator('.timeline-scroll');
   const initial = await track.boundingBox();
+  await page.getByRole('button',{name:'缩放与监听',exact:true}).click();
   await page.locator('.timeline-editor summary').click();
   const panel = page.locator('.timeline-edit-controls');
   await panel.waitFor();

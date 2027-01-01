@@ -410,7 +410,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.ok((states8[voiceId] ?? []).filter(m => !m.paused).length <= 1, '配音不得叠音');
   assert.ok((states8[bgmId] ?? []).filter(m => !m.paused).length <= 1, '配乐不得叠音');
   const t8 = await headOf(page);
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#timeline').waitFor({state: 'hidden'});
   assert.equal(await page.locator('.timeline-preview').count(), 0, '收起后应撤掉连播预览');
   assert.ok(await page.locator('#media').isVisible(), '收起后应恢复原单镜预览');
@@ -426,7 +426,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await waitForHead(page, t8 + 0.35, t8 + 1.7, 3, '再展开后应可继续播放');
   await page.locator('.timeline-play').click();
   await waitPaused(page);
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#timeline').waitFor({state: 'hidden'});
   await page.locator('#shot-list button').nth(1).click();
   const singleShot = page.locator('#media video');
@@ -443,7 +443,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await page.setViewportSize({width: 390, height: 844});
   await page.locator('#timeline-open').click(); // 列表入口（默认 data-view=list）
   await firstScreenShowsPreview(page, 844);
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   assert.equal(await page.evaluate(() => document.body.dataset.view), 'list', '列表进入收起后应回到列表');
   assert.equal(await page.locator('#f-prompt').inputValue(), '手机输入', '收起不得丢输入');
   await page.locator('#shot-list button').nth(1).click(); // 表单入口
@@ -452,7 +452,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   const scrollBefore = await page.evaluate(() => document.querySelector('.sb-workspace').scrollTop);
   await page.locator('#timeline-open').click();
   await firstScreenShowsPreview(page, 844);
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   assert.equal(await page.evaluate(() => document.body.dataset.view), 'detail', '表单进入收起后应回到表单');
   const scrollAfter = await page.evaluate(() => document.querySelector('.sb-workspace').scrollTop);
   assert.ok(Math.abs(scrollAfter - scrollBefore) <= 4, `收起应还原滚动位置（${scrollBefore} → ${scrollAfter}）`);

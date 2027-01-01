@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="storyboard.css">
 <link rel="stylesheet" href="storyboard-generation.css">
+<link rel="stylesheet" href="storyboard-readiness.css">
+<link rel="stylesheet" href="storyboard-review.css">
 </head>
 <body class="sb-page" data-view="list">
 
@@ -31,9 +33,11 @@
 
 <header class="topbar">
   <a class="btn btn--ghost ui-press" id="back-to-library" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>素材库</a>
-  <h1 class="topbar__title">分镜制作</h1>
+  <h1 class="topbar__title" id="storyboard-nav-title">分镜制作</h1>
   <span class="topbar__note" id="top-note">内存原型 · 刷新丢失 · 不写工程文件</span>
   <button type="button" class="btn ui-press" id="timeline-open" aria-controls="timeline" aria-expanded="false" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h7v5H3zM14 5h7v5h-7zM3 14h18v5H3z"/></svg>时间轴</button>
+  <div id="timeline-nav-actions" hidden></div>
+  <details id="storyboard-more" class="sb-nav-more" hidden><summary aria-label="更多" title="更多"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></summary><div class="sb-nav-menu"><button type="button" class="btn" id="progress-open">制作进度</button><p id="project-context" class="sb-nav-context">项目</p></div></details>
 </header>
 
 <!-- 载入失败或项目不存在时的整页兜底（真实模式） -->
@@ -56,8 +60,10 @@
     <div class="sb-list__head">
       <p class="sb-list__title" id="list-title">分镜列表</p>
       <p class="sb-count" id="shot-count"></p>
-      <button type="button" class="btn btn--primary" id="add-shot" data-glyph="plus" hidden>添加镜头</button>
+      <div class="sb-list-actions"><button type="button" class="btn btn--primary" id="plan-shots" data-glyph="plus" hidden>写分镜</button><button type="button" class="btn" id="add-shot" data-glyph="film" hidden>从素材开始</button><button type="button" id="compact-progress" class="btn sb-progress-action" hidden>制作进度</button></div>
     </div>
+    <div class="sb-prepare-next"><button id="prepare-next" class="btn btn--primary" type="button" data-glyph="film" hidden>准备画面</button></div>
+    <section id="production-readiness" hidden aria-label="制作进度"></section>
     <ul class="sb-shots" id="shot-list"></ul>
   </section>
 
@@ -87,6 +93,7 @@
 
       <div class="sb-detail__scroll" id="detail-scroll">
       <details id="versions" class="sb-versions" hidden><summary id="version-summary" data-glyph="film">候选版本</summary><div id="version-grid"></div></details>
+      <section id="shot-review" hidden></section>
       <details id="shot-generation" hidden><summary data-glyph="spark">生成候选视频</summary><div class="generation-body"></div></details>
       <form id="editor" novalidate>
         <div class="sb-sec-head">
@@ -97,6 +104,13 @@
         <p class="sb-lock-note" id="lock-note" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>已锁定：需显式解锁后才能编辑。
         </p>
+        <div class="sb-actions sb-shot-actions" role="group" aria-label="镜头操作">
+          <button type="button" class="btn ui-press" id="toggle-lock"></button>
+          <div class="sb-order__btns" role="group" aria-label="排序">
+            <button type="button" class="btn ui-press" id="move-up"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>上移</button>
+            <button type="button" class="btn ui-press" id="move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下移</button>
+          </div>
+        </div>
         <fieldset class="sb-fields" id="fields">
           <legend class="visually-hidden">镜头编辑字段</legend>
           <div class="sb-field">
@@ -129,18 +143,6 @@
           </div>
         </fieldset>
         <p class="sb-form-error" id="form-error" role="alert" hidden></p>
-        <div class="sb-actions">
-          <button type="submit" class="btn btn--primary ui-press" id="save" data-glyph="save">保存修改</button>
-          <button type="button" class="btn ui-press" id="toggle-lock"></button>
-          <button type="button" class="btn ui-press" id="reread" hidden>重读最新（放弃表单输入）</button>
-        </div>
-        <div class="sb-field">
-          <span class="sb-field__label">排序</span>
-          <div class="sb-order__btns">
-            <button type="button" class="btn ui-press" id="move-up"><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>上移</button>
-            <button type="button" class="btn ui-press" id="move-down"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>下移</button>
-          </div>
-        </div>
       <details class="sb-sim" id="sim-block">
         <summary>模拟冲突（仅本页内存）</summary>
         <p class="sb-sim__hint">假装此镜在其他窗口被修改并推进一个版本，用于验证保存冲突与重读；不发生真实并发，也不写任何文件。</p>
@@ -149,7 +151,7 @@
       </form>
 
       <!-- AI 建议由 storyboard.js 按服务模式显示。
-           建议不自动写入：带入是显式操作且只进内存会话，落盘靠编辑器「保存修改」手动 PUT。 -->
+           建议不自动写入：带入是显式操作且只进内存会话，落盘靠编辑器「保存草稿」手动 PUT。 -->
       <section aria-label="AI 建议（模拟）" id="ai-panel" hidden>
         <div class="sb-ai__head">
           <h2 class="sb-sec-title">AI 建议（模拟）</h2>
@@ -211,13 +213,18 @@
 </div>
 
 <section id="timeline" class="timeline" aria-label="时间轴" hidden></section>
+<dialog id="readiness-dialog" class="sb-readiness-dialog" aria-labelledby="readiness-dialog-title">
+  <header><h2 id="readiness-dialog-title">制作进度</h2><button type="button" class="btn" id="readiness-close" aria-label="关闭制作进度" data-glyph="close"></button></header>
+  <div id="readiness-dialog-body"></div>
+</dialog>
 <footer class="sb-statusbar">
-  <button type="button" class="btn ui-press" id="undo">
-    <svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>撤回上一步
+  <button type="button" class="btn ui-press" id="undo" aria-label="撤回上一步">
+    <svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg><span>撤回</span>
   </button>
-  <p class="sb-rev" id="revision"></p>
-  <p class="sb-status" id="status" role="status"></p>
-  <p class="sb-dirty" id="dirty"></p>
+  <div class="sb-state-summary"><p class="sb-dirty" id="dirty"></p><p class="sb-rev" id="revision"></p></div>
+  <div class="sb-feedback"><p class="sb-status" id="status" role="status"></p></div>
+  <button type="button" class="btn ui-press" id="reread" data-glyph="refresh" aria-label="重读最新" title="重读最新（放弃本页输入前需确认）" hidden><span>重读最新</span></button>
+  <button type="submit" form="editor" class="btn ui-press" id="save" data-glyph="save" aria-label="保存草稿" disabled>保存草稿</button>
 </footer>
 
 <dialog class="sb-dialog" id="discard" aria-labelledby="discard-title" aria-describedby="discard-detail">

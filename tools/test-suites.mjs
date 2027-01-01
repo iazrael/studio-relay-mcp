@@ -6,12 +6,12 @@ import { join } from 'node:path';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const workbench=[
  'workbench-authoring-ui','workbench-actions-ui','workbench-actions','workbench-ai-ui','workbench-cloudcli',
- 'workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-storyboard-ai-e2e',
+ 'workbench-planning-ui','workbench-readiness-ui','workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-review-records','workbench-storyboard-ai-e2e',
  'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
  'workbench-timeline-ui','workbench-ui',
 ];
-const media=['workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'];
+const media=['workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'];
 const flow=['flow-browser','tab-cdp','e2e','tab-slots','prompt-markdown'];
 const video=['video'];
 // Everything else is a deterministic contract or mock test. The explicit inventory
@@ -21,7 +21,7 @@ const unit=[
  'options-unit','options','production','queue','recovery','restart','setup','studio-resilience',
  'submit-interval','tab-mcp','tab-slots','workbench-actions','workbench-ai-context','workbench-ai-storyboard',
  'workbench-ai','workbench-cloudcli-check','workbench-cloudcli','workbench-draft-concurrency',
- 'workbench-draft','workbench-events','workbench-export-http','workbench-mcp','workbench-render-edits',
+ 'workbench-draft','workbench-planning','workbench-readiness','workbench-events','workbench-export-http','workbench-mcp','workbench-render-edits',
  'workbench-shot-generation-memory','workbench-shot-review','workbench-storyboard-edit','workbench-storyboard-integration',
  'workbench-storyboard','workbench-tasks','workbench-timeline','workbench',
 ];
@@ -44,10 +44,15 @@ function requireNative() {
 
 if (selected==='list') {
  console.log(JSON.stringify(suites,null,2));
-} else if(selected==='acceptance'||selected==='phase2'||selected==='phase3'||selected==='visual') {
+} else if(selected==='phase5') {
  requireNative();
- const script=selected==='phase3'?'tools/acceptance/workbench-phase3.mjs':selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
- if(!await run(process.execPath,[script],{...env,STUDIO_TEST_PROFILE:selected},selected==='phase2'||selected==='phase3'||selected==='visual'?600_000:480_000))process.exitCode=1;
+ const layout=await run(process.execPath,['tools/acceptance/workbench-phase5-layout.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000);
+ const trial=!stopped&&await run(process.execPath,['tools/acceptance/workbench-phase5-trial.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000);
+ if(!layout||!trial||stopped)process.exitCode=1;
+} else if(selected==='acceptance'||selected==='phase2'||selected==='phase3'||selected==='phase4'||selected==='visual') {
+ requireNative();
+ const script=selected==='phase4'?'tools/acceptance/workbench-phase4.mjs':selected==='phase3'?'tools/acceptance/workbench-phase3.mjs':selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
+ if(!await run(process.execPath,[script],{...env,STUDIO_TEST_PROFILE:selected},selected==='phase2'||selected==='phase3'||selected==='phase4'||selected==='visual'?600_000:480_000))process.exitCode=1;
 } else {
  if (!suites[selected] && selected!=='all') throw Error('Use unit/workbench/media/flow/video/all/list');
  // Run one file at a time, with its name printed immediately. Node buffers
@@ -75,6 +80,9 @@ if (selected==='list') {
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench.mjs'],{...env,STUDIO_TEST_PROFILE:'acceptance'},480_000))failed=true;
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase2.mjs'],{...env,STUDIO_TEST_PROFILE:'phase2'},600_000))failed=true;
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase3.mjs'],{...env,STUDIO_TEST_PROFILE:'phase3'},600_000))failed=true;
+ if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase4.mjs'],{...env,STUDIO_TEST_PROFILE:'phase4'},600_000))failed=true;
+ if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase5-layout.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000))failed=true;
+ if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase5-trial.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000))failed=true;
  if(failed||stopped) process.exitCode=1;
 }
 

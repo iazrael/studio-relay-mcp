@@ -1,3 +1,6 @@
+import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
+import {createStoryboardReadiness} from './storyboard-readiness.mjs';
+import {createShotReview} from './storyboard-review.mjs';
 import {uid} from './browser.mjs';
 import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
@@ -153,7 +156,7 @@ if (MODE === 'sim') {
     const { createTimeline } = await import('./timeline.mjs');
     timeline = createTimeline($('timeline'), {project:{
       import:async file=>{if(file.size>100*1024*1024)throw Error('文件超过 100 MiB');const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});await loadAssets(timelineDataEpoch);return out;},
-      refresh:()=>loadAssets(timelineDataEpoch), save:()=>onSave({preventDefault(){}}),
+      refresh:()=>loadAssets(timelineDataEpoch), canExport:()=>canExportNow(),
       narrations:body=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/narrations`,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined),
     },onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
       if (!canExportNow()) throw new Error('请先保存当前修改，再导出。');
@@ -175,8 +178,13 @@ if (MODE === 'sim') {
 // 手机（<768px）展开时列表与表单由 CSS 按 :has(.timeline:not([hidden])) 暂时隐藏，
 // 本文件按入口保存滚动与焦点，收起时恢复；顶部按钮文案随展开态同步。
 // 「编辑此镜」在手机确认成功后会自行收起，selectShot 只需把入口记录让位到表单。
-const phoneMedia = window.matchMedia('(max-width: 767px)');
+const phoneMedia = window.matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
 let timelineEntry = null;
+let reviewReturn=null;
+function closeMobileReview(){
+  if(!phoneMedia.matches)return;
+  reviewReturn=null;const d=$('shot-review').querySelector('details.sb-review');if(d?.open)d.open=false;
+}
 const timelineOpen = () => !$('timeline').hidden;
 // 编辑镜号：播放镜与编辑镜分开编号，编辑侧标题与状态栏行始终指向编辑镜。
 const editorTitle = document.querySelector('#editor .sb-sec-head .sb-sec-title');
@@ -216,7 +224,7 @@ function syncToggleLabel(open) {
   }
 }
 $('timeline-open').addEventListener('click', () => {
-  if ($('timeline').hidden) { saveTimelineEntry(); timeline.open(); }
+  if ($('timeline').hidden) { closeMobileReview();saveTimelineEntry(); timeline.open(); }
   else timeline.close();
 });
 new MutationObserver(() => {
@@ -224,7 +232,42 @@ new MutationObserver(() => {
   syncToggleLabel(open);
   if (!open) restoreTimelineEntry();
 }).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
-document.querySelector('.sb-statusbar').prepend(editShotLine);
+document.querySelector('.sb-state-summary').prepend(editShotLine);
+const mobileNav=phoneMedia;
+const progressRoot=$('production-readiness'),progressDialog=$('readiness-dialog'),progressHome=progressRoot.parentElement;
+const progressBefore=$('shot-list');
+const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=document.querySelector('.topbar');
+function updateMobileNav(){
+  const compact=mobileNav.matches,detail=compact&&document.body.dataset.view==='detail'&&!timelineOpen();
+  if(detail&&backToList.parentElement!==navBar)navBar.prepend(backToList);
+  if(!detail&&backToList.parentElement!==detailBar)detailBar.prepend(backToList);
+  more.hidden=!compact||!state.session;
+  if(!compact&&progressDialog.open)progressDialog.close();
+  if(compact&&progressRoot.parentElement!==$('readiness-dialog-body'))$('readiness-dialog-body').append(progressRoot);
+  if(!compact&&progressRoot.parentElement!==progressHome)progressHome.insertBefore(progressRoot,progressBefore);
+  $('storyboard-nav-title').textContent=compact?(timelineOpen()?'时间轴':'分镜 · '+(state.session?.doc.shots.length??0)):'分镜制作';
+  $('project-context').textContent=state.session?.doc.projectId??'项目';
+  $('project-context').title=state.session?.doc.projectId??'项目';
+}
+let progressReturn=null;
+function openProgress(){
+  progressReturn=more.open?more.querySelector('summary'):document.activeElement;
+  more.open=false;
+  if(mobileNav.matches&&!progressDialog.open)progressDialog.showModal();
+}
+$('progress-open').onclick=openProgress;
+$('readiness-close').onclick=()=>progressDialog.close();
+progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&document.body.dataset.view==='list')progressReturn?.focus({preventScroll:true});progressReturn=null;});
+more.addEventListener('toggle',()=>{if(more.open)$('progress-open').disabled=progressRoot.hidden;});
+document.addEventListener('pointerdown',e=>{if(more.open&&!e.target.closest?.('#storyboard-more'))more.open=false;},true);
+more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
+mobileNav.addEventListener('change',()=>{
+  if(mobileNav.matches&&$('shot-review').querySelector('details.sb-review[open]'))document.body.dataset.view='detail';
+  updateMobileNav();
+});
+new MutationObserver(updateMobileNav).observe($('timeline'),{attributes:true,attributeFilter:['hidden']});
+new MutationObserver(updateMobileNav).observe(document.body,{attributes:true,attributeFilter:['data-view']});
+
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -270,7 +313,7 @@ const currentShot = () => {
 };
 const displayShot = (shot,index) => shot.draftAdded ? `镜头 ${index+1}` : shot.id || '（缺编号）';
 const currentIndex = () => (state.session ? shotIndexByKey(state.selectedKey) : -1);
-const sourceHint = shot => shot.source === null ? state.sourceHints.get(shot.id) ?? '来源缺失' : null;
+const sourceHint = shot => shot.source === null && !shot.adoptedCandidate ? shot.draftAdded ? '待准备' : state.sourceHints.get(shot.id) ?? '来源缺失' : null;
 // 与落盘内容比对的基线：真实模式用最近一次落盘草稿；首存基线与模拟模式用载入原稿。
 const baselineShots = () => (MODE === 'real' && state.disk.doc ? state.disk.doc.shots : state.originalDoc?.shots) ?? [];
 const isModified = shot => {
@@ -421,6 +464,7 @@ function showLoadError(title, detail) {
   document.querySelector('.sb-shell').hidden = true;
   document.querySelector('.sb-statusbar').hidden = true;
   $('state-banner').hidden = true;
+  document.body.dataset.normalWrite='false';
   $('top-note').textContent = MODE === 'real' ? '载入失败 · 内容未展示' : $('top-note').textContent;
   $('load-state-title').textContent = title;
   $('load-state-detail').textContent = detail;
@@ -540,7 +584,7 @@ async function initAi() {
     const { initAiPanel } = await import('./storyboard-ai.js');
     const ready = initAiPanel(aiBridge(), PROJECT_ID, LIVE_AI);
     if (LIVE_AI && location.hash === '#suggestions') {
-      if (matchMedia('(max-width: 767px)').matches) document.body.dataset.view = 'detail';
+      if (phoneMedia.matches) document.body.dataset.view = 'detail';
       $('ai-intent').focus({preventScroll:true});
       const scroller = document.querySelector(matchMedia('(max-width: 999px)').matches
         ? '.sb-workspace' : '.sb-detail__scroll');
@@ -618,8 +662,17 @@ function bind() {
     if (timelineOpen()) timeline.selectFromList(button.dataset.rowKey);
     else selectShot(button.dataset.rowKey);
   });
+  $('shot-review').addEventListener('click',event=>{
+    if(!phoneMedia.matches||timelineOpen())return;const summary=event.target.closest('summary');const panel=summary?.parentElement;
+    if(panel?.matches('details.sb-review')&&!panel.open)reviewReturn={key:state.selectedKey,scroll:document.querySelector('.sb-workspace').scrollTop};
+  });
+  $('shot-review').addEventListener('toggle',event=>{
+    const d=event.target;if(!phoneMedia.matches||!d.matches('details.sb-review'))return;
+    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open){const sc=document.querySelector('.sb-workspace');const summary=d.querySelector('summary');if(summary&&matchMedia('(max-height:500px) and (orientation:landscape)').matches)sc.scrollTop+=summary.getBoundingClientRect().top-sc.getBoundingClientRect().top;else summary?.scrollIntoView({block:'nearest'});}});}
+    else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&document.body.dataset.view==='detail')requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())document.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
+  },true);
   $('back-to-list').addEventListener('click', () => {
-    document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
+    closeMobileReview();document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
   });
   $('editor').addEventListener('submit', onSave);
@@ -658,7 +711,7 @@ function bind() {
     if (MODE === 'real' && (state.saving || readOnlyNow())) return; // 按钮已禁用，防御
     if (!(await confirmDiscard('撤回'))) return;
     run({ type: 'undo', baseRevision: state.session.revision }, applied =>
-      MODE === 'real' ? `已撤回：${applied.undone}（仅内存，点「保存修改」落盘）。` : `已撤回：${applied.undone}。`);
+      MODE === 'real' ? `已撤回：${applied.undone}（仅内存，点「保存草稿」落盘）。` : `已撤回：${applied.undone}。`);
   });
   window.addEventListener('beforeunload', event => {
     if (!state.session) return;
@@ -679,12 +732,12 @@ async function selectShot(key) {
   if (switched) {
     if (!(await confirmDiscard('切换镜头'))) return; // 取消：选中、版本、输入全部保留
     const hadInput = formDirty();
-    state.selectedKey = key;
+    closeMobileReview();state.selectedKey = key;
     renderAll();
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
     aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
   }
-  if (window.matchMedia('(max-width: 767px)').matches) {
+  if (phoneMedia.matches) {
     document.body.dataset.view = 'detail';
     // 手机展开时切镜成功（画面片段/编辑此镜）：收起后直接落在新镜表单，入口记录让位；
     // 取消确认时不会走到这里，编辑镜、游标和输入全部保留，仍在原播放位置。
@@ -692,6 +745,9 @@ async function selectShot(key) {
       timelineEntry = {scroller: document.querySelector('.sb-workspace'), scroll: 0, focus: $('back-to-list')};
     }
     if (switched) document.querySelector('.sb-workspace').scrollTop = 0;
+    // Move the existing return control before focusing it; the observer can
+    // otherwise reparent the already-focused node and drop keyboard focus.
+    updateMobileNav();
     $('back-to-list').focus();
   } else if (switched) {
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
@@ -710,19 +766,27 @@ function formDirty() {
     || !arrayEq(state.refs, shot.referenceIds);
 }
 
+function showSaveError(message,field=null){
+  showFormError(message);announce(message,true);
+  if(phoneMedia.matches&&(timelineOpen()||document.body.dataset.view!=='detail')){
+    if(timelineOpen())timeline.close();
+    document.body.dataset.view='detail';
+  }
+  requestAnimationFrame(()=>{if(field&&!field.disabled)field.focus();else $('form-error').scrollIntoView({block:'nearest'});});
+}
 function onSave(event) {
   event.preventDefault();
-  if (state.saving) return;
+  if (!state.session||state.saving||state.lastConflict) return;
   clearFormError();
   const shot = currentShot();
   if(!shot && MODE==='real' && !readOnlyNow() && needPersist()){void persist('已保存空草稿，');return;}
   if (!shot) { announce('当期没有可编辑的分镜镜头，请先补齐工程分镜后重读。', true); return; }
-  // 锁定镜头不能改字段；但真实模式下锁定本身要经「保存修改」落盘，无新输入时允许保存。
-  if (shot.locked && formDirty()) { showFormError('分镜已锁定：需显式解锁后才能编辑。'); return; }
-  if (readOnlyNow()) { showFormError('当前只读，保存已停用。'); return; }
+  // 锁定镜头不能改字段；但真实模式下锁定本身要经「保存草稿」落盘，无新输入时允许保存。
+  if (shot.locked && formDirty()) { showSaveError('分镜已锁定：需显式解锁后才能编辑。'); return; }
+  if (readOnlyNow()) { showSaveError('当前只读，保存已停用。'); return; }
   // 表单绑定打开时版本：他处修改后拒绝保存，输入保留，提示重读。
   if (state.session.revision !== state.formRevision) {
-    showFormError(`此镜在表单打开后又有新修改（表单基于版本 ${state.formRevision}，当前版本 ${state.session.revision}）。当前输入已保留，请核对后点击「重读最新」再保存。`);
+    showSaveError(`此镜在表单打开后又有新修改（表单基于版本 ${state.formRevision}，当前版本 ${state.session.revision}）。当前输入已保留，请核对后点击「重读最新」再保存。`);
     return;
   }
   const narration = $('f-narration').value;
@@ -732,12 +796,12 @@ function onSave(event) {
   if (durRaw !== '') {
     duration = Number(durRaw);
     if (!Number.isFinite(duration) || duration <= 0) {
-      showFormError('目标时长必须是正数（秒），例如 4.5。');
+      showSaveError('目标时长必须是正数（秒），例如 4.5。',$('f-duration'));
       return;
     }
   }
   if (state.refs.some(id => id.trim() === '') || new Set(state.refs).size !== state.refs.length) {
-    showFormError('参考素材编号不能为空或重复。');
+    showSaveError('参考素材编号不能为空或重复。');
     return;
   }
   const changes = [];
@@ -804,7 +868,7 @@ async function persist(baseNote) {
     } else if (readOnlyNow()) {
       announce(`保存未完成：${err.message} 当前已按只读处理，保存已停用；本页输入与未落盘修改已保留，未自动重试。`, true);
     } else {
-      announce(`保存未完成：${err.message} 本页输入与未落盘修改已保留，未自动重试；请检查服务与磁盘后再次点击「保存修改」。`, true);
+      announce(`保存未完成：${err.message} 本页输入与未落盘修改已保留，未自动重试；请检查服务与磁盘后再次点击「保存草稿」。`, true);
     }
   } finally {
     endBusy();
@@ -832,7 +896,7 @@ function onToggleLock() {
     void confirmDiscard('锁定').then(ok => {
       if (!ok) return;
       run({ type: 'lock', shotId: shot.id, baseRevision: state.session.revision },
-        `分镜 ${shot.id} 已锁定（未落盘：点「保存修改」写入草稿）。`);
+        `分镜 ${shot.id} 已锁定（未落盘：点「保存草稿」写入草稿）。`);
     });
     return;
   }
@@ -849,7 +913,7 @@ function confirmUnlock(shotId, persistedLock) {
     unlockResolve = resolve;
     $('unlock-detail').textContent = persistedLock
       ? `将向服务端提交独立解锁命令，立即解除分镜 ${shotId} 的锁定并保存为新版本。如需重新锁定，请之后再执行锁定并保存；本页撤回可恢复锁定状态（需再保存落盘）。`
-      : `分镜 ${shotId} 的锁定尚未保存到磁盘：确认后仅在本页解锁，不向服务端发送请求。撤回可恢复锁定；点「保存修改」可把当前状态落盘。`;
+      : `分镜 ${shotId} 的锁定尚未保存到磁盘：确认后仅在本页解锁，不向服务端发送请求。撤回可恢复锁定；点「保存草稿」可把当前状态落盘。`;
     $('unlock-confirm').showModal();
   });
 }
@@ -1020,6 +1084,7 @@ function onSimulateConflict() {
 // ── 命令执行与状态文案 ────────────────────────────────────
 function announce(message, isError = false) {
   $('status').textContent = message;
+  $('status').title=message;
   $('status').classList.toggle('is-error', isError);
 }
 function handleCommandError(error) {
@@ -1065,7 +1130,11 @@ async function renderAction(path,preset){
   return api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRevision:state.disk.revision,preset})});
 }
 function canExportNow() {return MODE==='real' && !!state.disk.revision && !state.saving && !readOnlyNow() && !state.lastConflict && !needPersist() && !formDirty();}
-function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow() || b.dataset.timelineBlocked==='true';}
+function timelineExportAvailability() {
+  const available=canExportNow();
+  const b=document.querySelector('[data-timeline-export]');if(b)b.disabled=!available||b.dataset.timelineBlocked==='true';
+  const formal=document.querySelector('.timeline-render-open');if(formal)formal.classList.toggle('btn--primary',available&&formal.dataset.timelineBlocked!=='true');
+}
 function updateTimelineView() {
   const shots=state.session.doc.shots.map((shot,i)=>({...shot,key:rowKeyOf(shot,i)}));
   timeline.update(shots,state.selectedKey,{edits:state.session.doc.timeline,editable:!state.saving && !readOnlyNow() && !state.lastConflict, dirty:needPersist(), canExport:canExportNow()});
@@ -1147,6 +1216,7 @@ function renderExceptForm() {
 // 真实模式状态横幅：冲突指引 → 只读原因 → 首存基线说明，互斥取最要紧的一条。
 function renderBanner() {
   const banner = $('state-banner');
+  document.body.dataset.normalWrite=String(MODE==='real'&&state.writable.enabled&&!state.readonly&&!state.lastConflict&&!AI_DEMO&&!LIVE_AI);
   if (MODE !== 'real' || !state.session) { banner.hidden = true; return; }
   let kind = null;
   let text = null;
@@ -1200,6 +1270,7 @@ function renderDetail() {
 function renderEmptyDetail() {
   $('versions').hidden=true;
   generation?.update(null);
+  review?.update(null);
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
@@ -1228,9 +1299,64 @@ function isShotSource(asset){
     asset.path.startsWith('制作/assets/') && /\.(?:png|jpe?g|webp|mp4|mov|webm)$/i.test(asset.path));
 }
 function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
+function canPlan(){return MODE==='real'&&!!state.session&&!readOnlyNow()&&!state.saving&&!state.lastConflict;}
+function canBind(shot){return canPlan()&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate&&!state.disk.doc?.shots.find(s=>s.id===shot.id)?.adoptedCandidate;}
+function syncBinding(){const b=$('bind-source');if(b)b.disabled=!canBind(currentShot());}
+function nextUnbound(){return state.session?.doc.shots.find(s=>!s.source&&canBind(s));}
+function syncSaveAndNext(){
+  const b=$('save'),dirty=needPersist()||formDirty(),shot=currentShot();
+  b.disabled=state.saving||readOnlyNow()||!!state.lastConflict||(!shot&&!dirty)||(MODE==='sim'&&shot?.locked);
+  b.classList.toggle('btn--primary',dirty&&!b.disabled);
+  b.textContent=state.saving&&state.busyLabel==='正在保存'?'保存中…':'保存草稿';
+  b.setAttribute('aria-busy',String(state.saving&&state.busyLabel==='正在保存'));
+  const prepare=$('prepare-next');prepare.hidden=!canPlan()||dirty||!nextUnbound();prepare.disabled=!canPlan();
+  $('plan-shots').classList.toggle('btn--primary',!dirty&&prepare.hidden);
+}
 function syncAddShot(){
+  syncSaveAndNext();
+  $('plan-shots').hidden=MODE!=='real'||readOnlyNow();
+  $('plan-shots').disabled=!canPlan();
+  syncBinding();
   $('add-shot').hidden=MODE!=='real'||readOnlyNow();
   $('add-shot').disabled=readOnlyNow()||state.saving||!state.assetsReady||!!state.lastConflict||!hasShotSource();
+}
+$('prepare-next').onclick=async()=>{
+  if(!canPlan()||formDirty()||needPersist())return;
+  const next=nextUnbound();if(!next)return;
+  await selectShot(next.id);
+  if(currentShot()?.id===next.id&&canBind(currentShot()))startBinding(currentShot());
+};
+$('plan-shots').onclick=()=>{
+  if(!canPlan())return;
+  const revision=state.session.revision;
+  const fresh=()=>canPlan()&&state.session.revision===revision;
+  openPlanning({canEdit:fresh,append:async shots=>{
+    if(!fresh()||!await confirmDiscard('加入剧本分镜')||!fresh())return false;
+    try{
+      const position=state.session.doc.shots.length;
+      const out=applyCommand(state.session,{type:'insertMany',shots,toIndex:position,baseRevision:revision});
+      state.session=out.session;state.selectedKey=rowKeyOf(shots[0],position);state.formRevision=out.session.revision;renderAll();
+      if(phoneMedia.matches)document.body.dataset.view='list';
+      announce('已追加 '+shots.length+' 个待准备镜头，保存后保留。');return true;
+    }catch(e){handleCommandError(e);throw e;}
+  }});
+};
+function startBinding(shot){
+  if(!canBind(shot))return;
+  const revision=state.session.revision,key=state.selectedKey;
+  const fresh=()=>canBind(currentShot())&&state.selectedKey===key&&state.session.revision===revision;
+  openSourceBinding({shot,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
+    importMedia:async file=>{
+      if(!fresh())throw Error('镜头已变化，请重新打开。');
+      if(file.size>100*1024*1024)throw Error('文件超过 100 MiB。');
+      await api('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/assets/import?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+      await loadAssets(timelineDataEpoch);
+      return '制作/assets/'+file.name;
+    },
+    bind:async source=>{
+      if(!fresh())throw Error('镜头已变化，请重新打开。');
+      return editDraft({type:'bindSource',shotId:shot.id,source},source?'已绑定画面，保存后生效。':'已解除画面绑定。');
+    }});
 }
 $('add-shot').onclick=async()=>{
   if($('add-shot').disabled||!state.session)return;
@@ -1259,7 +1385,7 @@ $('add-shot-form').onsubmit=async e=>{
     const result=applyCommand(state.session,{type:'insert',shot,toIndex:position,baseRevision:state.session.revision});
     state.session=result.session;state.selectedKey=rowKeyOf(shot,position);state.formRevision=result.session.revision;
     renderAll();
-    if(matchMedia('(max-width: 767px)').matches){document.body.dataset.view='detail';}
+    if(phoneMedia.matches){document.body.dataset.view='detail';}
     if($('timeline').hidden===false)timeline.selectFromList(state.selectedKey);
     announce('已添加镜头，保存后保留草稿。');
   }catch(error){handleCommandError(error);}
@@ -1268,15 +1394,14 @@ function renderList() {
   const { doc } = state.session;
   $('list-title').textContent = `${doc.projectId}`;
   $('shot-count').textContent = `${doc.shots.length} 个镜头`;
+  updateMobileNav();
   const list = $('shot-list');
   list.textContent = '';
   if (!doc.shots.length) {
-    const recovery = '当期没有分镜镜头。请返回素材库或重读最新。';
-    const canMake = MODE==='real' && !readOnlyNow() && !state.lastConflict && !state.saving;
-    const instruction = canMake && state.assetsReady
-      ? hasShotSource() ? '选择「添加镜头」，从项目素材开始制作。' : '可先导入图片或视频素材。'
-      : '';
-    list.append(el('li','sb-empty',recovery+instruction));
+    const empty=el('li','sb-empty sb-plan-empty');
+    if(canPlan()){empty.append(icon('#i-image-off'),el('strong','','还没有分镜镜头'),el('span','','先写分镜，或返回素材库准备画面。'));}
+    else empty.append(el('span','','当期没有分镜镜头。请返回素材库或重读最新。'));
+    list.append(empty);
     return;
   }
   doc.shots.forEach((shot, index) => {
@@ -1291,7 +1416,7 @@ function renderList() {
     const art = MODE === 'sim' ? shotArt(shot) : shotThumbReal(shot);
     if (art) thumb.append(art);
     else {
-      thumb.classList.add('sb-thumb--missing');
+      thumb.classList.add(shot.draftAdded&&!shot.source&&!shot.adoptedCandidate?'sb-thumb--planning':'sb-thumb--missing');
       thumb.append(icon('#i-image-off'), el('span', 'visually-hidden', '无来源，无画面'));
     }
     const order = el('span', 'sb-shot__order', String(index + 1));
@@ -1299,7 +1424,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', displayShot(shot,index)),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || '无来源'}`),
+        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || (shot.draftAdded ? (shot.prompt||shot.narration||'待准备') : '无来源')}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
@@ -1314,9 +1439,9 @@ function shotBadges(shot) {
   const badges = [];
   if (shot.duration === 0) badges.push(['warn', '#i-alert', '未知时长']);
   const hint = sourceHint(shot);
-  if (hint) badges.push(['danger', '#i-alert', hint]);
+  if (hint) badges.push([shot.draftAdded?'warn':'danger', '#i-alert', hint]);
   if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用']);
-  if (!candidateIdsFor(shot).length) badges.push(['neutral', '#i-image-off', '无候选']);
+  if (!candidateIdsFor(shot).length && !(shot.draftAdded&&!shot.source)) badges.push(['neutral', '#i-image-off', '无候选']);
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;
@@ -1381,7 +1506,17 @@ function renderMedia(shot) {
   const media = $('media');
   media.textContent = '';
   media.className = 'sb-media';
-  if (MODE === 'real') return renderMediaReal(shot, media);
+  if (MODE === 'real') {
+    if(shot.draftAdded && !shot.source && !shot.adoptedCandidate){
+      media.classList.add('sb-media--planning');
+      const holder=el('div','sb-planning-placeholder');holder.append(icon('#i-image-off'),el('strong','','待准备'),el('span','',''+shot.duration+' 秒'));media.append(holder);
+    }else renderMediaReal(shot,media);
+    if(shot.draftAdded&&!shot.adoptedCandidate){
+      const b=el('button','btn '+(shot.source?'sb-source-change':'btn--primary sb-source-bind'),shot.source?'更换画面':'绑定画面');
+      b.id='bind-source';b.type='button';b.dataset.glyph='plus';b.disabled=!canBind(shot);b.onclick=()=>startBinding(shot);media.append(b);
+    }
+    return;
+  }
   const art = shotArt(shot);
   if (!art) {
     media.classList.add('sb-media--missing');
@@ -1457,7 +1592,7 @@ function clearFormError() {
 
 // 按当前状态同步可编辑控件。请求在途（saving）一律冻结：回执重绘不会覆盖冻结期间
 // 的输入，也杜绝重复提交；只读（降级/服务端 writable）禁写；锁定镜头禁字段但真实
-// 模式保留「保存修改」用于落盘锁定；空列表没有可编辑对象，只保留重读入口。
+// 模式保留「保存草稿」用于落盘锁定；空列表没有可编辑对象，只保留重读入口。
 function syncEditingEnabled() {
   const editPreview = document.querySelector('.timeline-edit');
   if (editPreview) editPreview.disabled = state.saving;
@@ -1465,7 +1600,6 @@ function syncEditingEnabled() {
   const shot = currentShot();
   if (!shot) {
     $('fields').disabled = true;
-    $('save').disabled = state.saving || readOnlyNow() || !needPersist();
     $('toggle-lock').disabled = true;
     $('move-up').disabled = true;
     $('move-down').disabled = true;
@@ -1477,7 +1611,6 @@ function syncEditingEnabled() {
   $('fields').disabled = locked || frozen;
   $('pick-ref').hidden = MODE !== 'real';
   $('pick-ref').disabled = !state.assetsReady || locked || frozen;
-  $('save').disabled = MODE === 'sim' ? (locked || readOnlyNow()) : frozen;
   $('toggle-lock').disabled = frozen;
   const index = currentIndex();
   $('move-up').disabled = frozen || locked || index <= 0;
@@ -1506,7 +1639,25 @@ function renderForm(shot) {
 }
 
 // 轻量刷新：不重绘表单，只更新版本绑定徽标、脏徽标与重读按钮。
-let generation;
+let generation,readiness,review;
+function reviewContext(){
+  const shot=currentShot();return shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()}:null;
+}
+function refreshProductionPanels(){
+  if(MODE!=='real'||!state.session)return;
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+    if(progressDialog.open)progressDialog.close();
+    const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
+    if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));
+  }});
+  if(state.disk.revision===null||!(state.disk.doc?.shots??state.originalDoc?.shots??[]).length)readiness.clear();
+  else void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving});
+  review??=createShotReview($('shot-review'),{projectId:PROJECT_ID,api,getContext:reviewContext,onChanged:()=>{
+    if(readiness&&state.disk.revision!==null)void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving},{force:true});
+  }});
+  review.update(reviewContext());
+}
+
 function updateShotGeneration(){
   if(MODE!=='real')return;
   generation??=createShotGeneration($('shot-generation'),{projectId:PROJECT_ID,api,getContext:()=>{
@@ -1514,6 +1665,8 @@ function updateShotGeneration(){
   },onCandidate:candidate=>{
     state.candidates=[...state.candidates.filter(c=>c.id!==candidate.id),candidate];
     void loadAssets(timelineDataEpoch);renderList();if(currentShot())renderVersions(currentShot());
+    if(review)void review.refresh();
+    if(readiness)void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()},{force:true});
   }});
   const shot=currentShot();generation.update(shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null);
 }
@@ -1528,11 +1681,14 @@ function updateFormState() {
   $('form-dirty').hidden = !formDirty();
   timelineExportAvailability();
   updateShotGeneration();
+  syncSaveAndNext();
+  refreshProductionPanels();
   // 缺号/重号、草稿损坏与空列表是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
   const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable' || empty;
   $('reread').hidden = MODE === 'real'
     ? !(stale || state.lastConflict || state.rereadHinted || rereadUseful)
     : !stale;
+  if(MODE==='real')renderStatusReal();
   updateEditShotLine();
 }
 
@@ -1610,13 +1766,16 @@ function renderStatusReal() {
     chip.classList.toggle('sb-dirty--dirty', dirty);
     chip.classList.toggle('sb-dirty--clean', !dirty);
   };
-  if (state.readonly) return setChip('只读 · 不能保存', true);
-  if (empty) return setChip('空分镜 · 无可编辑内容', true);
-  if (state.saving) return setChip(`${state.busyLabel ?? '正在保存'}…`, true);
-  if (state.disk.doc === null && state.disk.revision === 0) return setChip('尚未保存 · 基线版本 0', true);
-  if (!state.disk.doc) return setChip('只读 · 落盘内容不可用', true);
-  const dirty = diffShots(state.disk.doc.shots, state.session.doc.shots).length;
-  setChip(dirty ? `未落盘 ${dirty} 处` : `已落盘版本 ${state.disk.revision}`, dirty > 0);
+  if (state.readonly) return setChip('只读 · 不能保存',true);
+  if (state.lastConflict) return setChip('版本冲突 · 待重读',true);
+  if (state.saving) return setChip((state.busyLabel??'正在保存')+'…',true);
+  if (readOnlyNow()) return setChip('只读 · 不能保存',true);
+  if (empty) return setChip(needPersist()?'空分镜 · 尚未保存':state.disk.revision>0?'空分镜 · 已落盘版本 '+state.disk.revision:'空分镜',needPersist());
+  if (formDirty()) return setChip('未保存输入',true);
+  if (state.disk.doc === null && state.disk.revision === 0) return setChip('尚未保存 · 基线版本 0',true);
+  if (!state.disk.doc) return setChip('只读 · 落盘内容不可用',true);
+  const dirty=unsavedDiffCount();
+  setChip(dirty?'未落盘 '+dirty+' 处':'已落盘版本 '+state.disk.revision,dirty>0);
 }
 
 try {

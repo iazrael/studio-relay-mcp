@@ -33,12 +33,20 @@ function wav(){
   for(let i=8000;i<samples;i++)b[44+i]=128+Math.round(100*Math.sin(i*2*Math.PI*250/8000));return b;
 }
 test('320px：从空项目写字幕和旁白，不消费 TTS；重载草稿可再编辑',async t=>{
-  const page=await fixture(t),writes=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/narrations'))writes.push(r.url());});
+  const page=await fixture(t),writes=[],saves=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/narrations'))writes.push(r.url());if(r.method()==='PUT'&&r.url().includes('/storyboard-draft'))saves.push(r.url());});
   await add(page,'字幕');await sheet(page).getByLabel('字幕文本').fill('开场');await sheet(page).getByLabel('位置').selectOption('top');await apply(page);
   await page.locator('.timeline-captions [data-authored-id]').waitFor();
   await add(page,'旁白');await sheet(page).getByText('旁白文稿与生成').click();await sheet(page).getByLabel('旁白文稿',{exact:true}).fill('欢迎来到制作台。');await button(sheet(page),'带入草稿').click();await sheet(page).waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
-  await button(page,'保存草稿').click();await button(page,'保存草稿').waitFor({state:'hidden'});
+  const save=button(page,'保存草稿');
+  assert.match(await page.locator('#dirty').textContent(),/尚未保存/);
+  await page.setViewportSize({width:1440,height:900});
+  assert.equal(await save.count(),1);
+  await page.setViewportSize({width:320,height:780});
+  assert.equal(await save.getAttribute('id'),'save');assert.equal(await save.isVisible(),true);
+  assert.ok(await page.locator('#undo').isVisible(),'时间轴也可访问同一全局撤回入口');
+  await save.click();await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
+  assert.equal(saves.length,1);assert.equal(await save.isVisible(),true);
   await page.reload();await page.locator('.timeline-captions [data-authored-id]').click();
   assert.equal(await sheet(page).getByLabel('字幕文本').inputValue(),'开场');assert.equal(await sheet(page).getByLabel('位置').inputValue(),'top');
   await button(sheet(page),'关闭').click();await add(page,'旁白');await sheet(page).getByText('旁白文稿与生成').click();
@@ -61,7 +69,7 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio[data-clip-id]')].filter(a=>!a.paused&&a.currentTime>0).length===2);
   const times=await page.locator('.timeline-preview audio').evaluateAll(ns=>ns.map(n=>n.currentTime).sort((a,b)=>a-b));
   assert.ok(Math.abs(times[1]-times[0]-.3)<.1);
-  await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
+  await button(page,'缩放与监听').click();await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
   assert.equal(await page.locator('.timeline-preview audio[data-clip-id]').evaluateAll(ns=>ns.filter(a=>a.muted).length),2);
   await button(page.getByRole('dialog',{name:'轨道监听'}),'关闭').click();
   await button(page,'收起').click();assert.equal(await page.locator('.timeline-preview audio').count(),0);
@@ -105,4 +113,28 @@ test('仅存续的旧轨有切点说明：转换独立字幕不留误导性文�
   assert.equal(await page.locator('.timeline-captions [data-authored-id]').count(),2);
   assert.equal(await page.locator('.timeline-note--info').count(),0);
   assert.equal(await page.getByText(/镜头绑定字幕随画面移动/).count(),0);
+});
+
+test('手机时间轴的统一保存保留无效表单，返回字段校验并一次提交',async t=>{
+  const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);
+  let saves=0;page.on('request',r=>{if(r.method()==='PUT'&&r.url().includes('/storyboard-draft'))saves++;});
+  await button(page,'收起').click();
+  await page.locator('.sb-shot').click();
+  const field=page.locator('#f-duration');
+  await field.fill('0');
+  assert.match(await page.locator('#dirty').textContent(),/未保存输入/);
+  await page.locator('#timeline-open').click();
+  assert.ok(await page.locator('#timeline').isVisible());
+  const save=button(page,'保存草稿');
+  assert.equal(await save.count(),1);
+  await save.click();
+  await page.locator('#timeline').waitFor({state:'hidden'});
+  assert.match(await page.locator('#form-error').textContent(),/目标时长必须是正数/);
+  assert.equal(await field.inputValue(),'0');
+  await page.waitForFunction(()=>document.activeElement?.id==='f-duration');
+  assert.equal(saves,0);
+  await field.fill('4.5');
+  await save.click();
+  await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
+  assert.equal(saves,1);
 });
