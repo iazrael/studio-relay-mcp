@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join, basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
@@ -269,6 +270,54 @@ try{
    const f=await fileFromReceipt(done.result,'legacy-standard.mp4');report.legacy=verifyFilm(f.path,41,'standard');
    const srt=readFileSync(join(projects,legacyIssue,done.result.directory,'film.srt'),'utf8');assert.match(srt,/00:00:08,000 --> 00:00:13,000\r?\n雨巷镜头 3/);
    assert.deepEqual(hashes(dir),before);
+ });
+ await step('Pre-existing declarative card and image overlays coexist with UI-authored narration and caption',async()=>{
+   // Overlay cards are deliberately a legacy document feature, not newly
+   // authorable in the workbench. Seed a real project like a producer's
+   // existing project, then perform the new track edits via the user UI.
+   id='第98期-叠层验收';api='/api/projects/'+encodeURIComponent(id);projectDir=join(projects,id,'制作');
+   mkdirSync(join(projectDir,'assets'),{recursive:true});
+   for(const name of ['red','green','voice'])copyFileSync(media[name],join(projectDir,'assets',basename(media[name])));
+   const overlays=[
+     {start:.5,end:2.5,x:540,y:220,fade_in:0,fade_out:0,card:{kind:'badge',title:'CARD 42',theme:'light',accent:'cool'}},
+     {source:'assets/green.png',start:2.5,end:3.5,x:540,y:220,width:180},
+   ];
+   const existing={shots:[{id:'shot-01',source:'assets/red.png',start:0,end:4}],captions:[],overlays};
+   for(const filename of ['project.json','draft.json'])writeFileSync(join(projectDir,filename),JSON.stringify(existing));
+   writeFileSync(join(projectDir,'production.json'),JSON.stringify({videos:[]}));
+   const sources=['project.json','draft.json','production.json','assets/red.png','assets/green.png','assets/'+basename(media.voice)];
+   const before=sources.map(n=>fileSha(join(projectDir,n)));
+   await page.context().close();await newPage();await page.goto(base+'/');
+   await page.getByRole('button',{name:id,exact:true}).click();await page.locator('#storyboard-link').click();
+   await page.locator('#timeline').waitFor({state:'visible'});await page.locator('.timeline-clock').waitFor();
+   await enterTimeline();await addCue('BOTTOM authored caption',1,3,'bottom');
+   await addAudio('旁白',{asset:media.voice,start:1,lo:.5,hi:2.5,gain:-6,fi:.1,fo:.1});
+   const authored=await save();assert.equal(authored.timeline.authored.cues.length,1);assert.equal(authored.timeline.authored.audioClips.length,1);
+   const queued=await http(api+'/renders',{baseRevision:revision,preset:'standard'});assert.equal(queued.status,202);
+   const done=await renderTerminal(queued.body.id);assert.equal(done.status,'completed',JSON.stringify(done));
+   const f=await fileFromReceipt(done.result,'overlay-standard.mp4'),info=verifyFilm(f.path,4,'standard');
+   const rendered=join(projects,id,done.result.directory),edit=JSON.parse(readFileSync(join(rendered,'edit.json'),'utf8'));
+   assert.deepEqual(edit.project.overlays,overlays);
+   assert.equal(edit.cards.length,1);assert.equal(edit.cards[0].kind,'badge');
+   assert.equal(edit.inputs.filter(x=>x.overlay==='assets/green.png').length,1);
+   assert.equal(edit.inputs.filter(x=>x.role==='voice'||x.track==='voice').length,1);
+   assert.ok(!readdirSync(rendered).some(n=>n.startsWith('.cards-')),'temporary card images leaked into export');
+   // Probe decoded pixels in the overlay ROI; sample away from card text
+   // and the lower authored captions. Outside the interval the red source
+   // returns, in the first interval the light card is actually visible,
+   // and in the second interval the green asset proves the input indices
+   // did not drift when authored audio was appended.
+   const frame=seconds=>execFileSync(process.env.FFMPEG||'ffmpeg',['-v','error','-ss',String(seconds),'-i',f.path,'-frames:v','1','-vf','scale=270:480','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{timeout:60_000,maxBuffer:2*1024*1024});
+   const rect=(raw,x1,y1,x2,y2)=>{let n=0,light=0,red=0,green=0;for(let y=y1;y<y2;y++)for(let x=x1;x<x2;x++){const i=(y*270+x)*3,r=raw[i],g=raw[i+1],b=raw[i+2];n++;light+=r>180&&g>150&&b>130?1:0;red+=r>g*2&&r>b*2?1:0;green+=g>r*2&&g>b*1.5?1:0;}return {light:light/n,red:red/n,green:green/n};};
+   const bounds=edit.cards[0].bounds.map(v=>Math.round(v/4)), roi=[bounds[0]+4,bounds[2]+4,bounds[1]-4,bounds[3]-4];
+   const initial=rect(frame(.25),...roi),active=rect(frame(1.6),...roi),gone=rect(frame(3.7),...roi),image=rect(frame(2.85),127,60,143,68);
+   assert.ok(initial.red>.9&&active.light>.3&&gone.red>.9&&image.green>.9,JSON.stringify({initial,active,gone,image}));
+   const caption=subtitleBands(f.path,48),audio=tones(f.path,1.6),silence=tones(f.path,.2);
+   assert.ok(caption[2]>10&&caption[1]===0,'authored bottom caption missing or misplaced');
+   assert.ok(Math.abs(20*Math.log10(audio[440]/(.1*Math.SQRT1_2*10**(-6/20))))<1.5&&silence[440]<.003,'authored PCM missing or wrong gain');
+   assert.deepEqual(sources.map(n=>fileSha(join(projectDir,n))),before);
+   assert.equal(calls.length,1);
+   report.overlayWithAuthored={info,initial,active,gone,image,caption,audio,silence,cards:edit.cards};
  });
  assert.deepEqual(report.blockedRequests,[]);report.outcome='PASS';
 }catch(e){report.error=String(e.stack||e);console.error(report.error);process.exitCode=1;
