@@ -1,14 +1,14 @@
-import {lightPreview,previewUrl} from './browser.mjs';
+import {lightPreview,previewUrl,modalCloseButton} from './browser.mjs';
 import {ownGesture} from './timeline-authoring.mjs';
 // Native labelled controls remain accessible without a precise drag gesture.
-export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,notice=''}){
+export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,restoreFocus,notice=''}){
   const el=(tag,txt)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e};
   const wrap=el('details');wrap.className='timeline-editor';wrap.open=true;
   const summary=el('summary','剪辑草稿');summary.dataset.glyph='scissors';wrap.append(summary);
   const body=el('div');body.className='timeline-edit-controls';wrap.append(body);
   const exportArea=el('div');exportArea.className='timeline-export-action';
   const exportFeedback=el('output');exportFeedback.className='timeline-export-status';exportFeedback.setAttribute('aria-live','polite');
-  const feedback=el('output',notice);feedback.setAttribute('aria-live','polite');feedback.className='timeline-edit-status';
+  const feedback=el('output',notice);feedback.setAttribute('aria-live','polite');feedback.className='timeline-edit-status';feedback.id='timeline-clip-feedback';
   const tabs=el('div');tabs.className='timeline-inspector-tabs';body.append(tabs);
   const groups=new Map();
   const group=(title,id)=>{const fs=el('fieldset');fs.append(el('legend',title));body.append(fs);groups.set(id,fs);return fs;};
@@ -23,8 +23,16 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   if(shot && part && editable && !shot.locked) {
     const fs=group((part.displayId||shot.id)+' · 片段 '+(part.part+1),'clip');const a=input(fs,'入点',part.localIn),b=input(fs,'出点',part.localOut);
     const update=(items)=>{const parts=[...(edits.clips?.[shot.id]??[{in:0,out:shot.duration}])];parts.splice(part.part,1,...items);return persist('clips',shot.id,parts);};
-    act(fs,'应用入出点',()=>update([{in:a.valueAsNumber,out:b.valueAsNumber}]));
-    act(fs,'在播放头分割',()=>{const point=+(head()-part.start+part.localIn).toFixed(3);if(point-part.localIn<.2||part.localOut-point<.2)throw Error('请将播放头移到片段内，两端至少保留 0.2 秒。');return update([{in:part.localIn,out:point},{in:point,out:part.localOut}]);});
+    a.dataset.focus='trim-in';b.dataset.focus='trim-out';
+    for(const field of [a,b]){field.addEventListener('input',()=>{field.removeAttribute('aria-invalid');field.removeAttribute('aria-describedby');});}
+    const applyTrim=act(fs,'应用入出点',async()=>{
+      const parts=edits.clips?.[shot.id]??[{in:0,out:shot.duration}], lo=a.valueAsNumber,hi=b.valueAsNumber;
+      const invalid=!Number.isFinite(lo)||lo<(parts[part.part-1]?.out??0)||lo>=hi? a:
+        !Number.isFinite(hi)||hi>(parts[part.part+1]?.in??shot.duration)+.000001||Math.round((hi-lo)*1000)<200?b:null;
+      if(invalid){invalid.setAttribute('aria-invalid','true');invalid.setAttribute('aria-describedby',feedback.id);invalid.focus();throw Error('入出点超出镜头范围、片段重叠或不足 0.2 秒');}
+      const msg=await update([{in:lo,out:hi}]);restoreFocus?.('trim-apply');return msg;
+    });applyTrim.dataset.focus='trim-apply';
+    act(fs,'在播放头分割',()=>{const point=+(head()-part.start+part.localIn).toFixed(3);if(point-part.localIn<.2||part.localOut-point<.2)throw Error('请将播放头移到片段内，两端至少保留 0.2 秒。');return update([{in:part.localIn,out:point},{in:point,out:part.localOut}]).then(msg=>{restoreFocus?.('trim-split');return msg;});}).dataset.focus='trim-split';
   }
   if(editable && !shots.some(s=>s.locked)){
     if(captions.length&&!edits.authored?.cues){
@@ -43,7 +51,7 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   }
   for(const [id,name] of [['clip','片段'],['caption','字幕'],['sound','声音']]){
     if(!groups.has(id))continue;
-    const b=el('button',name);b.type='button';b.className='btn';b.dataset.section=id;b.onclick=()=>choose(id);tabs.append(b);
+    const b=el('button',name);b.type='button';b.className='btn';b.dataset.section=id;if(id==='clip')b.dataset.focus='trim-tab';b.onclick=()=>choose(id);tabs.append(b);
   }
   const close=el('button','完成');close.type='button';close.className='btn timeline-inspector-close';close.onclick=()=>{wrap.open=false;summary.focus({preventScroll:true});};tabs.append(close);
   if(groups.size)choose(groups.has(section)?section:groups.keys().next().value);
@@ -91,7 +99,7 @@ export function openRenderJobs(api,canExport){
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
   const button=(text,action,glyph)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;if(glyph)b.dataset.glyph=glyph;return b;};
   const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';dialog.setAttribute('aria-label','本地成片');
-  const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close(),'close'));dialog.append(header);
+  const header=node('header');header.append(node('h2','本地成片'),modalCloseButton('关闭',()=>dialog.close()));dialog.append(header);
   const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
   const preset=node('select');preset.setAttribute('aria-label','输出规格');
   for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}
@@ -141,8 +149,8 @@ export function openRenderJobs(api,canExport){
           const confirm=button('确认取消',async()=>{if(working)return;working=true;paint();
             try{const result=await api.cancel(job.id);jobs=jobs.map(s=>s.id===job.id?result:s);cancelId=null;}
             catch(e){notice.textContent=e.message??'取消未完成';}finally{working=false;paint();refresh();}
-          });confirm.disabled=working||job.stage==='publishing';card.append(confirm,button('继续渲染',()=>{cancelId=null;paint();}));
-        }else{const b=button('取消渲染',()=>{cancelId=job.id;paint();});b.disabled=working||job.stage==='publishing';card.append(b);}
+          });confirm.disabled=working||job.stage==='publishing';card.append(confirm,button('继续渲染',()=>{cancelId=null;paint();history.querySelector('[data-render-id="'+CSS.escape(job.id)+'"] [data-cancel-action]')?.focus({preventScroll:true});}));
+        }else{const b=button('取消渲染',()=>{cancelId=job.id;paint();const card=history.querySelector('[data-render-id="'+CSS.escape(job.id)+'"]');[...card.querySelectorAll('button')].find(btn=>btn.textContent==='继续渲染')?.focus({preventScroll:true});});b.dataset.cancelAction='';b.disabled=working||job.stage==='publishing';card.append(b);}
       }
       if(job.error?.message)card.append(node('p',job.error.message,'timeline-render-notice'));
       if(job.status==='completed'&&job.result){

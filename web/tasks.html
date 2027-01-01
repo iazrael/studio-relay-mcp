@@ -92,12 +92,12 @@
 
 <!-- 操作确认：普通动作确认后果；studio_reconcile 第二步人工核对摘要与指纹 -->
 <dialog class="native-panel" id="task-filter-dialog" aria-labelledby="task-filter-title">
-  <header class="native-panel__head"><h2 id="task-filter-title">任务筛选</h2><button type="button" class="native-panel__done" id="task-filter-done" aria-label="完成筛选">完成</button></header>
+  <header class="native-panel__head"><h2 id="task-filter-title">任务筛选</h2><button type="button" class="modal-close" id="task-filter-done" aria-label="完成筛选" title="完成筛选" data-glyph="close"></button></header>
   <div id="task-filter-content" class="native-panel__body"></div>
   <button type="button" class="native-panel__reset" id="task-filter-clear">清除筛选</button>
 </dialog>
 <dialog class="native-panel" id="task-more-dialog" aria-labelledby="task-more-title">
-  <header class="native-panel__head"><h2 id="task-more-title">任务与服务</h2><button type="button" class="native-panel__done" id="task-more-close" aria-label="关闭更多任务操作">完成</button></header>
+  <header class="native-panel__head"><h2 id="task-more-title">任务与服务</h2><button type="button" class="modal-close" id="task-more-close" aria-label="关闭更多任务操作" title="关闭更多任务操作" data-glyph="close"></button></header>
   <div id="task-more-content" class="native-panel__body"></div>
 </dialog>
 
@@ -119,9 +119,7 @@
 <dialog class="lightbox" id="media-lightbox" aria-labelledby="media-lightbox-title">
   <div class="lightbox__bar">
     <p class="lightbox__title" id="media-lightbox-title"></p>
-    <button type="button" class="btn btn--ghost btn--icon compact-action" id="media-lightbox-close" aria-label="关闭放大图">
-      <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-    </button>
+    <button type="button" class="modal-close" id="media-lightbox-close" aria-label="关闭放大图" title="关闭放大图" data-glyph="close"></button>
   </div>
   <div class="lightbox__body"><img id="media-lightbox-img" alt=""></div>
 </dialog>

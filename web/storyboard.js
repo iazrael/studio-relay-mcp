@@ -810,6 +810,11 @@ function onSave(event) {
   if (durRaw !== '' && duration !== shot.duration) changes.push(['duration', duration]);
   if (!arrayEq(state.refs, shot.referenceIds)) changes.push(['referenceIds', [...state.refs]]);
   if (!changes.length && !needPersist()) {
+    // A complete original may be used without edits; freeze its initial
+    // working snapshot on explicit save, never overwrite the original.
+    if (MODE === 'real' && state.disk.revision === 0 && state.disk.doc === null) {
+      void persist('已建立原稿工作快照，');return;
+    }
     announce(MODE === 'real' ? '表单与已落盘内容一致，没有需要保存的修改。' : '表单与当前值一致，没有需要保存的修改。');
     return;
   }
@@ -1307,7 +1312,7 @@ function nextUnbound(){return state.session?.doc.shots.find(s=>!s.source&&canBin
 function syncSaveAndNext(){
   const b=$('save'),dirty=needPersist()||formDirty(),shot=currentShot();
   b.disabled=state.saving||readOnlyNow()||!!state.lastConflict||(!shot&&!dirty)||(MODE==='sim'&&shot?.locked);
-  b.classList.toggle('btn--primary',dirty&&!b.disabled);
+  b.classList.toggle('btn--primary',(dirty||MODE==='real'&&state.disk.revision===0&&!!shot)&&!b.disabled);
   b.textContent=state.saving&&state.busyLabel==='正在保存'?'保存中…':'保存草稿';
   b.setAttribute('aria-busy',String(state.saving&&state.busyLabel==='正在保存'));
   const prepare=$('prepare-next');prepare.hidden=!canPlan()||dirty||!nextUnbound();prepare.disabled=!canPlan();

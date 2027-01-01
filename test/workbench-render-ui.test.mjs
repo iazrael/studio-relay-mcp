@@ -37,3 +37,22 @@ test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务�
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   await page.locator('#timeline-render-jobs').waitFor({state:'detached'});
 });
+
+test('取消渲染进入明确安全选择，焦点不丢失',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'wb-render-cancel-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const wb=createWorkbench({projectsRoot:root,dbPath:join(root,'none.sqlite'),port:0});await wb.start();t.after(()=>wb.close());
+  const origin='http://127.0.0.1:'+wb.server.address().port;
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:393,height:852}});
+  await p.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+  await p.goto(origin);
+  await p.evaluate(async()=>{
+    const {openRenderJobs}=await import('/timeline-editor.mjs');
+    openRenderJobs({list:async()=>[{id:'active',revision:1,preset:'standard',status:'running',stage:'rendering',createdAt:new Date().toISOString()}]},true);
+  });
+  await p.getByRole('button',{name:'取消渲染',exact:true}).click();
+  const safe=p.getByRole('button',{name:'继续渲染',exact:true});
+  assert.equal(await safe.evaluate(el=>el===document.activeElement),true);
+  await p.keyboard.press('Enter');
+  assert.equal(await p.getByRole('button',{name:'取消渲染',exact:true}).evaluate(el=>el===document.activeElement),true);
+});

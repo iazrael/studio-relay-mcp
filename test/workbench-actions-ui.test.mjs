@@ -625,3 +625,75 @@ test('详情打开时实时刷新：焦点不丢、内容保留', async () => {
   assert.ok(await page.locator('.detail__scroll .kv').first().isVisible(), '详情内容仍在');
   assert.deepEqual(pageErrors, [], '全程无未捕获页面错误');
 });
+
+test('手机浮层屏蔽背景键盘焦点，关闭和切回桌面恢复原列表', async () => {
+  mock.reset();
+  seedBase();
+  state.projects = [{ id:'第10期-test', name:'第10期-test' }];
+  state.assetsByProject['第10期-test'] = ['a','b'].map(id=>({id,name:id+'.png',path:'制作/assets/'+id+'.png',kind:'image',bytes:PNG_1PX.length,url:'/media/img-ok'}));
+  for (const [w,h] of [[393,852],[320,568],[852,393]]) {
+    await page.setViewportSize({width:w,height:h});
+    await page.goto(origin+'/?project='+encodeURIComponent('第10期-test'));
+    await page.click('.card[data-id=b]');
+    await page.locator('.preview__close').focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.closest('#preview')!==null),true,'预览背景不可聚焦');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>document.body.dataset.preview==='closed');
+    assert.equal(await page.locator('.card[data-id=b]').evaluate(e=>document.activeElement===e),true);
+    await gotoTasks();
+    await page.click('.task-row[data-id="a-review"]');
+    await page.locator('.detail__close').focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.closest('#detail')!==null),true,'任务背景不可聚焦');
+    await page.setViewportSize({width:1440,height:900});
+    await page.waitForFunction(()=>document.body.dataset.detail==='closed');
+    await page.locator('.task-row[data-id="a-complete"]').focus();
+    assert.equal(await page.locator('.task-row[data-id="a-complete"]').evaluate(e=>document.activeElement===e),true);
+  }
+});
+
+test('工程筛选往返恢复，返回列表后刷新仍在列表', async () => {
+  mock.reset(); seedBase();
+  const id='第10期-test';
+  state.projects=[{id,name:id},{id:'第11期-test',name:'第11期-test'}];
+  state.assetsByProject[id]=['a','b'].map(k=>({id:k,name:k+'.png',path:'制作/assets/'+k+'.png',kind:'image',bytes:PNG_1PX.length,url:'/media/img-ok'}));
+  await page.setViewportSize({width:393,height:852});
+  await page.goto(origin+'/?project='+encodeURIComponent(id));
+  await page.click('#asset-filter-toggle');
+  await page.fill('#search','b.png');
+  await page.click('#kind-filter [data-kind=image]');
+  await page.click('#asset-filter-done');
+  await page.waitForFunction(()=>document.querySelectorAll('.card[data-id]').length===1);
+  await page.click('#project-tasks');
+  await page.click('#return-to-project');
+  await page.waitForSelector('.card[data-id=b]');
+  assert.equal(await page.locator('.card[data-id]').count(),1);
+  assert.equal(await page.inputValue('#search'),'b.png');
+  await page.click('#back-to-projects');
+  await page.reload();
+  await page.waitForSelector('#project-list button');
+  assert.equal(await page.evaluate(()=>document.body.dataset.view),'projects');
+});
+
+test('核对指纹变化：提示重新核对并使旧指纹失效，不自动重发',async()=>{
+  mock.reset();seedBase();
+  state.detail['a-review']=detailOf(state.list[2],{actions:['studio_reconcile']});
+  let first=0;
+  state.actionHandler=({body})=>body.fingerprint?{status:409,body:{error:'原任务或网页结果已变化，请重新核对。',code:'RECONCILE_CHANGED'}}:
+    {status:200,body:{summary:'摘要',fingerprint:'fp-'+(++first)}};
+  await page.setViewportSize({width:393,height:852});
+  await gotoTasks(); await page.click('.task-row[data-id="a-review"]');
+  const action=page.locator('[data-action=studio_reconcile]');
+  await action.click();await page.click('#action-dialog-confirm');
+  await page.waitForFunction(()=>document.querySelector('#action-dialog-title')?.textContent==='核对摘要确认');
+  await page.click('#action-dialog-confirm');
+  await page.waitForSelector('.action-status--error');
+  assert.match(await page.textContent('.action-status--error'),/未安排补下载/);
+  assert.equal(counts.posts.length,2);
+  await action.click(); await page.click('#action-dialog-confirm');
+  await page.waitForFunction(()=>document.querySelector('#action-dialog-title')?.textContent==='核对摘要确认');
+  assert.equal(counts.posts.length,3);
+  assert.equal(counts.posts[2].body.fingerprint,undefined);
+  await page.click('#action-dialog-cancel');
+});

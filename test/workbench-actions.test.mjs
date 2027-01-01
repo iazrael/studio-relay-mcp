@@ -37,7 +37,9 @@ test('原单核对两步、并发重复、过期指纹和只读降级', async t 
   const fingerprint = (await (await first).json()).fingerprint;
   assert.match(fingerprint, /^[a-f0-9]{64}$/);
   queue.studio.inspectStudio = async () => ({ resultIndex: 2 });
-  assert.equal((await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint })).status, 409);
+  const stale = await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'RECONCILE_CHANGED');
   assert.equal(queue.db.get('draw1').state, 'uncertain');
   queue.studio.inspectStudio = async () => ({ resultIndex: 1 });
   assert.equal((await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint })).status, 200);

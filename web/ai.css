@@ -48,3 +48,7 @@ summary { color: var(--text-2); }
   textarea, select { transition: border-color var(--ui-hover) var(--ui-ease-color); }
 }
 textarea:hover, select:hover { border-color: var(--accent); }
+
+.ai-layout[data-unavailable]{grid-template-columns:minmax(0,1fr);max-width:720px}
+.ai-layout[data-unavailable] :is(#refresh,#suggestions){display:none}
+.ai-layout[data-unavailable] .result-head h2{font-size:18px}

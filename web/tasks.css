@@ -517,3 +517,7 @@ body[data-native-tasks=true] .task-service-state:active{background:var(--orange-
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count{font-size:0}
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count::after{content:attr(data-compact);font-size:11px}
 }
+
+@media (max-width: 1119px) {
+  .state-block > .btn, .task-actions__row > .btn { min-height: 44px; min-width: 44px; }
+}

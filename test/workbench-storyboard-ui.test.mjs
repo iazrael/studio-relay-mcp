@@ -187,7 +187,12 @@ test('正常路径：载入样例、缩略图预览、编辑保存、参考素�
   await page.click('#save');
   assert.match(await page.locator('#diff-list').innerText(),
     /分镜 shot-03 参考素材 \["shot-03-first\.png"\] → \["shot-03-first\.png","mat-9","mat-10"\]/);
-  await page.locator('.sb-ref__remove').first().click();
+  const removeRef=page.locator('.sb-ref__remove').first();await removeRef.scrollIntoViewIfNeeded();
+  assert.ok(await removeRef.evaluate(button=>{
+    const r=button.getBoundingClientRect();
+    return r.width>=44&&r.height>=44&&[-18,18].every(offset=>button.contains(document.elementFromPoint(r.x+r.width/2+offset,r.y+r.height/2))&&button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2+offset)));
+  }),'reference delete has a non-overlapping 44px hit area');
+  await removeRef.click();
   await page.click('#save');
   assert.match(await page.locator('#diff-list').innerText(),
     /分镜 shot-03 参考素材 \["shot-03-first\.png"\] → \["mat-9","mat-10"\]/);

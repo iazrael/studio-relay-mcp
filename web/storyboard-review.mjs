@@ -135,7 +135,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       pause();if(reviewSide!==side)clearMark();reviewSide=side;target.value=side;
       const active=sides.find(x=>x.side===side);
       targetValue.textContent=active?side+' · '+labelFor(active.m):'';
-      if(mobile.matches){if(target.parentElement===targetLabel)target.replaceWith(targetValue);else if(targetValue.parentElement!==targetLabel)targetLabel.append(targetValue);}
+      if(mobile.matches||sides.length===1){if(target.parentElement===targetLabel)target.replaceWith(targetValue);else if(targetValue.parentElement!==targetLabel)targetLabel.append(targetValue);}
       else if(targetValue.parentElement===targetLabel)targetValue.replaceWith(target);
       visibleSide=side;cards.dataset.visibleSide=side;cards.dataset.reviewSide=side;
       seek(time);
@@ -178,7 +178,9 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       try{await onChanged();}catch{/* downstream read refresh must not misreport a committed review */}
     }
     approved.onclick=()=>submit('approved');changes.onclick=()=>submit('changes');
-    actions.append(approved,changes);form.append(targetLabel,note,markLabel,actions,message);content.append(form);
+    // Decisions belong to the current A/B transport, not after the editing
+    // form. Required changes still focus the note before writing a review.
+    actions.append(approved,changes);form.append(targetLabel,actions,note,markLabel,message);content.append(form);
     appendHistory();
     cleanup=()=>{pause();mobile.removeEventListener('change',resize);for(const {video} of players){video.removeAttribute('src');video.load();}};
     repaint();

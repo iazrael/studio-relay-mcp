@@ -32,3 +32,12 @@ export function lightPreview() {
 export function previewUrl(url, mode = 'proxy') {
   return lightPreview() && /^\/media\/[A-Za-z0-9_-]+$/.test(url) ? url + '?preview=' + mode : url;
 }
+
+// Pure dismissal of a dialog: one familiar X, named for assistive technology.
+// Confirmation, cancellation of a job and undoable editing remain text actions.
+export function modalCloseButton(label,close){
+  const button=document.createElement('button');
+  button.type='button';button.className='modal-close';button.dataset.glyph='close';
+  button.setAttribute('aria-label',label);button.title=label;button.onclick=close;
+  return button;
+}

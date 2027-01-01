@@ -1,4 +1,4 @@
-import {uid,previewUrl} from './browser.mjs';
+import {uid,previewUrl,modalCloseButton} from './browser.mjs';
 import {createFirstFramePanel} from './storyboard-first-frame.mjs';
 // A transient input surface: all durable content still belongs to doc.shots.
 const element=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
@@ -30,7 +30,7 @@ export function parsePlanningText(value){
 }
 function modal(id,title){
   const d=element('dialog','planning-dialog');d.id=id;d.setAttribute('aria-label',title);
-  const header=element('header','planning-header'),close=action('关闭',()=>d.close());header.append(element('h2','',title),close);
+  const header=element('header','planning-header'),close=modalCloseButton('关闭',()=>d.close());header.append(element('h2','',title),close);
   const body=element('div','planning-body'),footer=element('footer','planning-footer');
   d.append(header,body,footer);document.body.append(d);
   d.addEventListener('close',()=>d.remove(),{once:true});return {d,body,footer,header,close};
@@ -165,22 +165,24 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const commit=action('应用画面',async()=>{
     const chosen=picker.value,found=localAssets().find(a=>a.path===chosen);
     if(chosen&&!found){status.textContent='素材已失效，请重新选择。';return;}
+    if(framePanel?.isMutating()||framePanel&&!framePanel.confirmDiscard())return;
     try{await apply(found);}catch(e){status.textContent=e.message;}
   },true);
   if(firstFrame){
     const host=element('section','first-frame-panel');host.hidden=true;body.append(host);
     const toggle=action('生成首帧',()=>{
-      if(busy)return;
+      if(busy||framePanel?.isMutating())return;
       showGeneration=!showGeneration;local.hidden=showGeneration;host.hidden=!showGeneration;footer.hidden=showGeneration;
       header.querySelector('h2').textContent=showGeneration?'生成首帧':shot.source?'更换画面':'绑定画面';
+      d.setAttribute('aria-label',header.querySelector('h2').textContent);
       toggle.textContent=showGeneration?'选择素材':'生成首帧';toggle.dataset.glyph=showGeneration?'library':'spark';
       toggle.setAttribute('aria-pressed',String(showGeneration));body.scrollTop=0;
       if(showGeneration)framePanel.open();else framePanel.close();
     });
     toggle.classList.add('first-frame-toggle');toggle.dataset.glyph='spark';toggle.setAttribute('aria-pressed','false');header.insertBefore(toggle,close);
     const refreshHost=element('span','first-frame-refresh-host');header.insertBefore(refreshHost,close);
-    close.classList.add('first-frame-close');close.dataset.glyph='close';close.setAttribute('aria-label','关闭');close.title='关闭';
     framePanel=createFirstFramePanel(host,{...firstFrame,refreshHost,shot:firstFrame.savedShot??shot,currentAsset:assets().find(a=>a.path===initial),
+      onMutating:value=>{close.disabled=toggle.disabled=value||busy;},
       onCollected:async()=>{await firstFrame.reloadAssets();if(d.isConnected)fill(picker.value);},
       onUse:async candidate=>{
         if(!firstFrame.canGenerate()||!canEdit())throw Error('请先保存并核对当前镜头。');
@@ -197,7 +199,9 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
     try{const path=await importMedia(selected);fill(path);status.textContent='';}
     catch(e){status.textContent=e.message;}finally{busy=false;importButton.disabled=commit.disabled=close.disabled=false;}
   };
-  d.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+  const mayClose=()=>!busy&&!framePanel?.isMutating()&&(!framePanel||framePanel.confirmDiscard());
+  close.onclick=()=>{if(mayClose())d.close();};
+  d.addEventListener('cancel',e=>{if(!mayClose())e.preventDefault();});
   d.addEventListener('close',()=>{preview.querySelectorAll('video').forEach(v=>v.pause());framePanel?.dispose();onClose?.();},{once:true});
   footer.append(status,commit);fill(initial);d.showModal();
 }

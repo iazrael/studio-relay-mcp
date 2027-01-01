@@ -1,11 +1,11 @@
-import {previewUrl,lightPreview} from './browser.mjs';
+import {previewUrl,lightPreview,modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
 export {buildTimeline};
 export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,project}) {
   let snap=true,waveObserver;
-  let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false;
+  let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false, precisionOpen=false;
   // The editing inspector floats above the timeline so its controls never
   // consume the scroller's track area; anchor it to the actual viewport.
   const anchorInspector=()=>root.style.setProperty('--inspector-bottom',Math.max(0,window.innerHeight-root.getBoundingClientRect().top)+'px');
@@ -13,6 +13,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   window.addEventListener('resize',anchorInspector);
   const setSettingsOpen=(open,focus=false)=>{
     settingsOpen=open;
+    if(!open&&precisionOpen){
+      precisionOpen=false;editorOpen=false;
+      const ed=root.querySelector('.timeline-editor');if(ed)ed.open=false;
+      if(focus){root.querySelector('[data-focus="precision"]')?.focus({preventScroll:true});focus=false;}
+    }
     const settings=root.querySelector('.timeline-settings');
     if(settings)settings.dataset.open=String(open);
     const toggle=settings?.querySelector('.timeline-settings-toggle');
@@ -22,7 +27,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   // Ignore a modal listener sheet; its existing close handler returns focus
   // to the listener control inside this disclosure.
   document.addEventListener('pointerdown',e=>{
-    if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, dialog[open]'))setSettingsOpen(false);
+    if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, .timeline-editor, dialog[open]'))setSettingsOpen(false);
   },true);
   const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
@@ -230,7 +235,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     });
   };
   function close() {
-    settingsOpen=false;
+    setSettingsOpen(false);
     restoreChrome();
     if (dragPointer !== null) { head = dragStart; dragPointer = null; }
     pause();
@@ -313,7 +318,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       // present the same two-button space becomes a single monitor mixer.
       const opener=button('轨道监听',()=>{
         const d=node('dialog','timeline-track-sheet timeline-monitor-sheet');d.setAttribute('aria-label','轨道监听');
-        const title=node('header');title.append(node('h2','','轨道监听'),button('关闭',()=>d.close()));
+        const title=node('header');title.append(node('h2','','轨道监听'),modalCloseButton('关闭',()=>d.close()));
         const body=node('div','timeline-sheet-body');
         for(const [role,name] of [['voice','旁白'],['bgm','配乐'],['sfx','音效']]){
           const b=button(name,()=>{setMuted(role,!mute[role]);state();});
@@ -392,8 +397,8 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
       const {editor:ed,exportArea}=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
         edits:editHost.edits??{},captions:projection.captions??[],shots:current.map(s=>({...s,displayId:displayShot(s)})),editable:Boolean(editHost.editable&&onEdit),
-        canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
-      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
+        canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,restoreFocus:id=>root.querySelector('[data-focus="'+id+'"]')?.focus({preventScroll:true}),onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
+      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();if(!ed.open&&precisionOpen)setSettingsOpen(false,true);}};
       const inspector=node('div','timeline-inspector');
       if(onRenderJobs){
         const blocked=Boolean(m.exportBlock||error||m.unbound?.length);
@@ -469,6 +474,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       const row = node('div', `timeline-row timeline-${kind}`); row.setAttribute('aria-label', name);
       const label = node('span','timeline-label',name);
       label.prepend(glyph(kind));
+      if(kind==='picture'&&mode==='draft'&&editHost.editable&&onEdit&&current.some(s=>s.key===selected&&!s.locked)&&list.some(item=>item.key===selected)){
+        const precision=button('',()=>{pause();editorSection='clip';editorOpen=true;settingsOpen=true;precisionOpen=true;render();root.querySelector('[data-focus="trim-tab"]')?.focus({preventScroll:true});});
+        precision.className='timeline-add-track';precision.dataset.focus='precision';precision.setAttribute('aria-label','精剪画面');precision.title='精剪画面 · 入点、出点及分割';
+        precision.dataset.glyph='scissors';precision.append(node('span','','精剪'));label.replaceChildren(precision);label.classList.add('timeline-label--edit');
+      }
       if(kind!=='picture'&&canEditTrack()){
         const name={captions:'字幕',voice:'旁白',bgm:'配乐',sfx:'音效'}[kind],add=button('',()=>editSheet(kind));add.className='timeline-add-track';add.dataset.addTrack=kind;
         add.setAttribute('aria-label','添加'+name);add.title='添加'+name;add.append(glyph(kind),node('span','',name),node('b','','＋'));label.replaceChildren(add);label.classList.add('timeline-label--edit');row.classList.add('timeline-row--edit');
@@ -597,7 +607,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   // 空格仅在时间轴非表单区域切换播放；按钮和输入保留原生行为。
   root.addEventListener('keydown', e => {
-    if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings')){setSettingsOpen(false,true);return;}
+    if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings,.timeline-editor')){setSettingsOpen(false,true);return;}
     if (e.key !== ' ' && e.key !== 'Spacebar') return;
     if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
     e.preventDefault();

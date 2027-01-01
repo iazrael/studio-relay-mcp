@@ -214,7 +214,7 @@
 
 <section id="timeline" class="timeline" aria-label="时间轴" hidden></section>
 <dialog id="readiness-dialog" class="sb-readiness-dialog" aria-labelledby="readiness-dialog-title">
-  <header><h2 id="readiness-dialog-title">制作进度</h2><button type="button" class="btn" id="readiness-close" aria-label="关闭制作进度" data-glyph="close"></button></header>
+  <header><h2 id="readiness-dialog-title">制作进度</h2><button type="button" class="modal-close" id="readiness-close" aria-label="关闭制作进度" title="关闭制作进度" data-glyph="close"></button></header>
   <div id="readiness-dialog-body"></div>
 </dialog>
 <footer class="sb-statusbar">
@@ -254,7 +254,7 @@
 <p id="add-shot-status" role="status"></p>
 <div class="create-actions"><button type="button" class="btn" id="cancel-add-shot">取消</button><button type="submit" class="btn btn--primary" id="confirm-add-shot">添加到草稿</button></div>
 </form></dialog>
-<dialog id="ref-dialog" aria-labelledby="ref-dialog-title"><header><h2 id="ref-dialog-title">选择项目素材</h2><button class="btn" type="button" id="ref-close">关闭</button></header><input type="search" id="ref-search" placeholder="搜索文件名或路径" aria-label="筛选项目素材"><p id="picker-count" role="status"></p><div id="ref-grid"></div></dialog>
+<dialog id="ref-dialog" aria-labelledby="ref-dialog-title"><header><h2 id="ref-dialog-title">选择项目素材</h2><button class="modal-close" type="button" id="ref-close" aria-label="关闭" title="关闭" data-glyph="close"></button></header><input type="search" id="ref-search" placeholder="搜索文件名或路径" aria-label="筛选项目素材"><p id="picker-count" role="status"></p><div id="ref-grid"></div></dialog>
 <script type="module" src="storyboard.js"></script>
 </body>
 </html>
