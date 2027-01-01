@@ -916,3 +916,43 @@ browserTest('Flow image accepts prompt wording across whitespace differences',()
   imagePage().replace("innerText='rain'","innerText='rain  now'"),'flow_image',{...imageArgs,prompt:'rain\nnow'},async({run})=>{
     assert.deepEqual(await run(),{image_id:'fresh',character:'Ada',model:'Nano Banana 3',path:'fresh.png'});
   },imageConfig));
+
+browserTest('Flow recovery to /edit/<clip_id> preserves projectUrl query params such as ?hl=en',async()=>{
+  const hlProjectUrl=url+'?hl=en';
+  const hlConfig={
+    flow_video:{...nativeConfig.flow_video,projectUrl:hlProjectUrl},
+    flow_trim:{...nativeConfig.flow_trim,projectUrl:hlProjectUrl},
+  };
+  const context=await browser.newContext();
+  try{
+    await context.route('**/project/**',route=>{
+      const reqUrl=new URL(route.request().url());
+      const editMatch=reqUrl.pathname.match(/\/edit\/([^/]+)$/);
+      if(editMatch){
+        const isEn=reqUrl.searchParams.get('hl')==='en';
+        const dlAria=isEn?'Download media':'下载媒体内容';
+        const menuText=isEn?'720p Original size':'720p 原始尺寸';
+        return route.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><html><body>
+          <div class="prompt-text">clay hook animation [reference tag-hl, do not display]</div>
+          <button aria-label="${dlAria}" id="dl">Download</button>
+          <div id="menu" style="display:none"><div role="menuitem" id="orig">${menuText}</div></div>
+          <script>dl.onclick=()=>{menu.style.display='block';};</script>
+        </body></html>`});
+      }
+      return route.fulfill({contentType:'text/html; charset=utf-8',body:'<!doctype html><html><body>project</body></html>'});
+    });
+    const page=await context.newPage();
+    await page.goto(hlProjectUrl);
+    const input={...nativeArgs,track_result:true};
+    const plan=flowPlan(hlConfig,'flow_video',input),r=flowRecipe(hlConfig,'flow_video',input,plan);
+    const out=await runFlow({
+      page,r,kind:'flow_video',args:input,plan,
+      stage:()=>{},markSubmitted:()=>{},protect:()=>{},
+      saveVideo:async action=>{await action.click();return {path:'recovered.mp4'};},
+      signal:new AbortController().signal,
+      recovery:{clip_id:'clip-hl',resolution:'720p',tag:'tag-hl',before:[]},
+    });
+    assert.deepEqual(out,{clip_id:'clip-hl',model:input.model,path:'recovered.mp4'});
+    assert.equal(page.url(),url+'/edit/clip-hl?hl=en');
+  } finally {await context.close();}
+});

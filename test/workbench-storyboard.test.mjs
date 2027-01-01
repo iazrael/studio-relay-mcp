@@ -400,3 +400,22 @@ test('projectId 非法：直接拒绝', () => {
   assert.throws(() => buildStoryboard({projectId: ''}), /projectId/);
   assert.throws(() => buildStoryboard({projectId: 42}), /projectId/);
 });
+
+test('flow 首尾帧参考：完整收集 start_frame 与 end_frame，保持起止顺序并对共享帧去重', () => {
+  const draft = {shots: [
+    {id: 's1', source: 'assets/s1.mp4', start: 0, end: 4},
+    {id: 's2', source: 'assets/s2.mp4', start: 4, end: 8},
+    {id: 's3', source: 'assets/s3.mp4', start: 8, end: 12},
+  ]};
+  const project = {shots: [
+    {id: 's1', source: 'assets/s1.mp4', start: 0, end: 4, flow: {start_frame: 'assets/i01.jpg', end_frame: 'assets/i01_end.jpg'}},
+    {id: 's2', source: 'assets/s2.mp4', start: 4, end: 8, flow: {end_frame: 'assets/i02_end.jpg'}},
+    {id: 's3', source: 'assets/s3.mp4', start: 8, end: 12, flow: {start_frame: 'assets/same.jpg', end_frame: 'assets/same.jpg'}},
+  ]};
+  const result = buildStoryboard({projectId: 'p1', draft, project});
+  assert.deepEqual(result.shots.map(s => s.referenceIds), [
+    ['assets/i01.jpg', 'assets/i01_end.jpg'],
+    ['assets/i02_end.jpg'],
+    ['assets/same.jpg'],
+  ]);
+});
