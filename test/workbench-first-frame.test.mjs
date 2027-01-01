@@ -28,13 +28,14 @@ async function fixture(t){
  const path=id=>'/shots/'+shotId(id)+'/first-frame';
  f.get=async(id='a')=>{const r=await f.request(path(id));assert.equal(r.status,200);return r.json();};
  f.post=(body,id='a')=>f.request(path(id),body);
+ f.media=id=>fetch(origin+'/media/'+id);
  f.draft=async()=> (await f.request('/storyboard-draft')).json();
  f.save=async fn=>{const d=await f.draft();fn(d.draft);return f.request('/storyboard-draft',{baseRevision:d.version,doc:d.draft},'PUT');};
  f.complete=async id=>{const bytes=pic(140),path=join(studio,'outputs',id+'.png');await writeFile(path,bytes);Object.assign(rows.get(id),{state:'complete',result:JSON.stringify({path,format:'png',bytes:bytes.length,sha256:sha(bytes),browserResult:{imageKey:sha(bytes)}})});return {bytes,path};};
  return f;
 }
 test('预览不消费独立首帧提示词，确认一次；重启只读、可信图收录及原镜绑定',async t=>{
- const f=await fixture(t),s=await f.get();assert.equal(s.preview.prompt,'镜头运动');assert.equal(f.calls.length,0);
+ const f=await fixture(t),s=await f.get();assert.equal(s.preview.prompt,'镜头运动');assert.equal(f.calls.length,0);assert.ok(!(await readdir(f.dir)).includes('.workbench-first-frames'));
  const ref=s.referenceOptions.find(a=>a.name==='reference.png');
  const settings={prompt:'静态视觉首帧',referenceIds:[ref.id]};
  const pv=await f.post({action:'preview',settings});assert.equal(pv.status,200);const {preview}=await pv.json();
@@ -52,6 +53,7 @@ test('预览不消费独立首帧提示词，确认一次；重启只读、可�
  assert.equal((await f.post(collect,'b')).status,409);
  const corrupted=Buffer.from(bytes);corrupted[corrupted.length-1]^=1;await writeFile(path,corrupted);assert.equal((await f.post(collect)).status,409);await writeFile(path,bytes);
  const resp=await f.post(collect);assert.equal(resp.status,200,await resp.text());const {asset}=await (await f.post(collect)).json();assert.equal(asset.sha256,sha(bytes));assert.equal(asset.width,64);assert.equal(asset.height,96);
+ const media=await f.media(asset.id);assert.equal(media.status,200);assert.deepEqual(Buffer.from(await media.arrayBuffer()),bytes);
  assert.equal((await f.draft()).draft.shots[0].source,null);
  assert.equal((await f.save(d=>d.shots[1].source=asset.source)).status,400);
  assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,200);
@@ -133,13 +135,16 @@ test('真实 queue double 保留普通 draw 元数据，专用首帧下载SHA；
 });
 test('实际 queue 的打开失败无点击为 blocked；生成点击后断线为 uncertain，不能再派发',async t=>{
  const f=await fixture(t),{JobQueue}=await import('../src/queue.mjs'),{launchDouble}=await import('./double.mjs');
+ await writeFile(join(f.dir,'assets/continuous.png'),pic(21));await writeFile(join(f.dir,'assets/tail.png'),pic(22));
+ assert.equal((await f.save(d=>{d.shots[0].source='assets/continuous.png';d.shots[0].referenceIds=['assets/tail.png'];})).status,200);
+ const baseline=(await f.draft()).draft.shots[0];
  let failOpen=true;
  const q=new JobQueue(f.studio,config,home=>failOpen?Promise.reject(Error('fixture open failed')):launchDouble(home));f.queue=q;
  try{
    const p=(await f.get()).preview;assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest})).status,200);
    await q.worker;assert.equal(q.db.get(p.requestId).state,'blocked');
    assert.equal(await readFile(join(f.studio,'clicks.jsonl'),'utf8').catch(e=>e.code==='ENOENT'?'':Promise.reject(e)),'');
-   assert.equal((await f.get()).records[0].state,'blocked');
+   assert.equal((await f.get()).records[0].state,'blocked');assert.deepEqual((await f.draft()).draft.shots[0],baseline);
    failOpen=false;
    const settings={prompt:'DISCONNECT_AFTER_CLICK',referenceIds:[]},n=(await(await f.post({action:'preview',settings})).json()).preview;
    assert.ok(n);assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
@@ -147,6 +152,38 @@ test('实际 queue 的打开失败无点击为 blocked；生成点击后断线�
    const view=await f.get();assert.equal(view.preview,null);assert.equal(view.records.find(r=>r.requestId===n.requestId).state,'uncertain');
    assert.equal((await f.post({action:'abandon',confirmed:true,requestId:n.requestId})).status,409);
    assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
-   assert.equal((await readFile(join(f.studio,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);
+   assert.equal((await readFile(join(f.studio,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);assert.deepEqual((await f.draft()).draft.shots[0],baseline);
  }finally{await q.close();}
+});
+test('合法首帧进入真实成片；原素材被换内容后禁止导出和对外播放',async t=>{
+ const f=await fixture(t),{preview}=await f.get();
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:preview.digest})).status,200);
+ await f.complete(preview.requestId);
+ const resp=await f.post({action:'collect',confirmed:true,requestId:preview.requestId});const {asset}=await resp.json();assert.equal(resp.status,200);
+ assert.equal((await f.save(d=>{d.shots[0].source=asset.source;d.shots[1].source='assets/reference.png';})).status,200);
+ const {exportTimeline,prepareRender}=await import('../tools/workbench-render.mjs');
+ const snapshot=await f.draft(),options={revision:snapshot.version,doc:snapshot.draft,sources:snapshot.sources};
+ const out=await exportTimeline(f.root,f.projectId,options);assert.equal(out.duration,6);assert.equal(out.frames,144);
+ const before=await readFile(join(f.root,f.projectId,out.file));
+ await writeFile(join(f.dir,asset.source),pic(199));
+ assert.equal((await f.media(asset.id)).status,404);
+ await assert.rejects(prepareRender(f.root,f.projectId,options),e=>e.code==='LOCAL_RENDER_CONFLICT');
+ const assets=await(await f.request('/assets')).json();assert.ok(!assets.assets.some(a=>a.id===asset.id));
+ assert.deepEqual(await readFile(join(f.root,f.projectId,out.file)),before);
+});
+test('未核对的同镜 Flow 不容另起首帧，现有连续帧及视频配置不动',async t=>{
+ const f=await fixture(t);
+ assert.equal((await f.save(d=>d.shots[0].source='assets/reference.png')).status,200);
+ const {version,draft,sources}=await f.draft(),shot=draft.shots[0],input={projectId:f.projectId,shotId:shot.id,revision:version,sources,args:{prompt:'连续视频',model:'Veo',aspect_ratio:'9:16',duration_seconds:3},frames:{},flowProject:'fixture'};
+ const inputDigest=sha(JSON.stringify(input)),digest=sha(JSON.stringify({rootReal:f.root,inputDigest})),id='wb-flow-'+digest,args={request_id:id,...input.args};
+ const entry={format:1,projectId:f.projectId,shotId:shot.id,revision:version,requestId:id,digest,inputDigest,inputs:input,args,argsDigest:sha(JSON.stringify(args)),createdAt:new Date().toISOString()};
+ await mkdir(join(f.dir,'workbench-generations'));await writeFile(join(f.dir,'workbench-generations',id+'.json'),JSON.stringify(entry));
+ const before=await f.get();assert.equal(before.preview,null);assert.match(before.reason,/视频任务/);
+ for(const state of ['submitted','uncertain','download_queued']){
+   f.rows.set(id,{id,kind:'flow_video',args:JSON.stringify(args),state});
+   assert.equal((await f.get()).preview,null);assert.equal(f.calls.length,0);
+ }
+ f.rows.get(id).state='blocked';
+ assert.ok((await f.get()).preview);assert.deepEqual((await f.draft()).draft.shots[0],shot);
+ assert.equal(f.calls.length,0);
 });

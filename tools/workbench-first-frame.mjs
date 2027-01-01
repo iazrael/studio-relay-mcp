@@ -120,7 +120,7 @@ async function verifyImage(bytes,format){
   }catch(e){if(e instanceof Problem)throw e;fail('首帧图像无法完整解码。');}
   finally{await rm(tmp,{recursive:true,force:true});}
 }
-const images=assets=>assets.filter(a=>a.kind==='image'&&a.path.startsWith('制作/assets/')&&imageExtension(a.path)&&a.id.length<=512);
+const images=assets=>assets.filter(a=>a.kind==='image'&&a.path.startsWith('制作/assets/')&&imageExtension(a.path)&&a.id.length<=512&&a.bytes>0&&a.bytes<=20*1024*1024);
 async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,referenceOptions}){
   const shot=currentShot(snapshot,shotId);
   if(!live(queue))fail('本地 AI Studio 执行服务未连接；可导入本机素材。',503);
@@ -137,6 +137,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
     const bytes=await safeBytes(dir,source,20*1024*1024);
     if(!bytes?.length)fail('参考图缺失、过大或路径不安全。');
     const value=sha(bytes);
+    if(filePattern.test(basename(source))&&(await firstFramePin(dir,projectId,source))?.sha256!==value)fail('生成参考图与原生图回执不一致。');
     if(refs.some(x=>x.sha256===value))fail('参考图重复。');
     refs.push({source,sha256:value,name:value+'.'+format,bytes});
   }
@@ -158,7 +159,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
   return {r,confirmation,refs,model};
 }
 async function canSubmitFlow(dir,projectId,shotId,queue){
-  for(const r of await generationRecords(dir,projectId)){
+  for(const r of await generationRecords(dir,projectId,{strict:true})){
     if(r.shotId!==shotId)continue;
     const j=queue?.db?.get(r.requestId);
     if(!j||j.kind!=='flow_video'||j.args!==JSON.stringify(r.args)||!terminal.has(j.state))fail('该镜头有未核对的视频任务，请先在任务中心处理。');
@@ -177,6 +178,8 @@ async function collect(dir,r,queue,recheck){
   const asset=assetOf(r.input.projectId,pin);
   if(asset.id.length>512)fail('项目名过长，无法生成可用素材编号。');
   await recheck();
+  const current=jobFor(queue,r);
+  if(current?.state!=='complete'||current.result!==row.result)fail('收录期间原任务回执变化，请重新核对。');
   await safeDir(dir,'assets');
   await once(dir,ledger+'/'+r.requestId+'.receipt',Buffer.from(JSON.stringify(pin)));
   await once(dir,asset.source,bytes);
