@@ -121,7 +121,20 @@ async function matrix(label,selector){
    return {page:document.documentElement.scrollWidth,viewport:document.documentElement.clientWidth,controls,dialog:b?[b.left,b.top,b.right,b.bottom]:null};
   },selector);
   const issues=[];
-  if(r.page>r.viewport+1)issues.push('page overflow');
+  if(r.page>r.viewport+1){
+   issues.push('page overflow');
+   // Diagnostic only, on an already failing layout; preserve all acceptance gates.
+   const overflow=await page.evaluate(()=>{
+    const root=document.documentElement,limit=root.clientWidth,box=e=>{const b=e.getBoundingClientRect();return [b.left+scrollX,b.top+scrollY,b.right+scrollX,b.bottom+scrollY];};
+    const describe=e=>{
+     const s=getComputedStyle(e),b=box(e);
+     return {tag:e.tagName,id:e.id,classes:e.className?.baseVal??e.className,box:b,scrollWidth:e.scrollWidth,offsetWidth:e.offsetWidth,clientWidth:e.clientWidth,position:s.position,display:s.display,overflow:s.overflowX,boxSizing:s.boxSizing,width:s.width,minWidth:s.minWidth,maxWidth:s.maxWidth,margin:[s.marginLeft,s.marginRight],padding:[s.paddingLeft,s.paddingRight],font:s.font,clip:s.clipPath,contain:s.contain,visibility:s.visibility};
+    };
+    const offenders=[...document.querySelectorAll('*')].filter(e=>{const [x,y,right,bottom]=box(e);if(right===x&&bottom===y)return false;return right>limit+1||x<-1||e.scrollWidth>e.clientWidth+1;}).map(e=>({...describe(e),ancestors:[...function*(p){while(p){yield p;p=p.parentElement;}}(e.parentElement)].map(describe).map(({tag,id,classes,box,position,overflow,clip,contain})=>({tag,id,classes,box,position,overflow,clip,contain}))}));
+    return {viewport:{innerWidth,innerHeight,scrollX,scrollY,rootWidth:limit,rootScroll:root.scrollWidth,vv:visualViewport?{width:visualViewport.width,height:visualViewport.height,scale:visualViewport.scale,offsetLeft:visualViewport.offsetLeft,offsetTop:visualViewport.offsetTop}:null},root:describe(root),body:describe(document.body),children:[...document.body.children].map(describe),offenders};
+   });
+   console.error('LAYOUT_OVERFLOW '+label+' '+width+' '+JSON.stringify(overflow));
+  }
   if(!r.controls.length)issues.push('no visible controls');
   if(r.controls.some(c=>!c.name))issues.push('unlabeled controls');
   if(width<1440&&r.controls.some(c=>c.rect[2]<43.5||c.rect[3]<43.5))issues.push('touch target <44px: '+JSON.stringify(r.controls.filter(c=>c.rect[2]<43.5||c.rect[3]<43.5)));
