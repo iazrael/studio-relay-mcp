@@ -14,7 +14,7 @@ import tempfile
 import unicodedata
 
 
-WATERMARK_CONFIG = Path(os.environ.get('WORKBENCH_PROJECTS_ROOT', 'projects')).resolve() / 'watermarks.json'
+WATERMARK_CONFIG = Path(os.environ.get('STUDIO_WORKBENCH_PROJECTS_ROOT', str(Path(__file__).resolve().parents[3] / 'projects'))).resolve() / 'watermarks.json'
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}

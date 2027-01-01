@@ -170,4 +170,5 @@ export async function main() {
   } finally { await client.close(); }
 }
 
-if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) await main();
+const entry=process.argv[1];
+if(import.meta.main ?? (entry && existsSync(entry) && realpathSync(entry)===fileURLToPath(import.meta.url))) await main();
