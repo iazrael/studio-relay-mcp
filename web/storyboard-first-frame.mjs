@@ -16,10 +16,10 @@ function imageUrl(url){
 }
 const leaf=path=>String(path??'').split('/').at(-1);
 const optionNames={aspect_ratio:'画幅',aspectRatio:'画幅',quality:'质量',resolution:'分辨率',size:'尺寸',count:'数量',n:'数量'};
-export function createFirstFramePanel(host,{shot,projectId,revision,api,canGenerate,reason,onCollected,onUse,currentAsset,refreshHost,onBusy=()=>{}}){
+export function createFirstFramePanel(host,{shot,projectId,revision,api,canGenerate,reason,onCollected,onUse,currentAsset,refreshHost,onMutating=()=>{}}){
   const href=`/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shot.id)}/first-frame`;
   const settings={prompt:shot.prompt??'',referenceIds:[]};
-  let data=null,ticket=0,busy=false,disposed=false,status='',checked=null,refsExpanded=false,refTerm='',refScroll=0,editing=true;
+  let data=null,ticket=0,busy=false,mutating=false,disposed=false,status='',checked=null,refsExpanded=false,refTerm='',refScroll=0,editing=true;
   let savedKey=fingerprint(settings);
   const unsent=()=>fingerprint(settings)!==savedKey;
   const confirmDiscard=()=>!unsent()||window.confirm('放弃本次尚未提交的首帧描述和参考图？');
@@ -43,7 +43,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
   function note(){
     const why=!canGenerate()?reason():'';
     statusLine.textContent=[why,status,editing?data?.reason:null].filter((value,index,all)=>value&&all.indexOf(value)===index).join(' · ');
-    refresh.disabled=busy;host.setAttribute('aria-busy',String(busy));onBusy(busy);
+    refresh.disabled=busy;host.setAttribute('aria-busy',String(busy));onMutating(mutating);
   }
   function paintFields(){
     form.replaceChildren();
@@ -184,7 +184,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
         const result=el('div','first-frame-result'),img=el('img');img.alt='已收录的首帧候选 · '+row.asset.name;
         const use=action(historical?'历史候选 · 不可绑定':'用作首帧',async()=>{
           if(historical||busy||!canGenerate()||!confirmDiscard())return;
-          busy=true;status='正在核对已收录图片…';paintAll();
+          busy=mutating=true;status='正在核对已收录图片…';paintAll();
           try{
             const latest=await api(href);if(disposed)return;data=latest;
             const proof=latest.records?.find(r=>r.requestId===row.requestId);
@@ -194,7 +194,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
             if(await onUse(proof.asset))return;status='镜头或素材已变化，请重读后再选择。';
           }
           catch(err){status=err.message;}
-          finally{if(!disposed){busy=false;paintAll();}}
+          finally{if(!disposed){busy=mutating=false;paintAll();}}
         },'check',!historical);
         use.disabled=true;
         const url=imageUrl(row.asset.url);
@@ -236,7 +236,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
   }
   async function mutate(payload){
     if(disposed||busy||!canGenerate())return;
-    const seq=++ticket;busy=true;checked=null;
+    const seq=++ticket;busy=mutating=true;checked=null;
     status=payload.action==='submit'?'正在登记原任务…':payload.action==='collect'?'正在验证并收录图片…':'正在放弃原编号…';paintAll();
     try{
       const value=await send(payload);if(disposed||seq!==ticket)return;
@@ -244,7 +244,17 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
       status=payload.action==='collect'?'已收录 · 请选择首帧':payload.action==='submit'?'已登记原任务。':'已放弃原编号。';editing=false;host.parentElement.scrollTop=0;
       if(value.asset)await onCollected(value.asset);
     }catch(err){if(!disposed&&seq===ticket)status=err.message+'。请刷新原任务，勿重复提交。';}
-    finally{if(!disposed&&seq===ticket){busy=false;await load(true);}}
+    finally{if(!disposed&&seq===ticket){busy=mutating=false;await load(true);}}
   }
-  return {open(){refresh.hidden=false;if(!data&&!busy)void load();else{checked=null;paintAll();}},close(){refresh.hidden=true;checked=null;},isBusy:()=>busy,confirmDiscard,dispose(){disposed=true;ticket++;window.removeEventListener('beforeunload',beforeUnload);}};
+  return {
+    open(){refresh.hidden=false;if(!data&&!busy)void load();else{checked=null;paintAll();}},
+    close(){
+      refresh.hidden=true;checked=null;
+      // Read-only work can outlive the visible tab, but must not update the
+      // next visit or supply a stale confirmation. Re-read on return.
+      if(busy&&!mutating){++ticket;busy=false;data=null;status='';paintAll();}
+    },
+    isMutating:()=>mutating,confirmDiscard,
+    dispose(){disposed=true;ticket++;window.removeEventListener('beforeunload',beforeUnload);}
+  };
 }
