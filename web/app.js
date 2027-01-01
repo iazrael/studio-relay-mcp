@@ -189,6 +189,8 @@ function setProjectWriteState(writable, note) {
   state.writable = writable;
   const label=$('#project-write-note');
   label.textContent=note;label.dataset.writable=String(writable);
+  const badge=$('#mobile-project-mode');badge.hidden=writable;badge.title=note;
+  badge.textContent=note.includes('未确认')?'权限待确认':note.includes('正在读取')?'读取中':'只读';
   $('#create-project').hidden = !writable;
   $('#import-assets').hidden = !writable || !state.projectId;
 }
@@ -904,6 +906,7 @@ function syncNativeLibrary(){
     if(active)$(target).append(node);
     else libraryHome.get(node).after(node);
   }
+  if(active)$('#current-project').after($('#mobile-project-mode'));
   for(const id of ['mobile-library-nav','mobile-library-context','asset-filter-toggle','project-more-toggle'])$('#'+id).hidden=!active;
   placeSegmentedIndicator(false);
 }

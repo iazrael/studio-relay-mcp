@@ -223,6 +223,8 @@ test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛�
   try {
     await page.setViewportSize({width:320,height:640});
     assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    assert.equal(await page.locator('#mobile-project-mode').isVisible(),true);
+    assert.match(await page.locator('#mobile-project-mode').textContent(),/只读/);
     await page.getByRole('button',{name:'搜索与筛选'}).click();
     await page.locator('#asset-filter-dialog[open]').waitFor();
     for(const sel of ['#back-to-projects','#search','#version','#kind-filter [data-kind="image"]']){
