@@ -79,7 +79,7 @@ export function openRenderJobs(api,canExport){
   if(document.getElementById('timeline-render-jobs')?.open)return;
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
   const button=(text,action,glyph)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;if(glyph)b.dataset.glyph=glyph;return b;};
-  const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';
+  const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';dialog.setAttribute('aria-label','本地成片');
   const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close(),'close'));dialog.append(header);
   const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
   const preset=node('select');preset.setAttribute('aria-label','输出规格');
