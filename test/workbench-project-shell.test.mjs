@@ -73,7 +73,11 @@ test('项目上下文、成片、筛选后的预览与手机空工程引导', as
   assert.match(await p.locator('#stage .card').innerText(), /样片.mp4/);
   assert.equal(await p.locator('.card__duration').count(), 0);
   await p.reload();
-  await p.locator('#stage .card').waitFor();
+  // Reload initially paints 12 loading skeleton cards, not the project assets.
+  const outputs = p.locator('#stage .grid:not([data-skeleton="true"]) .card');
+  await outputs.filter({hasText:'样片.mp4'}).waitFor();
+  assert.equal(await outputs.count(), 1, '刷新后仅显示成片，不回退到全部素材');
+  assert.equal(new URL(p.url()).searchParams.get('view'), 'outputs');
   assert.equal(await p.locator('#asset-tabs [aria-pressed=true]').textContent(), '成片');
   await p.locator('#project-tasks').click();
   assert.equal(new URL(p.url()).searchParams.get('project'), sample);
