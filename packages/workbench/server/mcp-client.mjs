@@ -21,30 +21,41 @@ async function privateToken(file){
   }finally{await f.close();}
 }
 export function createMcpClient({url,token,tokenFile}={}){
-  // Pinned stateless HTTP. One request never reconnects and resubmits itself.
-  // Read credentials lazily: editing/export work before MCP's first startup.
+  // Share a pinned client (including its first connection) across concurrent callers.
+  // Retire broken transports without cancelling other in-flight calls. A mutation
+  // that lost its reply is never replayed: only a subsequent call can reconnect.
+  let current,closed=false;
+  async function connect(){
+    const dest=new URL(url??process.env.STUDIO_MCP_URL??'http://127.0.0.1:6889/mcp');
+    if(dest.protocol!=='http:'||dest.hostname!=='127.0.0.1'||dest.username||dest.password||dest.pathname!=='/mcp'||dest.search||dest.hash)throw new McpOffline();
+    const secret=token??process.env.STUDIO_MCP_TOKEN??await privateToken(tokenFile??join(homedir(),'.config/studio-relay/mcp.token'));
+    if(!/^[a-zA-Z0-9_-]{32,256}$/.test(secret))throw new McpOffline();
+    const c=new Client({name:'studio-workbench',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
+    const transport=new StreamableHTTPClientTransport(dest,{requestInit:{headers:{Authorization:'Bearer '+secret}},fetch:(input,init)=>{
+      if(new URL(input instanceof Request?input.url:input).href!==dest.href)throw new McpOffline();
+      return fetch(input,{...init,redirect:'error'});
+    }});
+    try{await c.connect(transport);return c;}
+    catch(e){await c.close().catch(()=>{});throw e;}
+  }
+  const dispose=entry=>entry.disposed??=entry.ready.then(c=>c.close()).catch(()=>{});
   return {
     async call(tool,args={}){
-      let client,reply;
-      try{
-        const dest=new URL(url??process.env.STUDIO_MCP_URL??'http://127.0.0.1:6889/mcp');
-        if(dest.protocol!=='http:'||dest.hostname!=='127.0.0.1'||dest.username||dest.password||dest.pathname!=='/mcp'||dest.search||dest.hash)throw new McpOffline();
-        const secret=token??process.env.STUDIO_MCP_TOKEN??await privateToken(tokenFile??join(homedir(),'.config/studio-relay/mcp.token'));
-        if(!secret||/[\s\x00-\x1f]/.test(secret))throw new McpOffline();
-        client=new Client({name:'studio-workbench',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
-        const transport=new StreamableHTTPClientTransport(dest,{requestInit:{headers:{Authorization:'Bearer '+secret}},fetch:(input,init)=>{
-          if(new URL(input instanceof Request?input.url:input).href!==dest.href)throw new McpOffline();
-          return fetch(input,{...init,redirect:'error'});
-        }});
-        await client.connect(transport);
-        reply=await client.callTool({name:tool,arguments:args});
-      }catch{throw new McpOffline();}finally{await client?.close().catch(()=>{});}
+      if(closed)throw new McpOffline();
+      const entry=current??={ready:connect(),users:0};entry.users++;
+      let reply;
+      try{reply=await (await entry.ready).callTool({name:tool,arguments:args});}
+      catch{if(current===entry)current=null;throw new McpOffline();}
+      finally{if(--entry.users===0&&current!==entry)await dispose(entry);}
       const value=reply.structuredContent;
       if(!value||typeof value!=='object')throw new Error('MCP 返回的结果无效。');
       if(reply.isError)throw Object.assign(new Error(value.error??'本地任务操作失败。'),{code:value.code});
       return value;
     },
-    async close(){}
+    async close(){
+      closed=true;const entry=current;current=null;
+      if(entry&&!entry.users)await dispose(entry);
+    }
   };
 }
 export async function generationReady(mcp,platform){
@@ -61,7 +72,7 @@ export async function getJob(mcp,id){
 export async function stageImage(mcp,bytes,format,requestedName){
   if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>20*CHUNK||!['png','jpg','webp'].includes(format))throw Error('引用图片无效。');
   const sha256=hash(bytes),name=requestedName??(sha256+'.'+format);
-  if(typeof name!=='string'||name.length>200||name.startsWith('.')||/[\\/\x00-\x1f]/.test(name)||!name.toLowerCase().endsWith('.'+format))throw Error('参考图文件名无效。');
+  if(typeof name!=='string'||name.length>200||name.startsWith('.')||/[\\/\x00-\x1f]/.test(name)||!(name.toLowerCase().endsWith('.'+format)||format==='jpg'&&name.toLowerCase().endsWith('.jpeg')))throw Error('参考图文件名无效。');
   let offset=0;
   while(offset<bytes.length){
     const end=Math.min(bytes.length,offset+CHUNK);
