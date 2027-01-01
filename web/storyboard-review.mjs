@@ -41,7 +41,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     if(!pick(aId))aId=items[0].candidateId;
     if(!pick(bId)||bId===aId)bId=items.find(x=>x.candidateId!==aId)?.candidateId??aId;
     const cards=el('div',undefined,'sb-review__pair'),players=[],sides=[];
-    const mobile=matchMedia('(max-width: 600px)');let visibleSide=items.length>1?reviewSide:'A';
+    const mobile=matchMedia('(max-width:600px),(max-height:500px) and (orientation:landscape)');let visibleSide=items.length>1?reviewSide:'A';
     let syncFocus=()=>{},clearMark=()=>{};
     const selectionControls=[];
     const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
@@ -111,11 +111,15 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     const form=el('div',undefined,'sb-review__form'),target=el('select');
     target.setAttribute('aria-label','审片对象');
     for(const {side,m} of sides){const opt=el('option',side+' · '+labelFor(m));opt.value=side;opt.selected=side===reviewSide;target.append(opt);}
-    const targetLabel=el('label','审片对象');
+    const targetLabel=el('label','审片对象'),targetValue=el('output',undefined,'sb-review__target');
     targetLabel.append(target);
     selectionControls.push(target);
     syncFocus=side=>{
       pause();if(reviewSide!==side)clearMark();reviewSide=side;target.value=side;
+      const active=sides.find(x=>x.side===side);
+      targetValue.textContent=active?side+' · '+labelFor(active.m):'';
+      if(mobile.matches){if(target.parentElement===targetLabel)target.replaceWith(targetValue);else if(targetValue.parentElement!==targetLabel)targetLabel.append(targetValue);}
+      else if(targetValue.parentElement===targetLabel)targetValue.replaceWith(target);
       visibleSide=side;cards.dataset.visibleSide=side;cards.dataset.reviewSide=side;
       seek(time);
       for(const button of selectionControls.filter(n=>n.matches('button')))button.setAttribute('aria-pressed',String(button.textContent===side));
@@ -143,7 +147,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       else if(message.textContent==='先保存当前草稿，再记录审片意见。')message.textContent='';
     };
     async function submit(status){
-      const live=getContext(),m=sides.find(s=>s.side===target.value)?.m;
+      const live=getContext(),m=sides.find(s=>s.side===reviewSide)?.m;
       if(pending||!m||!live?.canWrite||live.shotId!==context?.shotId||view.version!==live.revision)return;
       if(status==='changes'&&!note.value.trim()){message.textContent='请填写具体修改意见。';note.focus();return;}
       pause();const seq=epoch;

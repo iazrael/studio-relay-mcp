@@ -121,7 +121,20 @@ async function matrix(label,selector){
    return {page:document.documentElement.scrollWidth,viewport:document.documentElement.clientWidth,controls,dialog:b?[b.left,b.top,b.right,b.bottom]:null};
   },selector);
   const issues=[];
-  if(r.page>r.viewport+1)issues.push('page overflow');
+  if(r.page>r.viewport+1){
+   issues.push('page overflow');
+   // Diagnostic only, on an already failing layout; preserve all acceptance gates.
+   const overflow=await page.evaluate(()=>{
+    const root=document.documentElement,limit=root.clientWidth,box=e=>{const b=e.getBoundingClientRect();return [b.left+scrollX,b.top+scrollY,b.right+scrollX,b.bottom+scrollY];};
+    const describe=e=>{
+     const s=getComputedStyle(e),b=box(e);
+     return {tag:e.tagName,id:e.id,classes:e.className?.baseVal??e.className,box:b,scrollWidth:e.scrollWidth,offsetWidth:e.offsetWidth,clientWidth:e.clientWidth,position:s.position,display:s.display,overflow:s.overflowX,boxSizing:s.boxSizing,width:s.width,minWidth:s.minWidth,maxWidth:s.maxWidth,margin:[s.marginLeft,s.marginRight],padding:[s.paddingLeft,s.paddingRight],font:s.font,clip:s.clipPath,contain:s.contain,visibility:s.visibility};
+    };
+    const offenders=[...document.querySelectorAll('*')].filter(e=>{const [x,y,right,bottom]=box(e);if(right===x&&bottom===y)return false;return right>limit+1||x<-1||e.scrollWidth>e.clientWidth+1;}).map(e=>({...describe(e),ancestors:[...function*(p){while(p){yield p;p=p.parentElement;}}(e.parentElement)].map(describe).map(({tag,id,classes,box,position,overflow,clip,contain})=>({tag,id,classes,box,position,overflow,clip,contain}))}));
+    return {viewport:{innerWidth,innerHeight,scrollX,scrollY,rootWidth:limit,rootScroll:root.scrollWidth,vv:visualViewport?{width:visualViewport.width,height:visualViewport.height,scale:visualViewport.scale,offsetLeft:visualViewport.offsetLeft,offsetTop:visualViewport.offsetTop}:null},root:describe(root),body:describe(document.body),children:[...document.body.children].map(describe),offenders};
+   });
+   console.error('LAYOUT_OVERFLOW '+label+' '+width+' '+JSON.stringify(overflow));
+  }
   if(!r.controls.length)issues.push('no visible controls');
   if(r.controls.some(c=>!c.name))issues.push('unlabeled controls');
   if(width<1440&&r.controls.some(c=>c.rect[2]<43.5||c.rect[3]<43.5))issues.push('touch target <44px: '+JSON.stringify(r.controls.filter(c=>c.rect[2]<43.5||c.rect[3]<43.5)));
@@ -141,8 +154,25 @@ async function cleanRead(){
  assert.deepEqual(tree(projectDir),before,'GET must not create or mutate a project record');assert.equal(submitCalls,spent);return {readiness:a.body,reviews:b.body};
 }
 async function backToShots(){
- const close=page.locator('.timeline-close');if(await close.isVisible())await close.click();
- if(await page.locator('#back-to-list').isVisible())await page.locator('#back-to-list').click();
+ // The initial HTML contains a return button before the responsive stylesheet
+ // or project snapshot is loaded. Wait for the rendered list (empty or filled)
+ // before deciding which navigation action a user would actually see.
+ await page.locator('#shot-list > li').first().waitFor({state:'attached'});
+ const timeline=page.locator('#timeline');
+ if(await timeline.isVisible()){
+  await page.locator('.timeline-close').click();
+  await timeline.waitFor({state:'hidden'});
+ }
+ const {compact,view}=await page.evaluate(()=>({compact:matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)').matches,view:document.body.dataset.view}));
+ if(compact){
+  assert.ok(view==='list'||view==='detail','unexpected mobile workspace state: '+view);
+  if(view==='detail'){
+   await page.locator('#back-to-list').click();
+   await page.waitForFunction(()=>document.body.dataset.view==='list');
+  }
+  assert.equal(await page.locator('.sb-detail').isVisible(),false,'mobile return must hide the detail');
+ }
+ await page.locator('.sb-list').waitFor({state:'visible'});
 }
 async function selectShot(shot){await backToShots();await page.locator('#shot-list button[data-id="'+shot+'"]').click();}
 async function preparePlan(){
@@ -220,7 +250,11 @@ try{
   await page.goto(origin+'/');await page.getByRole('button',{name:id,exact:true}).click();
   const chooser=page.waitForEvent('filechooser');await page.locator('#import-assets').click();await(await chooser).setFiles([media.red,media.blue,media.green]);
   for(const p of [media.red,media.blue,media.green]){const n='assets/'+basename(p);await page.locator('.card').filter({hasText:basename(p)}).waitFor();originals.set(n,fileSha(join(projectDir,n)));assert.equal(originals.get(n),fileSha(p));}
-  await page.locator('#storyboard-link').click();await bind(shots[0],basename(media.red),true);await bind(shots[2],basename(media.green));let d=await save();
+  await page.locator('#storyboard-link').click();
+  await page.locator('#shot-list button[data-id]').first().waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-view'),'list','fresh project navigation starts on the shot list');
+  assert.equal(await page.locator('#back-to-list').isVisible(),false,'fresh project list needs no return action');
+  await bind(shots[0],basename(media.red),true);await bind(shots[2],basename(media.green));let d=await save();
   assert.equal(d.shots[1].source,null);assert.equal(d.shots[2].source,'assets/'+basename(media.green));
   await openTimeline();assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'12');
   for(const path of ['/renders/preflight','/renders','/export']){const r=await request(apiBase+path,{baseRevision:revision,preset:'standard'});assert.ok(r.status>=400,'missing source accepted: '+path);}
@@ -252,7 +286,7 @@ try{
   assert.ok(!(await panel.locator('[data-side="A"]').isVisible())&&await panel.locator('[data-side="B"]').isVisible(),'mobile must not show two tiny videos');
   // Switching visible footage must switch the actual target, not let a user
   // who just watched B inadvertently judge hidden A.
-  assert.equal(await panel.getByLabel('审片对象',{exact:true}).inputValue(),'B');
+  if(await panel.locator('.sb-review__target').count())assert.match(await panel.locator('.sb-review__target').textContent(),/^B ·/);else assert.equal(await panel.getByLabel('审片对象',{exact:true}).inputValue(),'B');
   await snap('review-B');
   await matrix('review-ab','#shot-review button,#shot-review select,#shot-review summary');
   await page.setViewportSize({width:393,height:852});
@@ -262,7 +296,7 @@ try{
   reviewInput=rejected.request;assert.equal(reviewInput.candidateId,candidate.id);assert.ok(Math.abs(reviewInput.time-t)<.15);assert.equal(reviewInput.status,'changes');
   let review=(await cleanRead()).reviews;assert.equal(review.history.length,1);assert.equal(review.history[0].status,'changes');assert.equal((await readDraft()).draft.shots[1].adoptedCandidate??null,null);assert.equal((await readDraft()).version,revision);
   assert.equal((await request(apiBase+'/reviews',reviewInput)).status,409,'same head replay must not append');
-  await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
+  await panel.locator('.sb-review__pair').waitFor();if(await panel.getByRole('button',{name:'查看候选 B'}).isVisible())await panel.getByRole('button',{name:'查看候选 B'}).click();else await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
   const readinessRefresh=page.waitForResponse(r=>new URL(r.url()).pathname===apiBase+'/readiness'&&r.request().method()==='GET');
   const approved=await uiResponse(apiBase+'/reviews',()=>panel.getByRole('button',{name:'通过',exact:true}).click());
   const refreshed=await readinessRefresh;assert.ok(refreshed.ok(),'review recording must automatically refresh readiness');
@@ -284,7 +318,7 @@ try{
   }
   assert.equal((await cleanRead()).reviews.history.length,2);
   const panel=page.locator('#shot-review .sb-review');if(!await panel.evaluate(d=>d.open))await panel.locator('summary').first().click();
-  await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
+  await panel.locator('.sb-review__pair').waitFor();if(await panel.getByRole('button',{name:'查看候选 B'}).isVisible())await panel.getByRole('button',{name:'查看候选 B'}).click();else await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
   await uiResponse(apiBase+'/reviews',()=>panel.getByRole('button',{name:'通过',exact:true}).click());
   review=(await cleanRead()).reviews;assert.equal(review.history.length,3);assert.equal(current().status,'approved');
   await snap('review-history');
@@ -299,9 +333,10 @@ try{
   assert.equal(Object.values(progress.counts).reduce((n,v)=>n+v,0),3);
   assert.equal(progress.shots.find(s=>s.shotId===shots[1]).adopted,true);
   assert.ok(!progress.export.blocked,JSON.stringify(progress));
-  const ready=page.locator('#production-readiness');await ready.getByRole('button',{name:'刷新制作进度',exact:true}).click();
+  const ready=page.locator('#production-readiness');if(!await ready.isVisible()){await page.locator('#storyboard-more summary').click();await page.getByRole('button',{name:'制作进度',exact:true}).click();}await ready.getByRole('button',{name:'刷新制作进度',exact:true}).click();
   const adoptedBtn=ready.getByRole('button',{name:/采用 [1-3]/});await adoptedBtn.click();
   await matrix('readiness-filter','#production-readiness button');
+  if(!await ready.isVisible()){await page.locator('#storyboard-more summary').click();await page.getByRole('button',{name:'制作进度',exact:true}).click();}
   const target=ready.getByRole('button',{name:/镜头 2/});await target.click();
   await page.waitForFunction(()=>document.querySelector('#detail-title')?.textContent.trim()==='镜头 2');
   await openTimeline();

@@ -227,7 +227,7 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   await page.screenshot({path: '/tmp/workbench-timeline-mute-desktop.png'});
 
   // ── 8 · 收起再展开：本页会话内保留；重载后还原（不持久化） ──
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#timeline').waitFor({state: 'hidden'});
   await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();
@@ -254,11 +254,17 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
 
   // ── 9 · 手机 390×844：按钮可见可点 ──
   await page.setViewportSize({width: 390, height: 844});
+  const settings=page.getByRole('button',{name:'缩放与监听',exact:true});
+  assert.equal(await settings.getAttribute('aria-expanded'),'false');
+  await settings.click();
   await page.screenshot({path: '/tmp/workbench-timeline-mute-mobile.png'});
   const box = await muteButton(page, 'voice').boundingBox();
-  assert.ok(box && box.x >= 0 && box.x + box.width <= 390 + 1, `静音按钮应在 390 视口内（${JSON.stringify(box)}）`);
+  assert.ok(box && box.x >= 0 && box.y>=0 && box.y+box.height<=844 && box.width>=44 && box.height>=44 && box.x + box.width <= 390 + 1, `静音按钮应在 390 视口内（${JSON.stringify(box)}）`);
   await muteButton(page, 'voice').click();
   assert.equal(await muteButton(page, 'voice').getAttribute('aria-pressed'), 'true', '手机上应可点静音');
+  await page.keyboard.press('Escape');
+  assert.equal(await settings.getAttribute('aria-expanded'),'false');
+  assert.equal(await settings.evaluate(e=>e===document.activeElement),true);
 });
 
 test('静音按钮边界：无音轨禁用、片尾重播保留静音、只有配音时配乐按钮禁用', async t => {

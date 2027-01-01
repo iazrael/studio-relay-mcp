@@ -50,7 +50,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight');
   assert.equal(await page.getByRole('slider', {name:'播放头'}).getAttribute('aria-valuenow'), '2');
   await page.keyboard.press('Home');
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#f-prompt').fill('保留输入');
   await showTimeline(page);
   await page.locator('.timeline-picture .timeline-clip').nth(1).click();
@@ -60,7 +60,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   await page.screenshot({path:'/tmp/workbench-timeline-desktop.png'});
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:'/tmp/workbench-timeline-mobile.png'});
-  await page.locator('#timeline button', {hasText:'收起'}).click();
+  await page.locator('.timeline-close').click();
   assert.equal(await page.locator('#f-prompt').inputValue(),'保留输入');
   await page.setViewportSize({width:1440,height:900});
   page.once('dialog', dialog => dialog.accept());

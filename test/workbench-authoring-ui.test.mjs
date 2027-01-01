@@ -69,7 +69,7 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio[data-clip-id]')].filter(a=>!a.paused&&a.currentTime>0).length===2);
   const times=await page.locator('.timeline-preview audio').evaluateAll(ns=>ns.map(n=>n.currentTime).sort((a,b)=>a-b));
   assert.ok(Math.abs(times[1]-times[0]-.3)<.1);
-  await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
+  await button(page,'缩放与监听').click();await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
   assert.equal(await page.locator('.timeline-preview audio[data-clip-id]').evaluateAll(ns=>ns.filter(a=>a.muted).length),2);
   await button(page.getByRole('dialog',{name:'轨道监听'}),'关闭').click();
   await button(page,'收起').click();assert.equal(await page.locator('.timeline-preview audio').count(),0);

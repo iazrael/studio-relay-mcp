@@ -357,16 +357,21 @@ async function loadDetail(id, { silent = false } = {}) {
 /* ── 元信息条：来源与时效 ─────────────────────────────── */
 
 function renderMeta() {
-  const box = $('#meta-text');
-  if (state.tasksStatus === 'loading') { box.textContent = '正在读取任务库…'; return; }
-  if (state.tasksStatus === 'error') { box.textContent = '任务库读取失败，可在下方重试。'; return; }
+  const box = $('#meta-text'),status=$('#task-service-state');
+  const setStatus=(text,full,compact=text)=>{
+    status.hidden=!text;status.textContent=text;status.dataset.compact=compact;
+    status.setAttribute('aria-label',full);status.title=full;
+  };
+  if (state.tasksStatus === 'loading') { box.textContent = '正在读取任务库…';setStatus('读取中',box.textContent);return; }
+  if (state.tasksStatus === 'error') { box.textContent = '任务库读取失败，可在下方重试。';setStatus('读取失败',box.textContent);return; }
   const meta = state.meta;
-  if (!meta) { box.textContent = '—'; return; }
+  if (!meta) { box.textContent = '—';setStatus('状态未知','生成服务状态未知');return; }
   const service = meta.serviceRunning
     ? `生成服务运行中（PID ${meta.servicePid}），数据可能随时变化`
     : '生成服务未运行，页面为历史快照';
   const wal = meta.walBytes > 0 ? ' · 有未合并写入' : '';
   box.textContent = meta.serviceRunning ? '生成服务运行中' : '历史快照 · 生成服务未运行';
+  setStatus(meta.serviceRunning?'':'历史快照',box.textContent,'离线');
   $('#service-diagnostics').textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
 
 }
@@ -385,8 +390,10 @@ function renderRecoveryStrip() {
     const chip = el('button', `chip chip--${cls} ui-press`);
     chip.type = 'button';
     chip.setAttribute('aria-pressed', String(state.filter === cls));
+    chip.setAttribute('aria-label',`${CLASS_LABEL[cls]} ${state.classCounts[cls]}`);
+    chip.title=chip.getAttribute('aria-label');
     chip.append(icon(BADGE_ICON[cls]));
-    chip.append(el('span', null, CLASS_LABEL[cls]));
+    const label=el('span','chip__label',CLASS_LABEL[cls]);label.dataset.short=cls==='resubmit'?'待确认':CLASS_LABEL[cls];label.dataset.tiny=cls==='review'?'核对':cls==='download'?'下载失败':'待确认';label.dataset.narrow=cls==='review'?'核对':cls==='download'?'下载':'确认';chip.append(label);
     chip.append(el('span', 'chip__count', String(state.classCounts[cls])));
     chip.addEventListener('click', () => {
       setFilter(state.filter === cls ? 'all' : cls);
@@ -569,10 +576,12 @@ function buildTaskRow(task) {
 
 function renderCount(shown) {
   const box = $('#task-count');
-  if (state.tasksStatus !== 'ready') { box.textContent = ''; return; }
+  updateTaskFilterBadge();
+  if (state.tasksStatus !== 'ready') { box.textContent = '';box.dataset.compact='';return; }
   // 服务端模式：matched 是本次查询的真实匹配总数；本地模式：已加载即全部
   const matched = state.serverMode ? state.total : state.tasks.length;
   box.textContent = shown === matched ? `共 ${matched} 个任务` : `显示 ${shown} / ${matched} 个`;
+  box.title=box.textContent;box.dataset.compact=shown===matched?`共 ${matched}`:`${shown}/${matched}`;
 }
 
 function renderFilterLabels() {
@@ -915,7 +924,7 @@ function renderDetail() {
   pane.replaceChildren();
 
   const bar = el('div', 'detail__bar');
-  const close = el('button', 'btn btn--ghost btn--icon ui-press detail__close');
+  const close = el('button', 'btn btn--ghost btn--icon ui-press detail__close compact-action');
   close.type = 'button';
   close.setAttribute('aria-label', '关闭详情');
   close.append(icon('back'));
@@ -1060,6 +1069,7 @@ $('#task-search').addEventListener('input', (e) => {
 const segmented = $('#state-filter');
 function setFilter(cls) {
   state.filter = cls;
+  updateTaskFilterBadge();
   for (const btn of segmented.querySelectorAll('button')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.class === cls));
   }
@@ -1115,7 +1125,7 @@ $('#scrim').addEventListener('click', () => closeDetail());
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   // 原生 dialog（确认框/放大图）先吃 Esc：只关自己，不连带关掉详情浮层
-  if (actionDialog.open || mediaLightbox.open) return;
+  if (actionDialog.open || mediaLightbox.open || $('#task-filter-dialog').open || $('#task-more-dialog').open) return;
   closeDetail();
 });
 
@@ -1138,6 +1148,7 @@ function renderSseStatus() {
   const chip = $('#sse-status');
   chip.replaceChildren();
   chip.hidden = sseStatus === 'up' || sseStatus === 'off';
+  chip.dataset.status=sseStatus;
   if (sseStatus === 'down') {
     chip.className = 'sse-chip sse-chip--down';
     chip.append(icon('clock'), el('span', null, '实时连接断开，重连中'));
@@ -1145,6 +1156,7 @@ function renderSseStatus() {
     chip.className = 'sse-chip';
     chip.append(el('span', null, '实时通知不可用，可手动刷新'));
   }
+  chip.title=chip.textContent;
 }
 
 function refreshAfterInvalidate() {
@@ -1182,6 +1194,51 @@ function connectEvents() {
   };
 }
 
+const taskMobile=matchMedia('(max-width: 767px), (pointer: coarse) and (max-width: 1024px)');
+const taskFilterDialog=$('#task-filter-dialog'),taskMoreDialog=$('#task-more-dialog');
+const taskHome=new Map();
+const taskMoves=[
+  [$('.topbar__actions'),'.topbar'],[$('#topbar-note'),'#task-more-content'],
+  [$('#task-origin'),'#task-more-content'],[$('.task-meta-group'),'#task-more-content'],[$('#slots-panel'),'#task-more-content'],
+  [$('#recovery-strip'),'.task-context'],[$('#sse-status'),'.task-context'],[$('#task-count'),'.task-context'],
+  [$('#toolbar'),'#task-filter-content'],
+];
+for(const [node] of taskMoves){
+  const marker=document.createComment('desktop-position');node.before(marker);taskHome.set(node,marker);
+}
+function syncNativeTaskShell(){
+  const active=taskMobile.matches;
+  if(document.body.dataset.nativeTasks===String(active))return;
+  if(!active){if(taskFilterDialog.open)taskFilterDialog.close();if(taskMoreDialog.open)taskMoreDialog.close();}
+  document.body.dataset.nativeTasks=String(active);
+  for(const [node,target] of taskMoves){
+    if(active)$(target).append(node);else taskHome.get(node).after(node);
+  }
+  if(active)$('header.topbar').prepend($('.topbar__actions'));
+  $('#task-filter-toggle').hidden=$('#task-more-toggle').hidden=!active;
+  placeSegmentedIndicator(false);
+}
+function updateTaskFilterBadge(){
+  const button=$('#task-filter-toggle');
+  const count=Number(!!state.q.trim())+Number(state.filter!=='all');
+  button.dataset.filterCount=String(count);
+  const badge=button.querySelector('.native-filter-badge');badge.hidden=count===0;badge.textContent=String(count);
+  button.title=count?`任务筛选（${count}项已启用）`:'任务筛选';
+  $('#task-filter-clear').disabled=count===0;
+}
+$('#task-filter-toggle').onclick=()=>{taskFilterDialog.showModal();placeSegmentedIndicator(false);$('#task-search').focus({preventScroll:true});};
+function flushTaskSearch(){
+  clearTimeout(searchTimer);
+  if(state.q!==$('#task-search').value){state.q=$('#task-search').value;updateTaskFilterBadge();scheduleList();}
+}
+$('#task-filter-done').onclick=()=>{flushTaskSearch();taskFilterDialog.close();};
+$('#task-filter-clear').onclick=()=>{clearTimeout(searchTimer);clearFilters();updateTaskFilterBadge();};
+taskFilterDialog.addEventListener('close',flushTaskSearch);
+$('#task-more-toggle').onclick=$('#task-service-state').onclick=()=>taskMoreDialog.showModal();
+$('#task-more-close').onclick=()=>taskMoreDialog.close();
+taskMobile.addEventListener('change',syncNativeTaskShell);
+syncNativeTaskShell();
+
 /* ── 启动 ─────────────────────────────────────────────── */
 
 // 素材反查跳转：/tasks.html?task=<编号> → 用编号做搜索词定位任务并打开详情
@@ -1189,8 +1246,9 @@ const fromProject = new URLSearchParams(location.search).get('project');
 if (fromProject) {
   const back = $('#return-to-project');
   back.href = `/?project=${encodeURIComponent(fromProject)}`;
-  back.textContent = '返回项目';
-  $('#task-origin').textContent = `来自 ${fromProject}`;
+  back.querySelector('span').textContent = '返回项目';
+  back.setAttribute('aria-label','返回项目');
+  const originLabel=$('#task-origin');originLabel.textContent=`来自 ${fromProject}`;originLabel.title=originLabel.textContent;
 }
 const wantedTask = (() => {
   const raw = new URLSearchParams(location.search).get('task');

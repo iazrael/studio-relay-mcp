@@ -89,3 +89,31 @@ jobs:
           name: workbench-phase4
           path: ${{ runner.temp }}/workbench-phase4-evidence
           if-no-files-found: ignore
+
+
+  workbench-phase5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm install --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - run: python -m pip install 'Pillow>=10,<14'
+      - run: mkdir -p "$RUNNER_TEMP/workbench-phase5-evidence"
+      # Local mock generation, local fixtures, real Chromium and native film only.
+      - run: npm run test:workbench-phase5
+        env:
+          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-phase5-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workbench-phase5
+          path: ${{ runner.temp }}/workbench-phase5-evidence
+          if-no-files-found: ignore

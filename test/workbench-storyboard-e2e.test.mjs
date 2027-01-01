@@ -304,7 +304,7 @@ test('无草稿首存改一镜：真实 GET/PUT 落盘，其余镜头与原三�
     await page.click('.sb-shot[data-id="shot-03"]');
     assert.match(await page.locator('#meta').innerText(), /跨镜字幕：清晨的牧场/, '跨镜字幕同时命中两镜');
 
-    if (await page.locator('#timeline').isVisible()) await page.click('#timeline-open');
+    if (await page.locator('#timeline').isVisible()) await page.locator('.timeline-close').click();
     // 媒体映射：来源路径 → 已收录素材的同源 /media/ URL；未收录与解码失败如实展示
     await page.click('.sb-shot[data-id="shot-01"]');
     await page.waitForFunction(() => {
@@ -610,7 +610,7 @@ test('断盘恢复：拔盘时整页说明与重试，接回后从真实文件�
     await waitReady(page);
     assert.match(await page.locator('#dirty').innerText(), /已落盘版本 1/, '接回后草稿恢复');
     await page.click('.sb-shot[data-id="shot-01"]');
-    if (await page.locator('#timeline').isVisible()) await page.click('#timeline-open');
+    if (await page.locator('#timeline').isVisible()) await page.locator('.timeline-close').click();
     await page.waitForSelector('#media img', { timeout: 15000 });
     await page.waitForFunction(() => {
       const img = document.querySelector('#media img');
@@ -996,7 +996,7 @@ test('重号分镜：只读展示，逐行独立点击详情与窄屏回焦正�
     assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1);
     await shotPath(page, 'desktop-duplicate-id-rows.png');
 
-    if (await page.locator('#timeline').isVisible()) await page.click('#timeline-open');
+    if (await page.locator('#timeline').isVisible()) await page.locator('.timeline-close').click();
     // 窄屏：进入第二条重号行详情，返回列表后回焦本行（独立 UI 标识，非 id）
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('.sb-shot').nth(2).click();
@@ -1095,7 +1095,7 @@ test('空分镜列表：清晰空态、禁写不发 PUT、重读与返回路径�
     await page.waitForSelector('.sb-empty');
     assert.equal(dialogs.length, 0, '空分镜未修改刷新不提醒');
 
-    if (await page.locator('#timeline').isVisible()) await page.click('#timeline-open');
+    if (await page.locator('#timeline').isVisible()) await page.locator('.timeline-close').click();
     // 手机：列表层空态可见，无详情可进，无横向溢出
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(await page.locator('.sb-list').isVisible(), true);

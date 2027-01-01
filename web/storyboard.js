@@ -178,7 +178,7 @@ if (MODE === 'sim') {
 // 手机（<768px）展开时列表与表单由 CSS 按 :has(.timeline:not([hidden])) 暂时隐藏，
 // 本文件按入口保存滚动与焦点，收起时恢复；顶部按钮文案随展开态同步。
 // 「编辑此镜」在手机确认成功后会自行收起，selectShot 只需把入口记录让位到表单。
-const phoneMedia = window.matchMedia('(max-width: 767px)');
+const phoneMedia = window.matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
 let timelineEntry = null;
 let reviewReturn=null;
 function closeMobileReview(){
@@ -233,6 +233,41 @@ new MutationObserver(() => {
   if (!open) restoreTimelineEntry();
 }).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
 document.querySelector('.sb-state-summary').prepend(editShotLine);
+const mobileNav=phoneMedia;
+const progressRoot=$('production-readiness'),progressDialog=$('readiness-dialog'),progressHome=progressRoot.parentElement;
+const progressBefore=$('shot-list');
+const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=document.querySelector('.topbar');
+function updateMobileNav(){
+  const compact=mobileNav.matches,detail=compact&&document.body.dataset.view==='detail'&&!timelineOpen();
+  if(detail&&backToList.parentElement!==navBar)navBar.prepend(backToList);
+  if(!detail&&backToList.parentElement!==detailBar)detailBar.prepend(backToList);
+  more.hidden=!compact||!state.session;
+  if(!compact&&progressDialog.open)progressDialog.close();
+  if(compact&&progressRoot.parentElement!==$('readiness-dialog-body'))$('readiness-dialog-body').append(progressRoot);
+  if(!compact&&progressRoot.parentElement!==progressHome)progressHome.insertBefore(progressRoot,progressBefore);
+  $('storyboard-nav-title').textContent=compact?(timelineOpen()?'时间轴':'分镜 · '+(state.session?.doc.shots.length??0)):'分镜制作';
+  $('project-context').textContent=state.session?.doc.projectId??'项目';
+  $('project-context').title=state.session?.doc.projectId??'项目';
+}
+let progressReturn=null;
+function openProgress(){
+  progressReturn=more.open?more.querySelector('summary'):document.activeElement;
+  more.open=false;
+  if(mobileNav.matches&&!progressDialog.open)progressDialog.showModal();
+}
+$('progress-open').onclick=openProgress;
+$('readiness-close').onclick=()=>progressDialog.close();
+progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&document.body.dataset.view==='list')progressReturn?.focus({preventScroll:true});progressReturn=null;});
+more.addEventListener('toggle',()=>{if(more.open)$('progress-open').disabled=progressRoot.hidden;});
+document.addEventListener('pointerdown',e=>{if(more.open&&!e.target.closest?.('#storyboard-more'))more.open=false;},true);
+more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
+mobileNav.addEventListener('change',()=>{
+  if(mobileNav.matches&&$('shot-review').querySelector('details.sb-review[open]'))document.body.dataset.view='detail';
+  updateMobileNav();
+});
+new MutationObserver(updateMobileNav).observe($('timeline'),{attributes:true,attributeFilter:['hidden']});
+new MutationObserver(updateMobileNav).observe(document.body,{attributes:true,attributeFilter:['data-view']});
+
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -549,7 +584,7 @@ async function initAi() {
     const { initAiPanel } = await import('./storyboard-ai.js');
     const ready = initAiPanel(aiBridge(), PROJECT_ID, LIVE_AI);
     if (LIVE_AI && location.hash === '#suggestions') {
-      if (matchMedia('(max-width: 767px)').matches) document.body.dataset.view = 'detail';
+      if (phoneMedia.matches) document.body.dataset.view = 'detail';
       $('ai-intent').focus({preventScroll:true});
       const scroller = document.querySelector(matchMedia('(max-width: 999px)').matches
         ? '.sb-workspace' : '.sb-detail__scroll');
@@ -633,7 +668,7 @@ function bind() {
   });
   $('shot-review').addEventListener('toggle',event=>{
     const d=event.target;if(!phoneMedia.matches||!d.matches('details.sb-review'))return;
-    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open)d.querySelector('summary')?.scrollIntoView({block:'nearest'});});}
+    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open){const sc=document.querySelector('.sb-workspace');const summary=d.querySelector('summary');if(summary&&matchMedia('(max-height:500px) and (orientation:landscape)').matches)sc.scrollTop+=summary.getBoundingClientRect().top-sc.getBoundingClientRect().top;else summary?.scrollIntoView({block:'nearest'});}});}
     else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&document.body.dataset.view==='detail')requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())document.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
   },true);
   $('back-to-list').addEventListener('click', () => {
@@ -702,7 +737,7 @@ async function selectShot(key) {
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
     aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
   }
-  if (window.matchMedia('(max-width: 767px)').matches) {
+  if (phoneMedia.matches) {
     document.body.dataset.view = 'detail';
     // 手机展开时切镜成功（画面片段/编辑此镜）：收起后直接落在新镜表单，入口记录让位；
     // 取消确认时不会走到这里，编辑镜、游标和输入全部保留，仍在原播放位置。
@@ -710,6 +745,9 @@ async function selectShot(key) {
       timelineEntry = {scroller: document.querySelector('.sb-workspace'), scroll: 0, focus: $('back-to-list')};
     }
     if (switched) document.querySelector('.sb-workspace').scrollTop = 0;
+    // Move the existing return control before focusing it; the observer can
+    // otherwise reparent the already-focused node and drop keyboard focus.
+    updateMobileNav();
     $('back-to-list').focus();
   } else if (switched) {
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
@@ -1347,7 +1385,7 @@ $('add-shot-form').onsubmit=async e=>{
     const result=applyCommand(state.session,{type:'insert',shot,toIndex:position,baseRevision:state.session.revision});
     state.session=result.session;state.selectedKey=rowKeyOf(shot,position);state.formRevision=result.session.revision;
     renderAll();
-    if(matchMedia('(max-width: 767px)').matches){document.body.dataset.view='detail';}
+    if(phoneMedia.matches){document.body.dataset.view='detail';}
     if($('timeline').hidden===false)timeline.selectFromList(state.selectedKey);
     announce('已添加镜头，保存后保留草稿。');
   }catch(error){handleCommandError(error);}
@@ -1356,6 +1394,7 @@ function renderList() {
   const { doc } = state.session;
   $('list-title').textContent = `${doc.projectId}`;
   $('shot-count').textContent = `${doc.shots.length} 个镜头`;
+  updateMobileNav();
   const list = $('shot-list');
   list.textContent = '';
   if (!doc.shots.length) {
@@ -1606,7 +1645,8 @@ function reviewContext(){
 }
 function refreshProductionPanels(){
   if(MODE!=='real'||!state.session)return;
-  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,onSelectShot:shotId=>{
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+    if(progressDialog.open)progressDialog.close();
     const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
     if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));
   }});

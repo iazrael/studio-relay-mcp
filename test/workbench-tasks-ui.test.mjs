@@ -181,3 +181,52 @@ test('reduced motion：关闭立即生效，快速重开稳定', async () => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   }
 });
+
+test('320px 任务默认两行，异常直接可达，槽位和服务信息可展开',async()=>{
+  await page.setViewportSize({width:320,height:640});
+  try{
+    await gotoTasks();
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    const offline=page.getByRole('button',{name:'历史快照 · 生成服务未运行'});
+    assert.ok(await offline.isVisible());
+    const offlineHit=await offline.boundingBox();assert.ok(offlineHit.width>=44&&offlineHit.height>=44);
+    async function assertRecoveryTargets(){
+      const critical=await page.locator('#recovery-strip button').evaluateAll(chips=>{
+        const parent=chips[0].parentElement.getBoundingClientRect();
+        return chips.map(chip=>{const r=chip.getBoundingClientRect();return {label:chip.getAttribute('aria-label'),fullyVisible:r.left>=parent.left-.5&&r.right<=parent.right+.5,width:r.width,height:r.height};});
+      });
+      assert.equal(critical.length,3);assert.ok(critical.every(c=>c.fullyVisible&&c.width>=44&&c.height>=44),JSON.stringify(critical));
+    }
+    await assertRecoveryTargets();
+    await page.setViewportSize({width:393,height:852});
+    await assertRecoveryTargets();
+    assert.equal(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().top),92);
+    await page.setViewportSize({width:320,height:640});
+    await page.getByRole('button',{name:'任务筛选'}).click();
+    assert.ok(await page.locator('#task-filter-dialog[open]').isVisible());
+    assert.equal(await page.locator('#task-search').evaluate(e=>e===document.activeElement),true);
+    await page.locator('#task-search').fill('t-review-proof');
+    await page.locator('#state-filter [data-class=review]').click();
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    await row('t-review-proof').waitFor();
+    assert.equal(await page.locator('#task-filter-toggle').getAttribute('data-filter-count'),'2');
+    await page.getByRole('button',{name:'任务筛选'}).click();
+    assert.equal(await page.locator('#task-search').inputValue(),'t-review-proof');
+    assert.equal(await page.locator('#state-filter [data-class=review]').getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'清除筛选'}).click();
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    assert.equal(await page.locator('#task-filter-toggle').evaluate(e=>e===document.activeElement),true);
+    await offline.click();
+    for(const sel of ['#slots-toggle','.task-diagnostics summary','#refresh']){
+      const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
+    }
+    const diagnostics=page.locator('.task-diagnostics');
+    await diagnostics.locator('summary').click();assert.equal(await diagnostics.getAttribute('open'),'');
+    await diagnostics.locator('summary').click();
+    await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor();
+    await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor({state:'hidden'});
+    await page.getByRole('button',{name:'关闭更多任务操作'}).click();
+    await page.locator('#recovery-strip .chip--review').click();await row('t-review-proof').waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  } finally{await page.setViewportSize({width:900,height:800});}
+});

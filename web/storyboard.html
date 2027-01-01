@@ -33,9 +33,11 @@
 
 <header class="topbar">
   <a class="btn btn--ghost ui-press" id="back-to-library" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>素材库</a>
-  <h1 class="topbar__title">分镜制作</h1>
+  <h1 class="topbar__title" id="storyboard-nav-title">分镜制作</h1>
   <span class="topbar__note" id="top-note">内存原型 · 刷新丢失 · 不写工程文件</span>
   <button type="button" class="btn ui-press" id="timeline-open" aria-controls="timeline" aria-expanded="false" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h7v5H3zM14 5h7v5h-7zM3 14h18v5H3z"/></svg>时间轴</button>
+  <div id="timeline-nav-actions" hidden></div>
+  <details id="storyboard-more" class="sb-nav-more" hidden><summary aria-label="更多" title="更多"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></summary><div class="sb-nav-menu"><button type="button" class="btn" id="progress-open">制作进度</button><p id="project-context" class="sb-nav-context">项目</p></div></details>
 </header>
 
 <!-- 载入失败或项目不存在时的整页兜底（真实模式） -->
@@ -58,7 +60,7 @@
     <div class="sb-list__head">
       <p class="sb-list__title" id="list-title">分镜列表</p>
       <p class="sb-count" id="shot-count"></p>
-      <div class="sb-list-actions"><button type="button" class="btn btn--primary" id="plan-shots" data-glyph="plus" hidden>写分镜</button><button type="button" class="btn" id="add-shot" data-glyph="film" hidden>从素材开始</button></div>
+      <div class="sb-list-actions"><button type="button" class="btn btn--primary" id="plan-shots" data-glyph="plus" hidden>写分镜</button><button type="button" class="btn" id="add-shot" data-glyph="film" hidden>从素材开始</button><button type="button" id="compact-progress" class="btn sb-progress-action" hidden>制作进度</button></div>
     </div>
     <div class="sb-prepare-next"><button id="prepare-next" class="btn btn--primary" type="button" data-glyph="film" hidden>准备画面</button></div>
     <section id="production-readiness" hidden aria-label="制作进度"></section>
@@ -211,6 +213,10 @@
 </div>
 
 <section id="timeline" class="timeline" aria-label="时间轴" hidden></section>
+<dialog id="readiness-dialog" class="sb-readiness-dialog" aria-labelledby="readiness-dialog-title">
+  <header><h2 id="readiness-dialog-title">制作进度</h2><button type="button" class="btn" id="readiness-close" aria-label="关闭制作进度" data-glyph="close"></button></header>
+  <div id="readiness-dialog-body"></div>
+</dialog>
 <footer class="sb-statusbar">
   <button type="button" class="btn ui-press" id="undo" aria-label="撤回上一步">
     <svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg><span>撤回</span>
