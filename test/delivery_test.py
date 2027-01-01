@@ -199,3 +199,55 @@ class DeliveryTest(unittest.TestCase):
         ))])
         with self.assertRaisesRegex(ValueError, '须且仅能指定'):
             videokit.subtitles(conflict, self.root)
+
+    def test_align_lead_in_and_pause_warnings(self):
+        script = '买机票见过\n\n地球自转吗'
+        words = {'segments': [{'words': [
+            {'word': '买机票', 'start': 0.1, 'end': 0.8},
+            {'word': '见过', 'start': 0.9, 'end': 1.5},
+            {'word': '地球', 'start': 3.1, 'end': 3.6},
+            {'word': '自转吗', 'start': 3.7, 'end': 4.4},
+        ]}]}
+        default_res = videokit.align(script, words, 5.0)
+        self.assertEqual(default_res['shots'][1]['start'], 3.1)
+        self.assertEqual(default_res['captions'][0]['end'], 3.1)
+        self.assertEqual(len(default_res['pause_warnings']), 1)
+        self.assertAlmostEqual(default_res['pause_warnings'][0]['gap'], 1.6, places=2)
+
+        jcut_res = videokit.align(script, words, 5.0, lead_in=0.18)
+        self.assertAlmostEqual(jcut_res['shots'][1]['start'], 2.92, places=2)
+        self.assertAlmostEqual(jcut_res['shots'][0]['end'], 2.92, places=2)
+        self.assertAlmostEqual(jcut_res['captions'][0]['end'], 1.62, places=2)
+
+    def test_sfx_synth_determinism_and_animated_cards(self):
+        import sfx_synth
+        from overlay_cards import card_layout_bounds, render_card_image
+        p1 = self.root / 'pop1.wav'
+        p2 = self.root / 'pop2.wav'
+        m1 = sfx_synth.write_sfx_wav('pop', p1)
+        m2 = sfx_synth.write_sfx_wav('pop', p2)
+        self.assertEqual(m1['sha256'], m2['sha256'])
+        self.assertGreater(m1['duration'], 0.10)
+        lib = sfx_synth.export_library(self.root / 'sfx_lib')
+        self.assertEqual(len(lib['presets']), 10)
+        self.assertTrue((self.root / 'sfx_lib' / 'README.md').is_file())
+
+        pc_card = dict(
+            kind='progress_compare', theme='dark', anim_seconds=0.6,
+            items=[
+                dict(label='东行去程', value='12', unit='h', accent='mint', ratio=0.6),
+                dict(label='西行返程', value='14', unit='h', accent='warm', ratio=0.95),
+            ],
+            note='进度对比'
+        )
+        im_early, _ = render_card_image(pc_card, progress=0.05)
+        im_late, _ = render_card_image(pc_card, progress=1.0)
+        self.assertEqual(im_early.size, im_late.size)
+        self.assertNotEqual(im_early.tobytes(), im_late.tobytes())
+
+        nr_ov = dict(start=0.2, end=2.0, card=dict(
+            kind='number_roll', theme='light', accent='warm',
+            label='地球自转线速度', from_value=0, value=1450, unit='km/h', anim_seconds=0.7
+        ))
+        nr_info = card_layout_bounds(nr_ov, 3.0)
+        self.assertTrue(nr_info['animated'])

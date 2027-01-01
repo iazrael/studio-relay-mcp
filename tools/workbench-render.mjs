@@ -70,7 +70,7 @@ export function makeRenderPlan({doc,project={},draft={},projection={},assets=[]}
   if(m.captions.some(c=>c.end>filmEnd))fail('字幕超出画面，请调整绝对时间后再导出');
   const originalById=new Map([...(project.shots??[]),...(draft.shots??[])].map(s=>[s.id,s]));
   const model={...project,...draft}, manifest={};
-  for(const k of ['overlays','keywords','font','size','bgm_db','voiceover_db','effects_db','target_lufs','peak_db']) if(model[k]!==undefined) manifest[k]=model[k];
+  for(const k of ['overlays','sfx','bgm_drops','keywords','font','size','bgm_db','voiceover_db','effects_db','target_lufs','peak_db']) if(model[k]!==undefined) manifest[k]=model[k];
   manifest.shots=m.picture.map((seg,index)=>{
     if(!seg.source)fail('缺少镜头素材：'+seg.id);
     const raw=seg.adoptedCandidate?{}:(originalById.get(seg.id)??{});
@@ -119,7 +119,7 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
     if(!a || !pin || !/^[a-f0-9]{64}$/.test(pin))throw Object.assign(Error('缺少已保存音频的素材指纹'),{code:'LOCAL_RENDER_CONFLICT'});
     pins[a.path.slice('制作/'.length)]=pin;
   }
-  const sources=[...new Set([...p.shots.flatMap(s=>[s.source,s.end_source]),...(p.overlays??[]).map(o=>o.source),p.bgm,p.voiceover,...(p.audio_clips??[]).map(c=>c.source)].filter(Boolean))];
+  const sources=[...new Set([...p.shots.flatMap(s=>[s.source,s.end_source]),...(p.overlays??[]).map(o=>o.source),...(p.sfx??[]).map(x=>x.source),p.bgm,p.voiceover,...(p.audio_clips??[]).map(c=>c.source)].filter(Boolean))];
   const stamps={};
   for(const src of sources){checkAbort(signal);await media(base,src);Object.defineProperty(stamps,src,{value:identity(await lstat(join(base,src),{bigint:true})),enumerable:true});}
   if(probeMedia){
@@ -141,7 +141,8 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
         const {stdout}=await exec('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist',LOCAL_FORMATS,'-show_entries','stream=codec_type,width,height,duration:format=duration','-of','json',abs],{signal,timeout:10000,maxBuffer:1024*1024});
         const info=JSON.parse(stdout),streams=info.streams??[];
         const clips=(p.audio_clips??[]).filter(c=>c.source===src);
-        if(src===p.voiceover||src===p.bgm||clips.length){
+        const sfxRefs=(p.sfx??[]).filter(x=>x.source===src);
+        if(src===p.voiceover||src===p.bgm||clips.length||sfxRefs.length){
           const audio=streams.find(s=>s.codec_type==='audio'),duration=Number(audio?.duration??info.format?.duration);
           if(!audio||!Number.isFinite(duration)||duration<=0)fail('音轨无法解码');
           if(clips.some(c=>c.source_out>duration+.001))fail('音频片段出点超出素材时长');
