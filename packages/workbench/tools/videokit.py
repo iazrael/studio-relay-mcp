@@ -886,6 +886,8 @@ def moving_watermark(label, opacity, bottom, duration, seed):
 
 def watermark_plan(args):
     source = args.path.resolve()
+    episode, _ = episode_workspace(args.path)
+    local_root = episode.parent.resolve() if episode and args.config.resolve().is_relative_to(episode.parent.resolve()) else None
     info = probe(source)
     require(info['video'] and info['width']*16 == info['height']*9, '需要 9:16 竖屏母版')
     profiles = json.loads(args.config.read_text(encoding='utf8'))
@@ -921,6 +923,7 @@ def watermark_plan(args):
         if brand and 'logo' in p:
             require(isinstance(p['logo'], str), 'logo 需为 PNG 路径')
             logo = (args.config.parent/p['logo']).resolve()
+            require(not local_root or logo.is_relative_to(local_root), '水印品牌图超出本工作区')
             require(logo.is_file() and logo.suffix.lower() == '.png', f'需要 PNG 品牌图 {logo}')
         require(brand or moving, '至少启用一层水印')
         require(not moving or bottom >= 480, '字幕位置过高，移动区域不足')

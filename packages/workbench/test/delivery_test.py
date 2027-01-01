@@ -52,6 +52,9 @@ class DeliveryTest(unittest.TestCase):
         self.assertIn('未配置水印', cli('videokit.py','watermark',film,ep/'absent','--all',check=False).stderr)
         cli('videokit.py','watermark',film,ep/'override','--all','--preview','--config',travel/'profiles.json')
         self.assertTrue((ep/'override/travel.jpg').is_file())
+        (travel/'profiles.json').write_text(json.dumps(dict(travel=dict(logo='../science/logo.png',id='@ID'))))
+        refused = cli('videokit.py','watermark',film,ep/'wrong-logo','--all','--config',travel/'profiles.json',check=False)
+        self.assertIn('品牌图超出本工作区',refused.stderr)
 
     def test_caption_width(self):
         text = '英国医生就在临床上发现了一个诡异现象'
