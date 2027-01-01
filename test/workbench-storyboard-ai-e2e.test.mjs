@@ -345,6 +345,257 @@ test('双窗口冲突：后保存方带入被服务端过期拒绝，手动保�
   assert.deepEqual(b.failures, []);
 });
 
+// 带入拒绝统一等待：面板状态出现任一拒绝文案（过期/不可带入/不能覆盖）。
+const waitBringRefused = page => page.waitForFunction(
+  () => /不可带入|不能覆盖|过期/.test(document.getElementById('ai-status')?.textContent ?? ''),
+  undefined, { timeout: 8000 },
+);
+// 指定窗仅保存一处改动并等待落盘版本号出现。
+async function saveAndAwaitVersion(page, version) {
+  await page.click('#save');
+  await page.waitForFunction(v => document.getElementById('dirty')?.textContent.includes(`已落盘版本 ${v}`), version);
+}
+
+test('快照绑定磁盘状态：A 窗仅改时长保存后，B 窗旧建议带入被拒且提示词不变', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const a = await openPage(t, origin, demoPath);
+  const b = await openPage(t, origin, demoPath);
+  await waitAiReady(a.page);
+  await waitAiReady(b.page);
+  await selectShot02(a.page);
+  await selectShot02(b.page);
+  await runSuggestion(b.page);
+
+  // A 仅改时长 5→6 保存 v1：磁盘版本与时长都被快照绑定 → B 的旧建议必须过期
+  await a.page.fill('#f-duration', '6');
+  await saveAndAwaitVersion(a.page, 1);
+
+  await b.page.click('#ai-bring');
+  await waitBringRefused(b.page);
+  assert.equal(await promptValue(b.page), PROMPT_ORIGINAL, '仅时长变化也拒绝带入，提示词保留原值');
+  assert.deepEqual(await readDraft(demo.demoDir)?.doc?.shots.find(s => s.id === 'shot-02')?.prompt, PROMPT_ORIGINAL);
+  assert.deepEqual(a.failures, []);
+  assert.deepEqual(b.failures, []);
+});
+
+test('确认框停留期间磁盘被推进：确认后拒绝带入，未保存输入保留不被旧建议覆盖', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const a = await openPage(t, origin, demoPath);
+  const b = await openPage(t, origin, demoPath);
+  await waitAiReady(a.page);
+  await waitAiReady(b.page);
+  await selectShot02(a.page);
+  await selectShot02(b.page);
+  await runSuggestion(b.page);
+
+  // B 输入「待保存」点带入，停在放弃确认框；期间 A 仅改时长保存
+  await b.page.fill('#f-prompt', '待保存');
+  await b.page.click('#ai-bring');
+  await b.page.waitForSelector('#discard[open]');
+  await a.page.fill('#f-duration', '6');
+  await saveAndAwaitVersion(a.page, 1);
+
+  await b.page.click('#discard-confirm'); // 确认放弃 → 执行前重查必须拒绝
+  await waitBringRefused(b.page);
+  assert.equal(await promptValue(b.page), '待保存', '确认后磁盘已变：拒绝带入，输入保留不被旧建议覆盖');
+  assert.deepEqual(a.failures, []);
+  assert.deepEqual(b.failures, []);
+});
+
+test('确认框期间另一窗改提示词保存：确认后拒绝带入，输入保留', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const a = await openPage(t, origin, demoPath);
+  const b = await openPage(t, origin, demoPath);
+  await waitAiReady(a.page);
+  await waitAiReady(b.page);
+  await selectShot02(a.page);
+  await selectShot02(b.page);
+  await runSuggestion(b.page);
+
+  await b.page.fill('#f-prompt', '待保存');
+  await b.page.click('#ai-bring');
+  await b.page.waitForSelector('#discard[open]');
+  await a.page.fill('#f-prompt', '另一窗改的提示词');
+  await saveAndAwaitVersion(a.page, 1);
+
+  await b.page.click('#discard-confirm');
+  await waitBringRefused(b.page);
+  assert.equal(await promptValue(b.page), '待保存', '提示词已被他窗保存：拒绝带入，输入保留');
+  assert.deepEqual(a.failures, []);
+  assert.deepEqual(b.failures, []);
+});
+
+test('另一窗仅排序保存：旧建议带入被拒（顺序绑定快照）', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const a = await openPage(t, origin, demoPath);
+  const b = await openPage(t, origin, demoPath);
+  await waitAiReady(a.page);
+  await waitAiReady(b.page);
+  await selectShot02(a.page);
+  await selectShot02(b.page);
+  await runSuggestion(b.page);
+
+  // A 仅把 shot-01 下移一位并保存：整期顺序变化 → B 的旧建议过期
+  await a.page.click('button[data-id="shot-01"]');
+  await a.page.click('#move-down');
+  await a.page.waitForFunction(() => /未落盘|尚未保存/.test(document.getElementById('dirty')?.textContent ?? ''));
+  await saveAndAwaitVersion(a.page, 1);
+
+  await b.page.click('#ai-bring');
+  await waitBringRefused(b.page);
+  assert.equal(await promptValue(b.page), PROMPT_ORIGINAL, '仅排序变化也拒绝带入');
+  assert.deepEqual(a.failures, []);
+  assert.deepEqual(b.failures, []);
+});
+
+test('本地移镜再撤回（值已复原）：会话版本绑定使旧建议带入被拒', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const { page, failures } = await openPage(t, origin, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page);
+
+  // 本地把 shot-02 上移再撤回：字段值复原但会话版本已推进 → 旧建议不得复用
+  await page.click('#move-up');
+  await page.waitForFunction(() => document.getElementById('status')?.textContent.includes('移到第'));
+  await page.click('#undo');
+  await page.waitForFunction(() => document.getElementById('status')?.textContent.includes('已撤回'));
+  assert.equal(await promptValue(page), PROMPT_ORIGINAL, '撤回后字段值与建议所据一致');
+
+  await page.click('#ai-bring');
+  await waitBringRefused(page);
+  assert.equal(await promptValue(page), PROMPT_ORIGINAL, '会话版本已变（含已撤回操作）：拒绝带入');
+  assert.deepEqual(failures, []);
+});
+
+// 带入的两个详情 GET 复核（第一段确认前、第二段确认后）按 bringStarted 后计数精确拦截：
+// 第 1 个放行，第 2 个（确认后、执行前）按用例需要注入页面动作、hold 或 abort。
+async function interceptSecondRecheck(page, onSecond) {
+  let bringStarted = false;
+  let detailCount = 0;
+  await page.route('**/api/ai/suggestions/*', async route => {
+    const request = route.request();
+    const isDetail = request.method() === 'GET' && /\/api\/ai\/suggestions\/[^/]+$/.test(new URL(request.url()).pathname);
+    if (!isDetail || !bringStarted) return route.continue();
+    detailCount += 1;
+    if (detailCount === 1) return route.continue(); // 第一段复核放行
+    if (onSecond === 'abort') return route.abort();
+    const response = await route.fetch(); // 服务端已按当时状态处理
+    await onSecond(page);                 // 在途期间注入页面动作
+    return route.fulfill({ response });
+  });
+  return () => { bringStarted = true; }; // 返回「点带入」前置开关
+}
+
+test('确认后第二段复核在途期间的新表单输入不被旧建议覆盖', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const { page, failures } = await openPage(t, origin, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page); // ready + 偏好；表单初始干净
+
+  const startBring = await interceptSecondRecheck(page, async p => {
+    await p.fill('#f-prompt', '第二次复核时新输入');
+  });
+  startBring();
+  await page.click('#ai-bring');
+  await page.waitForFunction(() => /不能覆盖|已保留/.test(document.getElementById('ai-status')?.textContent ?? ''), undefined, { timeout: 8000 });
+  assert.equal(await promptValue(page), '第二次复核时新输入', '确认后第二次复核期间的新输入不被覆盖');
+  assert.deepEqual(failures, []);
+});
+
+test('确认放弃后再改输入：旧确认不授权新改动，拒绝并保留新输入', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const { page, failures } = await openPage(t, origin, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page);
+
+  // 表单脏 → 弹窗确认放弃旧输入；确认后、第二段复核响应前再改输入
+  const startBring = await interceptSecondRecheck(page, async p => {
+    await p.fill('#f-prompt', '确认之后的新输入');
+  });
+  await page.fill('#f-prompt', '确认时就在的输入');
+  startBring();
+  await page.click('#ai-bring');
+  await page.waitForSelector('#discard[open]');
+  await page.click('#discard-confirm'); // 确认放弃「确认时就在的输入」
+  await page.waitForFunction(() => /不能覆盖|已保留|已把建议/.test(document.getElementById('ai-status')?.textContent ?? ''), undefined, { timeout: 8000 });
+  assert.equal(await promptValue(page), '确认之后的新输入', '旧确认不授权确认后的新改动');
+  assert.doesNotMatch(await page.locator('#ai-status').innerText(), /已把建议/, '不得静默带入');
+  assert.deepEqual(failures, []);
+});
+
+test('确认后第二次复核断线：以当前单据提示断线、输入保留；恢复后重新带入成功', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const { page, failures } = await openPage(t, origin, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page);
+
+  const startBring = await interceptSecondRecheck(page, 'abort');
+  await page.fill('#f-prompt', '断线路径的输入');
+  startBring();
+  await page.click('#ai-bring');
+  await page.waitForSelector('#discard[open]');
+  await page.click('#discard-confirm');
+  await page.waitForFunction(() => document.getElementById('ai-status')?.textContent.includes('连接中断'), undefined, { timeout: 8000 });
+  assert.equal(await promptValue(page), '断线路径的输入', '断线拒绝后输入保留');
+
+  await page.unroute('**/api/ai/suggestions/*');
+  await page.click('#ai-bring'); // 恢复后重新带入（表单仍脏 → 弹窗确认放弃旧输入）
+  await settleDiscard(page, true);
+  await page.waitForFunction(() => document.getElementById('ai-status')?.textContent.includes('已把建议'), undefined, { timeout: 8000 });
+  assert.equal(await promptValue(page), '近景');
+  assert.deepEqual(failures, []);
+});
+
+test('确认后新增参考素材不被旧建议覆盖', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const { page, failures } = await openPage(t, origin, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page);
+
+  const startBring = await interceptSecondRecheck(page, async p => {
+    await p.fill('#f-ref', 'new-ref.png');
+    await p.click('#ref-add');
+  });
+  startBring();
+  await page.click('#ai-bring');
+  await page.waitForFunction(() => /不能覆盖|已保留/.test(document.getElementById('ai-status')?.textContent ?? ''), undefined, { timeout: 8000 });
+  assert.match(await page.locator('#refs-list').innerText(), /new-ref\.png/, '确认后新增的参考素材保留');
+  assert.equal(await promptValue(page), PROMPT_ORIGINAL, '提示词不被旧建议覆盖');
+  assert.deepEqual(failures, []);
+});
+
 test('正常分镜页不显示 AI 面板；演示页桌面与手机无横向溢出并留截图', async t => {
   const demo = createStoryboardDemo();
   t.after(() => demo.close());

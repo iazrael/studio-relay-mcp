@@ -215,6 +215,66 @@ test('入参拒绝：demo-shot 未知/错项目/错格式 404，demo-scenario �
   assert.equal(demo.upstream.calls.submit.length, 0);
 });
 
+test('快照绑定磁盘状态：时长/顺序/磁盘版本变化即换版本；损坏草稿不回退原稿', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const origin = `http://127.0.0.1:${demo.server.address().port}`;
+  const caps = await capabilities(origin);
+
+  // 基线：无草稿（磁盘版本 0），约束里带磁盘版本/时长/顺序指纹
+  const snap0 = await json(await demoShot(origin, 'shot-02'));
+  assert.match(snap0.constraints.join('，'), /磁盘版本=0/);
+  assert.match(snap0.constraints.join('，'), /时长=5/);
+  assert.match(snap0.constraints.join('，'), /顺序指纹=[a-f0-9]{16}/);
+
+  // 仅改时长 5→6 首存 v1：baseVersion 必须变化（时长与磁盘版本都被快照绑定）
+  const get = await json(await fetch(draftUrl(origin)));
+  const doc = {
+    projectId: get.storyboard.projectId,
+    shots: get.storyboard.shots.map(s => ({ ...s })),
+    warnings: [...get.storyboard.warnings],
+  };
+  doc.shots.find(s => s.id === 'shot-02').duration = 6;
+  const put = await fetch(draftUrl(origin), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ baseRevision: 0, sources: get.sources, doc }),
+  });
+  const saved1 = await json(put);
+  assert.equal(put.status, 200, JSON.stringify(saved1));
+  const snap1 = await json(await demoShot(origin, 'shot-02'));
+  assert.notEqual(snap1.baseVersion, snap0.baseVersion, '时长与磁盘版本变化必须换快照版本');
+  assert.equal(snap1.prompt, snap0.prompt, '提示词未变');
+  assert.match(snap1.constraints.join('，'), /磁盘版本=1/);
+  assert.match(snap1.constraints.join('，'), /时长=6/);
+
+  // 基于 v1 保存 v2：仅交换 shot-03 与 shot-04 顺序（shot-02 下标不变）→ 顺序绑定仍换版本
+  const doc2 = { ...saved1.draft, shots: saved1.draft.shots.map(s => ({ ...s })) };
+  const index3 = doc2.shots.findIndex(s => s.id === 'shot-03');
+  const index4 = doc2.shots.findIndex(s => s.id === 'shot-04');
+  [doc2.shots[index3], doc2.shots[index4]] = [doc2.shots[index4], doc2.shots[index3]];
+  const put2 = await fetch(draftUrl(origin), {
+    method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ baseRevision: saved1.version, doc: doc2 }),
+  });
+  const saved2 = await json(put2);
+  assert.equal(put2.status, 200, JSON.stringify(saved2));
+  const snap2 = await json(await demoShot(origin, 'shot-02'));
+  assert.notEqual(snap2.baseVersion, snap1.baseVersion, '其他镜头排序也必须换快照版本');
+  assert.match(snap2.constraints.join('，'), /磁盘版本=2/);
+
+  // 草稿损坏（JSON 坏）：AI 快照整体停用，绝不回退到可带入的原稿重建
+  const { writeFileSync } = await import('node:fs');
+  writeFileSync(join(demo.demoDir, 'workbench-draft.json'), '{broken json');
+  assert.equal((await demoShot(origin, 'shot-02')).status, 404, '损坏草稿不给快照');
+  const broken = await postSuggestion(origin, {
+    requestId: caps.requestPrefix + 'broken', projectId: snap2.projectId, shotId: 'shot-02',
+    baseVersion: snap2.baseVersion, intent: 'x', provider: 'mock', model: 'demo', effort: 'high', confirmed: true,
+  });
+  assert.equal(broken.status, 409, '损坏草稿期间拒绝派发');
+  assert.equal(demo.upstream.calls.submit.length, 0, '损坏草稿不派发、不回退原稿');
+});
+
 test('无真实写入泄漏：演示目录外不新增文件，close 后写锁释放', async t => {
   const demo = createStoryboardDemo();
   t.after(() => demo.close());

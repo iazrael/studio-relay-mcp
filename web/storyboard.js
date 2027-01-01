@@ -381,6 +381,15 @@ function aiBridge() {
     formDirty,
     confirmDiscard,
     announce,
+    sessionRevision: () => state.session.revision, // AI 面板发送时绑定，带入前核对（含撤回与重读）
+    // 表单内容签名（输入值 + 参考素材列表，顺序敏感）：AI 面板在「确认放弃」时刻取基线，
+    // 执行前比对——确认之后的新输入或参考增删不在授权范围内，不得被旧建议覆盖。
+    formSignature: () => JSON.stringify([
+      document.getElementById('f-narration').value,
+      document.getElementById('f-prompt').value,
+      document.getElementById('f-duration').value,
+      JSON.stringify(state.refs),
+    ]),
     onShotChange: callback => { aiNotify = callback; },
     async applySuggestionFields(shotId, changes) {
       if (state.saving) return { ok: false, error: '其他操作正在进行，请稍候。' };
@@ -828,6 +837,7 @@ async function rereadReal() {
       : state.disk.doc ? `已重读服务端内容：现在基于落盘版本 ${state.disk.revision}，未落盘修改已放弃。`
       : state.disk.revision === 0 ? '已重读服务端内容：草稿已不存在，回到首存基线（版本 0），未落盘修改已放弃。'
       : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
+    aiNotify?.(); // 重读重建会话并重置选中：AI 面板旧建议随之作废，不得复用
     void loadAssets();
   };
   try {

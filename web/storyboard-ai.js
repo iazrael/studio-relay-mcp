@@ -28,6 +28,7 @@ async function api(path, body) {
 export async function initAiPanel(bridge, projectDir) {
   let caps = null, shot = null, job = null, timer, busy = false, preparedIntent, locked = false;
   let revision = 0, preference = null, uncertain = false, needsShot = true, sentShotId = null;
+  let sentRevision = null; // 发送时的本地编辑会话版本：带入前必须相等，过期或重读后旧建议不可复用
   const panelMessage = text => { $('ai-status').textContent = text; };
   const nextRevision = () => { clearTimeout(timer); return ++revision; };
   const current = (ticket, id) => ticket === revision && (id === undefined || job?.id === id);
@@ -109,7 +110,8 @@ export async function initAiPanel(bridge, projectDir) {
       requestId: caps.requestPrefix + crypto.randomUUID(), projectId: shot.projectId,
       shotId: shot.shotId, baseVersion: shot.baseVersion, intent: preparedIntent, ...combo, confirmed: true,
     };
-    const ticket = nextRevision(); busy = true; locked = true; job = null; preference = null; sentShotId = selected;
+    const ticket = nextRevision(); busy = true; locked = true; job = null; preference = null;
+    sentShotId = selected; sentRevision = bridge.sessionRevision();
     invalidate(); $('ai-suggestions').replaceChildren(); $('ai-actions').hidden = true;
     panelMessage('正在发送模拟请求');
     try {
@@ -189,26 +191,59 @@ export async function initAiPanel(bridge, projectDir) {
     } catch { if (current(ticket, id)) { $('ai-suggestions').replaceChildren(); panelMessage('连接中断，请重新核对原单；不会自动重发。'); } }
   }
   $('ai-refresh').onclick = refresh;
-  // 带入编辑区：显式按钮。顺序为 服务端复核（仍 ready、镜头未变未锁）→ 选中镜头与锁
-  // → 脏输入确认 → before 值与会话一致 → applyCommand 只进内存。任何一步失败都不改会话。
+  // 带入编辑区：显式按钮。服务端复核按磁盘最新快照算版本（磁盘版本/时长/顺序/锁任一
+  // 变化即 stale），本地核对选中镜头、锁、只读与会话版本；确认放弃框之后、实际执行前
+  // 再完整重查一遍（覆盖确认框停留期间他窗保存的情况）。任何一步失败都不改会话、
+  // 不动撤回历史、不发送 PUT，表单输入保留。
+  const bringGuards = () => {
+    if (bridge.selectedShotId() !== sentShotId) return '已切换镜头：建议针对旧镜头，已停止带入；请核对新镜头后重新发送。';
+    if (bridge.shotLocked()) return '该镜头已锁定，需显式解锁后才能带入。';
+    if (bridge.readonly()) return '当前分镜只读，不能带入。';
+    if (sentRevision !== null && bridge.sessionRevision() !== sentRevision) {
+      return '分镜在建议发送后又有新编辑（含已撤回的操作或重读），旧建议不能覆盖，请重新发送。';
+    }
+    return null;
+  };
+  const refused = (state, suffix) => panelMessage(`${states[state] ?? '状态未知'}；建议不可带入${suffix}。`);
   $('ai-bring').onclick = async () => {
     const id = job?.id, marked = preference;
     if (!id || !marked || busy) return;
     if (bridge.saving()) { panelMessage('其他操作正在进行，请稍候再带入。'); return; }
     const ticket = nextRevision();
     try {
+      // 第一段复核：详情仍 ready、偏好仍在、本地状态一致，才向用户要确认
       const data = await api('suggestions/' + id);
       if (!current(ticket, id)) return;
       await render(data, id, ticket);
       if (!current(ticket, id)) return;
-      if (data.state !== 'ready') { panelMessage(`${states[data.state] ?? '状态未知'}；建议不可带入。`); return; }
-      const suggestion = data.suggestions.find(item => item.id === marked.itemId);
-      if (!suggestion) { panelMessage('偏好建议已不在当前结果中，请重新选择。'); return; }
-      if (bridge.selectedShotId() !== sentShotId) { panelMessage('已切换镜头：建议针对旧镜头，已停止带入；请核对新镜头后重新发送。'); return; }
-      if (bridge.shotLocked()) { panelMessage('该镜头已锁定，需显式解锁后才能带入。'); return; }
-      if (bridge.readonly()) { panelMessage('当前分镜只读，不能带入。'); return; }
+      if (data.state !== 'ready') { refused(data.state, ''); return; }
+      if (!data.suggestions.some(item => item.id === marked.itemId)) { panelMessage('偏好建议已不在当前结果中，请重新选择。'); return; }
+      const blocked = bringGuards();
+      if (blocked) { panelMessage(blocked); return; }
       if (!(await bridge.confirmDiscard('带入建议', `带入会用建议内容覆盖镜头 ${sentShotId} 未保存的表单输入；已落盘内容不受影响。`))) {
         panelMessage('已取消带入：输入全部保留。');
+        return;
+      }
+      const confirmedForm = bridge.formSignature(); // 确认过的输入基线：之后的新改动不在授权范围
+      // 第二段复核（确认后、执行前）：服务端重查磁盘最新状态，本地重查单据与版本。
+      // 失败按当前单据的 ticket 提示断线，不静默。
+      let fresh;
+      const recheckTicket = nextRevision();
+      try {
+        fresh = await api('suggestions/' + id);
+      } catch {
+        if (current(recheckTicket, id)) panelMessage('连接中断，无法核对建议；未带入，输入已保留，请重新核对状态。');
+        return;
+      }
+      if (!current(recheckTicket, id)) return;
+      if (fresh.state !== 'ready') { refused(fresh.state, '，输入已保留'); return; }
+      const suggestion = fresh.suggestions.find(item => item.id === marked.itemId);
+      if (!suggestion) { panelMessage('偏好建议已不在当前结果中，请重新选择；输入已保留。'); return; }
+      const stillBlocked = bringGuards();
+      if (stillBlocked) { panelMessage(`${stillBlocked}输入已保留。`); return; }
+      // 确认基线之后的新表单输入或参考增删，不属「确认放弃」的授权范围，拒绝并保留
+      if (bridge.formSignature() !== confirmedForm) {
+        panelMessage('确认后又产生了新的表单输入或参考改动，旧建议不能覆盖；输入已保留，请重新核对后再带入。');
         return;
       }
       const result = await bridge.applySuggestionFields(sentShotId, suggestion.diff.map(diff => ({ field: diff.field, before: diff.before, value: diff.after })));

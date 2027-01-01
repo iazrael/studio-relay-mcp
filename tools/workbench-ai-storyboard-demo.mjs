@@ -6,6 +6,7 @@
 // 随机关联号与临时镜头号，不传工程路径与真实编号。镜头快照 = 磁盘草稿（workbench-draft.json
 // 优先，缺失或不可解析时按三来源重建）+ 演示内存覆盖（仅「模拟镜头变化」用，不改任何文件）。
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -81,19 +82,34 @@ function readJsonFile(file, name) {
   catch { console.warn(`演示样例 ${name} 无法解析，按缺失处理`); return undefined; }
 }
 
-// AI 镜头快照的磁盘来源：草稿（workbench-draft.json）优先，缺失/不合规时按三来源重建。
-function shotsFromDisk(dir) {
-  const disk = readJsonFile(join(dir, 'workbench-draft.json'), 'workbench-draft.json');
+// AI 镜头快照的磁盘状态。草稿（workbench-draft.json）优先；草稿存在但损坏或形态不符
+// 时返回 unavailable：快照整体停用，绝不回退到三来源重建的可带入原稿（那会掩盖「草稿
+// 已存在但读不出」的事实，让旧建议落在一个无法核对的状态上）。
+function readDiskState(dir) {
+  let raw;
+  try { raw = readFileSync(join(dir, 'workbench-draft.json'), 'utf8'); }
+  catch (err) {
+    if (err.code === 'ENOENT') {
+      const built = buildStoryboard({
+        projectId: DEMO_ISSUE,
+        draft: readJsonFile(join(dir, 'draft.json'), 'draft.json'),
+        project: readJsonFile(join(dir, 'project.json'), 'project.json'),
+        production: readJsonFile(join(dir, 'production.json'), 'production.json'),
+      });
+      return { ok: true, shots: built.shots, diskVersion: 0 };
+    }
+    console.warn('演示草稿读取失败，AI 快照停用：', err.code ?? err.message);
+    return { ok: false };
+  }
+  let disk;
+  try { disk = JSON.parse(raw); }
+  catch { console.warn('演示草稿无法解析，AI 快照停用（不回退原稿）'); return { ok: false }; }
   if (disk && typeof disk === 'object' && !Array.isArray(disk) && disk.projectId === DEMO_ISSUE &&
-      Array.isArray(disk.doc?.shots)) return disk.doc.shots;
-  if (disk !== undefined) console.warn('演示草稿形态不符，按三来源重建快照');
-  const built = buildStoryboard({
-    projectId: DEMO_ISSUE,
-    draft: readJsonFile(join(dir, 'draft.json'), 'draft.json'),
-    project: readJsonFile(join(dir, 'project.json'), 'project.json'),
-    production: readJsonFile(join(dir, 'production.json'), 'production.json'),
-  });
-  return built.shots;
+      Number.isSafeInteger(disk.version) && disk.version >= 1 && Array.isArray(disk.doc?.shots)) {
+    return { ok: true, shots: disk.doc.shots, diskVersion: disk.version };
+  }
+  console.warn('演示草稿形态不符，AI 快照停用（不回退原稿）');
+  return { ok: false };
 }
 
 function toAiShot(shot) {
@@ -145,10 +161,24 @@ export function createStoryboardDemo() {
   let staleCount = 0;
   const readShot = async (projectId, shotId) => {
     if (projectId !== DEMO_ALIAS || !SHOT_ID_RE.test(shotId)) return null;
-    const shot = shotsFromDisk(dir).find(item => item.id === shotId);
-    if (!shot) return null;
+    const state = readDiskState(dir);
+    if (!state.ok) return null; // 损坏草稿：快照停用，不回退原稿
+    const index = state.shots.findIndex(item => item.id === shotId);
+    if (index === -1) return null;
+    const shot = state.shots[index];
+    const base = toAiShot(shot);
+    // 快照绑定磁盘状态（constraints 随 baseVersion 进哈希，随上下文明示）：磁盘版本、
+    // 本镜时长与整期顺序任一变化都换版本 → 在途建议复核转 stale，带入必落在新状态上被拒。
+    // 顺序只发指纹，不向上游送镜头列表与路径。
+    const orderFingerprint = createHash('sha256')
+      .update(state.shots.map(item => item.id).join('>')).digest('hex').slice(0, 16);
+    base.constraints = [
+      `磁盘版本=${state.diskVersion}`,
+      `时长=${Number.isFinite(shot.duration) ? shot.duration : 0}`,
+      `顺序指纹=${orderFingerprint}`,
+    ];
     const override = overrides.get(shotId);
-    return override ? { ...toAiShot(shot), ...override } : toAiShot(shot);
+    return override ? { ...base, ...override } : base;
   };
   const ai = createWorkbenchAI({ upstream, context, readShot, identify: () => 'demo' });
 
