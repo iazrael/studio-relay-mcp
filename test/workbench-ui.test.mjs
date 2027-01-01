@@ -216,3 +216,25 @@ test('切换项目：loading 同步清空数量与版本，失败不残留且重
     await page.close();
   }
 });
+
+// Mobile size gate: a usable feed, not just hidden labels or smaller tap targets.
+test('320px 素材网格保留半屏，搜索、类型、版本及预览触点可用', async () => {
+  const page = await openPage();
+  try {
+    await page.setViewportSize({width:320,height:640});
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=320);
+    for(const sel of ['#back-to-projects','#search','#version','#kind-filter [data-kind="image"]']){
+      const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
+    }
+    await page.locator('#kind-filter [data-kind="image"]').click();
+    await page.getByRole('button',{name:'pic.png'}).click();
+    await page.locator('#preview img').waitFor();
+    await page.getByRole('button',{name:'放大查看'}).click();
+    await page.locator('#lightbox[open]').waitFor();
+    await page.locator('#lightbox-close').click();
+    await page.locator('.preview__close').click();
+    await page.waitForFunction(()=>document.body.dataset.preview==='closed');
+    assert.equal(await page.getByRole('button',{name:'pic.png'}).evaluate(e=>e===document.activeElement),true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }finally{await page.close();}
+});

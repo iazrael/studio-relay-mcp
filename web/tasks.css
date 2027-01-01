@@ -397,3 +397,52 @@ body[data-detail="open"] .detail { visibility: visible; }
 }
 .task-row__id { color: var(--text-3); font-weight: 450; font-size: 12px; }
 .detail-media-note { color: var(--text-2); font-size: 13px; }
+
+/* Compact task shell: context remains visible; service details share a row
+   with the slot entry. Expanded diagnostics are deliberate, not default. */
+.task-meta-group{flex:none}
+.task-diagnostics summary .icon{display:none}
+@media(max-width:767px) {
+  body[data-detail]{--bar-height:var(--compact-bar)}
+  body[data-detail] .topbar{height:calc(var(--bar-height) + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
+  body[data-detail] .layout{height:calc(100dvh - var(--bar-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+  body[data-detail] .topbar__note{white-space:nowrap;max-width:none;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .topbar__actions{flex:none}
+  .topbar #return-to-project{min-width:44px;background-clip:padding-box}
+  .task-context{min-height:24px;padding:0 var(--compact-pad);align-items:center;flex-wrap:nowrap;gap:6px;line-height:1.4;}
+  .task-context__scope,.task-context strong{flex:none}
+  .task-context__origin{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .task-meta-group{display:grid;grid-template-columns:minmax(0,1fr) 44px;background:var(--surface);border-bottom:1px solid var(--hairline)}
+  .metabar{min-width:0;padding:0 0 0 var(--compact-pad);gap:2px;border:0;min-height:44px}
+  .metabar__text{white-space:normal;line-height:1.3;overflow-wrap:anywhere}
+  .metabar #slots-toggle{padding-inline:3px;white-space:nowrap;flex:none}
+  .metabar .sse-chip{padding:2px;font-size:11px}
+  .task-diagnostics{padding:0;border:0;align-self:start;min-width:44px}
+  .task-diagnostics summary{display:flex;align-items:center;justify-content:center;min-height:44px;padding:0;list-style:none}
+  .task-diagnostics summary::-webkit-details-marker{display:none}
+  .task-diagnostics summary .icon{display:block;width:20px;height:20px}
+  .task-diagnostics summary span{display:none}
+  .task-meta-group:has(.task-diagnostics[open]) .task-diagnostics{grid-column:1/-1;padding:0 var(--compact-pad)}
+  .task-diagnostics[open] summary{justify-content:flex-start;gap:4px}
+  .task-diagnostics[open] summary span{display:inline}
+  .task-diagnostics[open] p{padding:0 0 8px}
+  .recovery{min-height:44px;padding:0 var(--compact-pad);gap:2px;flex-wrap:nowrap;overflow-x:auto}
+  .recovery .chip{min-height:44px;min-width:44px;padding:2px 4px;border:6px solid transparent;background-clip:padding-box;font-size:12px;gap:3px;white-space:nowrap;flex:none}
+  .recovery .chip .icon{width:13px;height:13px}
+  .board .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 4px;grid-auto-rows:minmax(44px,auto);padding:0 var(--compact-pad)}
+  .board .field--search{grid-column:1;grid-row:1;min-width:0}
+  .board .field--search input{height:44px;font-size:16px}
+  .board .toolbar__count{grid-column:2;grid-row:1;max-width:96px;overflow-wrap:anywhere;font-size:12px;text-align:right;}
+  .board .segmented{grid-row:2;grid-column:1/-1;padding:0;border:0;background:transparent;}
+  .board .segmented > button{min-height:44px;min-width:44px;padding:0 8px;font-size:12px;}
+  .board .segmented__indicator{top:6px;bottom:6px}
+  .board .stage{padding:var(--compact-pad)}
+  .detail{height:100dvh;inset:0;border-radius:0;border:0}
+  .detail__bar{min-height:calc(var(--compact-bar) + env(safe-area-inset-top));padding:env(safe-area-inset-top) var(--compact-pad) 0;gap:2px}
+  .detail__scroll{padding:8px var(--compact-pad) max(12px,env(safe-area-inset-bottom))}
+  .detail__close{min-width:44px;min-height:44px}
+  .task-actions .btn,.confirm__actions .btn,.media-item .btn{min-height:44px;min-width:44px}
+}
+@media(max-width:350px){
+ .recovery .chip .icon{display:none}
+}

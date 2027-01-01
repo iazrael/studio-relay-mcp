@@ -187,7 +187,8 @@ function renderProjectsError(message) {
 // Do not advertise authoring until the workbench confirms its write switch.
 function setProjectWriteState(writable, note) {
   state.writable = writable;
-  $('#project-write-note').textContent = note;
+  const label=$('#project-write-note');
+  label.textContent=note;label.dataset.writable=String(writable);
   $('#create-project').hidden = !writable;
   $('#import-assets').hidden = !writable || !state.projectId;
 }
@@ -541,6 +542,7 @@ $('#asset-tabs').addEventListener('click', e => {
 
 function updateOverview() {
   $('#project-overview').hidden = !state.projectId;
+  $('#project-overview').dataset.ready=String(state.assetsStatus==='ready');
   const cover = $('#project-cover');
   cover.replaceChildren(icon('storyboard'));
   const stage = $('#project-stage'), next = $('#project-next');
@@ -579,15 +581,17 @@ function renderPreview() {
   pane.replaceChildren();
 
   const bar = el('div', 'preview__bar');
-  const back = el('button', 'btn btn--ghost ui-press preview__close');
+  const back = el('button', 'btn btn--ghost ui-press preview__close compact-action');
   back.type = 'button';
   back.append(icon('back'), el('span', null, '返回'));
   back.addEventListener('click', () => closePreview());
+  const asset = state.assets.find((a) => a.id === state.selectedId) || null;
   const projectName = el('p', 'preview__bar-project', currentProjectName());
-  bar.append(back, projectName);
+  const assetName=el('p','preview__bar-name',asset?.name??'素材预览');assetName.title=assetName.textContent;assetName.setAttribute('aria-hidden','true');
+  bar.append(back, projectName, assetName);
+  bar.classList.toggle('has-zoom',asset?.kind==='image');
 
   const scroll = el('div', 'preview__scroll');
-  const asset = state.assets.find((a) => a.id === state.selectedId) || null;
   if (!asset) {
     scroll.append(el('p', 'preview__empty', '选择左侧素材，在这里预览'));
   } else {
@@ -597,12 +601,13 @@ function renderPreview() {
 
     if (asset.kind === 'image') {
       const actions = el('div', 'preview__actions');
-      const zoom = el('button', 'btn ui-press');
+      const zoom = el('button', 'btn ui-press compact-action');
+      zoom.setAttribute('aria-label','放大查看');zoom.title='放大查看';
       zoom.type = 'button';
       zoom.append(icon('expand'), el('span', null, '放大查看'));
       zoom.addEventListener('click', () => openLightbox(asset));
       actions.append(zoom);
-      scroll.append(actions);
+      (mqNarrow.matches?bar:scroll).append(actions);
     }
 
     const meta = el('dl', 'preview__meta');
@@ -674,7 +679,7 @@ function buildMediaStage(asset) {
 function watchMediaError(media, stage, asset, retry) {
   media.addEventListener('error', () => {
     stage.querySelector('.media-error')?.remove();
-    const actions = stage.closest('.preview__scroll')?.querySelector('.preview__actions');
+    const actions = stage.closest('.preview')?.querySelector('.preview__actions');
     if (actions) actions.hidden = true;   // 解不开的图没有可放大的内容
     const box = el('div', 'media-error');
     box.append(icon('alert'), el('p', null, '媒体无法解码，文件可能损坏或格式不受支持。'));
@@ -855,6 +860,18 @@ function handleBreakpointChange() {
   placeSegmentedIndicator(false);
 }
 mqDesktop.addEventListener('change', handleBreakpointChange);
+mqNarrow.addEventListener('change', () => {
+  // Move the *same* control; avoid recreating the player or interrupting playback.
+  const actions=$('#preview .preview__actions');
+  if(!actions)return;
+  const focused=actions.contains(document.activeElement)?document.activeElement:null;
+  const target=$('#preview '+(mqNarrow.matches?'.preview__bar':'.preview__scroll'));
+  if(target){
+    if(mqNarrow.matches)target.append(actions);
+    else target.insertBefore(actions,target.querySelector('.preview__meta'));
+    focused?.focus({preventScroll:true});
+  }
+});
 window.addEventListener('resize', () => placeSegmentedIndicator(false));
 
 /* ── 启动 ─────────────────────────────────────────────── */

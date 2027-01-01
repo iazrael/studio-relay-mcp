@@ -181,3 +181,21 @@ test('reduced motion：关闭立即生效，快速重开稳定', async () => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   }
 });
+
+test('320px 任务列表保留380px，异常入口、搜索、槽位和服务信息直接可操作',async()=>{
+  await page.setViewportSize({width:320,height:640});
+  try{
+    await gotoTasks();
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=380);
+    for(const sel of ['#slots-toggle','.task-diagnostics summary','#task-search','#refresh']){
+      const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
+    }
+    const diagnostics=page.locator('.task-diagnostics');
+    await diagnostics.locator('summary').click();assert.equal(await diagnostics.getAttribute('open'),'');
+    await diagnostics.locator('summary').click();
+    await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor();
+    await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor({state:'hidden'});
+    await page.locator('#recovery-strip .chip--review').click();await row('t-review-proof').waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  } finally{await page.setViewportSize({width:900,height:800});}
+});

@@ -915,7 +915,7 @@ function renderDetail() {
   pane.replaceChildren();
 
   const bar = el('div', 'detail__bar');
-  const close = el('button', 'btn btn--ghost btn--icon ui-press detail__close');
+  const close = el('button', 'btn btn--ghost btn--icon ui-press detail__close compact-action');
   close.type = 'button';
   close.setAttribute('aria-label', '关闭详情');
   close.append(icon('back'));
@@ -1189,8 +1189,9 @@ const fromProject = new URLSearchParams(location.search).get('project');
 if (fromProject) {
   const back = $('#return-to-project');
   back.href = `/?project=${encodeURIComponent(fromProject)}`;
-  back.textContent = '返回项目';
-  $('#task-origin').textContent = `来自 ${fromProject}`;
+  back.querySelector('span').textContent = '返回项目';
+  back.setAttribute('aria-label','返回项目');
+  const originLabel=$('#task-origin');originLabel.textContent=`来自 ${fromProject}`;originLabel.title=originLabel.textContent;
 }
 const wantedTask = (() => {
   const raw = new URLSearchParams(location.search).get('task');
