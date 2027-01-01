@@ -13,8 +13,12 @@
 //   complete/failed），绝不自动重派；换新号重新显式确认是人工决定。
 // - 结果只追加候选：订单完成时按执行者回执 videoRefs 追加候选（个数必须等于
 //   count），候选一经追加不改不删；采用前不改变当前镜头。
-// - 采用必须显式确认并重查版本与锁，过期或锁定不能采用；采用后可逐条撤回（LIFO），
-//   撤回也重查锁与版本（锁定镜头禁止改写），撤回后两版（撤回前/恢复后）都保留可看。
+// - 采用必须显式确认并重查版本与锁，且候选生成时的基线版本必须等于镜头当前版本
+//   （旧候选可看不可采用）；采用后可逐条撤回（LIFO），撤回也重查锁与版本（锁定镜头
+//   禁止改写），并要求当前采用条目仍基于镜头当前版本——外部改版后撤回一律阻止，
+//   不用旧历史覆盖新镜头；撤回后两版（撤回前/恢复后）都保留可看。
+// - adopt/withdraw 在首个 await 前固定已验证的目标参数，在途改写请求对象不影响
+//   锁/版本与候选判定。
 // - 执行者契约：submit({orderId, projectId, shotId, model, count, content}) 登记原单
 //   （orderId 是服务端关联号，与浏览器防重号分开），status(orderId) →
 //   {state:'running'|'complete'|'failed'|'unknown', result?}；complete 时
@@ -268,8 +272,11 @@ export function createShotGeneration({ executor, readShot, now = Date.now } = {}
     const entry = previews.get(previewId);
     if (!entry) fail('NOT_FOUND', '没有这个确认预览，请重新预览。');
     const { request } = entry;
+    // 同号防重按规范化参数比对：inputs 键序不同不算异参（数组内部顺序仍算）。
+    const canonicalInputs = EDITABLE_FIELDS.filter(field => Object.hasOwn(request.inputs, field))
+      .map(field => [field, request.inputs[field]]);
     const signature = JSON.stringify([request.projectId, request.shotId, request.baseVersion,
-      request.model, request.count, request.inputs]);
+      request.model, request.count, canonicalInputs]);
     const key = request.clientKey;
     const existing = requests.get(key);
     if (existing) {
@@ -368,34 +375,50 @@ export function createShotGeneration({ executor, readShot, now = Date.now } = {}
 
   async function adopt(raw) {
     validateTarget(raw, ['candidateId'], '采用');
-    const shot = await loadShot(raw);
-    checkFresh(shot, raw, '采用'); // 过期或锁定不能采用
-    const candidate = (candidateLists.get(shotKey(raw.projectId, raw.shotId)) ?? [])
-      .find(item => item.candidateId === raw.candidateId);
+    // 在首个 await 前固定已验证的目标参数：调用方在途改写对象不影响锁/版本与候选判定。
+    const target = { projectId: raw.projectId, shotId: raw.shotId,
+      candidateId: raw.candidateId, baseVersion: raw.baseVersion };
+    const shot = await loadShot(target);
+    checkFresh(shot, target, '采用'); // 过期或锁定不能采用
+    const candidate = (candidateLists.get(shotKey(target.projectId, target.shotId)) ?? [])
+      .find(item => item.candidateId === target.candidateId);
     if (!candidate) fail('NOT_FOUND', '没有这个候选，或候选属于其他镜头。');
-    const state = adoptionState(raw.projectId, raw.shotId);
-    if (state.current && state.current.candidateId === raw.candidateId) {
+    if (candidate.baseVersion !== shot.version) {
+      // 旧候选可看不可采用：镜头已离开候选生成时的基线，采用会张冠李戴。
+      fail('STALE', '候选基于旧版本生成，镜头已变化，请刷新后重新生成候选；旧候选保留可看。',
+        { currentVersion: shot.version, candidateBaseVersion: candidate.baseVersion });
+    }
+    const state = adoptionState(target.projectId, target.shotId);
+    if (state.current && state.current.candidateId === target.candidateId) {
       fail('ALREADY_ADOPTED', '该候选已是当前采用版本。');
     }
-    const after = Object.freeze({ candidateId: raw.candidateId, content: candidate.content, videoRef: candidate.videoRef, at: now() });
+    const after = Object.freeze({ candidateId: target.candidateId, candidateBaseVersion: candidate.baseVersion,
+      content: candidate.content, videoRef: candidate.videoRef, at: now() });
     const before = state.current;
     state.current = after;
     state.applied.push(after);
-    return { projectId: raw.projectId, shotId: raw.shotId, before, after };
+    return { projectId: target.projectId, shotId: target.shotId, before, after };
   }
 
   async function withdraw(raw) {
     validateTarget(raw, [], '撤回');
-    const shot = await loadShot(raw);
-    checkFresh(shot, raw, '撤回'); // 锁定镜头禁止改写，过期版本不撤
+    // 在首个 await 前固定已验证的目标参数：调用方在途改写对象不影响锁/版本判定。
+    const target = { projectId: raw.projectId, shotId: raw.shotId, baseVersion: raw.baseVersion };
+    const shot = await loadShot(target);
+    checkFresh(shot, target, '撤回'); // 锁定镜头禁止改写，过期版本不撤
     // 只查不建：没有采用记录的镜头不留下空条目。
-    const state = adoptions.get(shotKey(raw.projectId, raw.shotId));
+    const state = adoptions.get(shotKey(target.projectId, target.shotId));
     if (!state || !state.applied.length) fail('NOT_FOUND', '没有可撤回的采用记录。');
     const withdrawn = state.applied[state.applied.length - 1];
+    if (withdrawn.candidateBaseVersion !== shot.version) {
+      // 采用后镜头被外部改版：撤回会恢复旧基线内容，覆盖新镜头，明确阻止。
+      fail('STALE', '当前采用记录基于旧版本，镜头已被外部改版；撤回会用旧历史覆盖新镜头，已阻止，请刷新后人工核对。',
+        { currentVersion: shot.version, adoptedBaseVersion: withdrawn.candidateBaseVersion });
+    }
     state.applied = state.applied.slice(0, -1);
     state.withdrawn.push(Object.freeze({ ...withdrawn, withdrawnAt: now() }));
     state.current = state.applied.length ? state.applied[state.applied.length - 1] : null;
-    return { projectId: raw.projectId, shotId: raw.shotId, withdrawn, current: state.current };
+    return { projectId: target.projectId, shotId: target.shotId, withdrawn, current: state.current };
   }
 
   function order(orderId) {

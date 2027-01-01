@@ -27,11 +27,14 @@ function fakeExecutor() {
 }
 
 function fixture({ shots, executor = fakeExecutor() } = {}) {
-  const f = { executor, clicks: 0, clock: 1000 };
+  const f = { executor, clicks: 0, clock: 1000, beforeShotRead: null };
   f.shots = shots ?? { 'shot-01': { ...baseline } };
   f.shot = () => f.shots['shot-01'];
   f.gen = createShotGeneration({ executor,
-    readShot: async (projectId, shotId) => f.shots[shotId] ?? null,
+    readShot: async (projectId, shotId) => {
+      if (f.beforeShotRead) await f.beforeShotRead(); // TOCTOU 测试的在途篡改点
+      return f.shots[shotId] ?? null;
+    },
     now: () => f.clock });
   f.request = (changes = {}) => {
     const shotId = changes.shotId ?? 'shot-01';
@@ -522,4 +525,72 @@ test('采用状态按镜头隔离', async () => {
   assert.deepEqual(f.gen.adoption('ep10', 'shot-99'), { current: null, applied: [], withdrawn: [] });
   assert.equal(f.gen.candidates('ep10', 'shot-02').length, 1);
   assert.equal(c2.videoRef, 'gen-b');
+});
+
+test('旧候选不能采用到已改版镜头：可看，采用必须 STALE，当前记录不变', async () => {
+  const f = fixture();
+  await f.generate({ inputs: { prompt: '推近' } }, ['gen-a']);
+  const [c1] = f.gen.candidates('ep10', 'shot-01');
+  // 镜头被外部改版（生成基线 v1 → 当前 v2），调用方持最新版本号来采用旧候选
+  f.shots['shot-01'].prompt = '外部新改的提示词';
+  const currentVersion = shotVersion(f.shot());
+  assert.notEqual(currentVersion, c1.baseVersion);
+  await failsWith(f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: c1.candidateId,
+    baseVersion: currentVersion, confirmed: true }), 'STALE');
+  // 旧候选保留可看，采用记录不变
+  assert.equal(f.gen.candidates('ep10', 'shot-01').length, 1);
+  assert.equal(f.gen.adoption('ep10', 'shot-01').current, null);
+  assert.deepEqual(f.gen.adoption('ep10', 'shot-01').applied, []);
+});
+
+test('外部改版后撤回被阻止，不用旧历史覆盖新镜头，当前记录不变', async () => {
+  const f = fixture();
+  await f.generate({ inputs: { prompt: '推近' } }, ['gen-a']);
+  const [c1] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: c1.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  // 采用后镜头被外部改版，再撤回会恢复旧基线内容
+  f.shots['shot-01'].prompt = '外部新改的提示词';
+  await failsWith(f.gen.withdraw({ projectId: 'ep10', shotId: 'shot-01',
+    baseVersion: shotVersion(f.shot()), confirmed: true }), 'STALE');
+  const state = f.gen.adoption('ep10', 'shot-01');
+  assert.equal(state.current.candidateId, c1.candidateId);
+  assert.deepEqual(state.withdrawn, []);
+  assert.deepEqual(state.applied.map(entry => entry.candidateId), [c1.candidateId]);
+});
+
+test('adopt 在途篡改请求对象不影响已验证参数', async () => {
+  const f = fixture();
+  await f.generate({}, ['gen-a']);
+  const [c1] = f.gen.candidates('ep10', 'shot-01');
+  const req = { projectId: 'ep10', shotId: 'shot-01', candidateId: c1.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true };
+  f.beforeShotRead = () => { req.candidateId = 'swapped'; };
+  const adopt1 = await f.gen.adopt(req);
+  assert.equal(adopt1.after.candidateId, c1.candidateId);
+  assert.equal(adopt1.after.videoRef, 'gen-a');
+});
+
+test('withdraw 在途篡改版本号不影响已验证参数', async () => {
+  const f = fixture();
+  await f.generate({ inputs: { prompt: '推近' } }, ['gen-a']);
+  const [c1] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: c1.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  const req = { projectId: 'ep10', shotId: 'shot-01', baseVersion: shotVersion(f.shot()), confirmed: true };
+  f.beforeShotRead = () => { req.baseVersion = 'tampered'; };
+  const w = await f.gen.withdraw(req);
+  assert.equal(w.withdrawn.candidateId, c1.candidateId);
+  assert.equal(f.gen.adoption('ep10', 'shot-01').current, null);
+});
+
+test('同号同参不同字段顺序返回原单，不算异参冲突', async () => {
+  const f = fixture();
+  const p1 = await f.gen.preview(f.request({ clientKey: 'click-1', inputs: { prompt: '推近', duration: 6 } }));
+  const p2 = await f.gen.preview(f.request({ clientKey: 'click-1', inputs: { duration: 6, prompt: '推近' } }));
+  assert.deepEqual(p1.diff, p2.diff);
+  const order = await f.gen.confirm({ previewId: p1.previewId, confirmed: true });
+  const replay = await f.gen.confirm({ previewId: p2.previewId, confirmed: true });
+  assert.equal(replay.orderId, order.orderId);
+  assert.equal(f.executor.calls.submit.length, 1);
 });
