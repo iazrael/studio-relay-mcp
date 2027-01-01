@@ -1,5 +1,5 @@
 import {getJob,generationReady,stageImage,readArtifact,McpOffline} from './mcp-client.mjs';
-import {join,basename,extname,isAbsolute} from 'node:path';
+import {join,basename,extname} from 'node:path';
 import {realpath,unlink} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual as equal} from 'node:util';
@@ -64,7 +64,7 @@ function requireCurrentShot(snapshot,shotId){
 }
 async function jobFor(mcp,record){
   const row=await getJob(mcp,record.requestId);if(!row)return null;
-  if(row.kind!=='flow_video'||!equal(row.args,record.args))throw new GenerationError('任务身份或原参数不符，禁止处理。');return row;
+  if(row.kind!=='flow_video'||!equal(row.args,record.args)||(record.inputs.planSha256&&digest(row.plan)!==record.inputs.planSha256))throw new GenerationError('任务身份或原参数不符，禁止处理。');return row;
 }
 async function projectStatus(mcp,dir,record){
   const candidate=await generationReceipt(dir,record);let state='unverified',collect=false;

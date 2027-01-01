@@ -228,7 +228,7 @@ async function mediaLinks(ctx, rootReal, projects, request_id) {
     if(!bySize.has(asset.bytes))bySize.set(asset.bytes,[]);
     bySize.get(asset.bytes).push({file:join(rootReal,project.id,asset.path),asset});
   }
-  const sizes=[...bySize.keys()].filter(n=>Number.isSafeInteger(n)&&n>0);
+  const sizes=[...bySize.keys()].filter(n=>Number.isSafeInteger(n)&&n>0&&n<=80*1024*1024);
   for(let i=0;i<sizes.length;i+=128){
     const reply=await ctx.mcp.call('job_media',{...(request_id?{request_id}:{}),sizes:sizes.slice(i,i+128)});
     for(const x of reply.links){

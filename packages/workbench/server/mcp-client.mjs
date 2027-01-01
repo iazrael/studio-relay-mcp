@@ -58,13 +58,14 @@ export async function getJob(mcp,id){
   if(!job||job.id!==id)throw Error('任务凭据编号不符。');
   return job;
 }
-export async function stageImage(mcp,bytes,format){
+export async function stageImage(mcp,bytes,format,requestedName){
   if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>20*CHUNK||!['png','jpg','webp'].includes(format))throw Error('引用图片无效。');
-  const sha256=hash(bytes),name=sha256+'.'+format;
+  const sha256=hash(bytes),name=requestedName??(sha256+'.'+format);
+  if(typeof name!=='string'||name.length>200||name.startsWith('.')||/[\\/\x00-\x1f]/.test(name)||!name.toLowerCase().endsWith('.'+format))throw Error('参考图文件名无效。');
   let offset=0;
   while(offset<bytes.length){
     const end=Math.min(bytes.length,offset+CHUNK);
-    const r=await mcp.call('artifact_stage',{sha256,format,total_bytes:bytes.length,offset,data:bytes.subarray(offset,end).toString('base64')});
+    const r=await mcp.call('artifact_stage',{sha256,format,...(requestedName?{name}:{}),total_bytes:bytes.length,offset,data:bytes.subarray(offset,end).toString('base64')});
     if(r.name!==name||r.complete&&r.next_offset!==bytes.length||!r.complete&&r.next_offset!==end)throw Error('参考图分块回执无效。');
     if(r.complete)return name;
     offset=end;

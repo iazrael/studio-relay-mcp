@@ -1,4 +1,4 @@
-import {getJob,generationReady,stageImage,readArtifact,McpOffline} from './mcp-client.mjs';
+import {getJob,generationReady,readArtifact,McpOffline} from './mcp-client.mjs';
 // Project-level narration: durable intent before submission, explicit collection, never automatic adoption.
 import {dirname,join} from 'node:path';
 import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
