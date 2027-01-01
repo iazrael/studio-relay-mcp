@@ -1,6 +1,6 @@
 // A first frame is a local, explicitly collected candidate, never an automatic draft edit.
 import {dirname,basename,join,extname} from 'node:path';
-import {mkdtemp,readdir,realpath,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -13,7 +13,6 @@ import {once,safeBytes,safeDir,sha,generationRecords} from './workbench-generati
 const exec=promisify(execFile), ledger='.workbench-first-frames';
 const idPattern=/^wb-draw-[a-f0-9]{64}$/;
 const filePattern=/^(wb-draw-[a-f0-9]{64})\.(png|jpg|webp)$/;
-export const reservedFrame=name=>filePattern.test(name);
 const digest=value=>sha(JSON.stringify(value)), json=bytes=>{try{return JSON.parse(bytes);}catch{return null;}};
 const reply=(status,body)=>({status,body}), live=q=>q&&!q.closing&&!q.browserClosing;
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -69,8 +68,22 @@ export async function firstFramePin(dir,projectId,source,shotId){
   const r=await readRecord(dir,projectId,m[1]);
   if(!r||(shotId!==undefined&&r.input.shotId!==shotId))return null;
   const p=await receipt(dir,r);
-  if(!p||p.format!==m[2]||await candidateMediaHash(dir,source)!==p.sha256)return null;
+  if(!p||p.format!==m[2]||(await lstat(join(dir,source)).catch(()=>null))?.size!==p.bytes||await candidateMediaHash(dir,source)!==p.sha256)return null;
   return p;
+}
+// Collection can preserve history but a new adoption must still be from the
+// exact saved shot and reference snapshot the operator confirmed.
+export async function canBindFirstFrame(dir,projectId,source,prior,nextShot){
+  const p=await firstFramePin(dir,projectId,source,nextShot.id);
+  if(!p)return false;
+  const old=prior?.doc.shots.find(s=>s.id===nextShot.id);
+  if(old?.source===source)return true; // already adopted through a verified CAS save
+  const r=await readRecord(dir,projectId,p.requestId);
+  if(!old||old.locked||nextShot.locked||old.adoptedCandidate||nextShot.adoptedCandidate||
+     prior.version!==r.input.revision||old.source!==r.input.source||digest(prior.sources)!==digest(r.input.sources)||
+     ['duration','narration','prompt','referenceIds'].some(k=>digest(old[k])!==digest(nextShot[k])))return false;
+  for(const ref of r.input.references)if(await candidateMediaHash(dir,ref.source)!==ref.sha256)return false;
+  return true;
 }
 function assetOf(projectId,p){
   const name=p.requestId+'.'+p.format,source='assets/'+name,path='制作/'+source,id=encodeId(projectId+'/'+path);
@@ -83,11 +96,12 @@ async function status(dir,r,queue,snapshot){
   try{
     const row=jobFor(queue,r);
     if(row){state=row.state;collect=!asset&&state==='complete';}
+    else if(asset)state='complete';
     else if(await abandoned(dir,r.requestId))state='abandoned';
     else canAbandon=Boolean(!p&&live(queue));
   }catch{state='mismatch';}
   const shot=snapshot?.draft?.shots?.find(s=>s.id===r.input.shotId);
-  let current=Boolean(!snapshot?.conflict&&snapshot?.version===r.input.revision&&digest(snapshot.sources)===digest(r.input.sources)&&shot?.source===r.input.source&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate);
+  let current=Boolean(!snapshot?.conflict&&snapshot?.writable?.enabled&&snapshot?.version===r.input.revision&&digest(snapshot.sources)===digest(r.input.sources)&&shot?.source===r.input.source&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate);
   if(current)for(const ref of r.input.references){if(await candidateMediaHash(dir,ref.source)!==ref.sha256){current=false;break;}}
   return {requestId:r.requestId,revision:r.input.revision,state,collect,canAbandon,asset,current};
 }
@@ -182,7 +196,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,qu
       else {
         for(const r of all){if(!terminal.has(jobFor(queue,r)?.state)&&!(jobFor(queue,r)===null&&await abandoned(dir,r.requestId)))fail('该镜头有未核对的原首帧任务，请先核对原号。');}
       }
-      if(!reason){await canSubmitFlow(dir,projectId,shotId,queue);preview={requestId:d.r.requestId,digest:d.confirmation,revision:a.revision,prompt:a.prompt,model:a.model,options:a.options,references:a.references.map(({name,...value})=>value)};}
+      if(!reason){await canSubmitFlow(dir,projectId,shotId,queue);preview={requestId:d.r.requestId,digest:d.confirmation,revision:a.revision,prompt:a.prompt,model:a.model,options:a.options,cost:'unknown',references:a.references.map(({name,...value})=>value)};}
     }catch(e){reason=safeError(e).message;}
     const list=[];for(const r of all)list.push(await status(dir,r,queue,snapshot));
     return reply(200,{preview,reason,records:list,referenceOptions:options,modelOptions});
@@ -208,7 +222,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,qu
         const r=all.find(r=>r.requestId===body.requestId);if(!r)fail('首帧不属于当前镜头。');
         const old=await status(dir,r,queue,snapshot);
         const asset=old.asset??await collect(dir,r,queue,async()=>{if((await check()).version!==snapshot.version)fail('收录期间草稿变化，请重新核对。');});
-        return reply(200,{asset,requestId:r.requestId});
+        return reply(200,{asset,requestId:r.requestId,record:await status(dir,r,queue,snapshot)});
       }
       const make=async snapshot=>derive({rootReal,projectId,shotId,queue,dir,snapshot,settings:body.settings,referenceOptions:await referenceOptions()});
       const d=await make(snapshot),r=d.r;

@@ -591,8 +591,8 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
     if(shot.draftAdded && shot.source!==null && (!registered.has(shot.source)||!await candidateMediaHash(join(root,projectId,DRAFT_DIR),shot.source)))
       fail(400,'新增镜头来源缺失或路径不安全，请重新选择。');
     if(shot.draftAdded && shot.source && /^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(shot.source.split('/').at(-1))){
-      const {firstFramePin}=await import('./workbench-first-frame.mjs');
-      if(!await firstFramePin(join(root,projectId,DRAFT_DIR),projectId,shot.source,shot.id))fail(400,'首帧素材与本镜原任务凭据不符。');
+      const {canBindFirstFrame}=await import('./workbench-first-frame.mjs');
+      if(!await canBindFirstFrame(join(root,projectId,DRAFT_DIR),projectId,shot.source,prior,shot))fail(400,'首帧素材与本镜原任务或当前保存版本不符，请重新核对。');
     }
     const c=shot.adoptedCandidate;
     if(!c) continue;

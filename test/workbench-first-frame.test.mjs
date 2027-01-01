@@ -91,3 +91,62 @@ test('连续帧、尾帧及原视频描述均保留，只有显式绑定改来�
  const updated=(await f.draft()).draft.shots[0];assert.deepEqual(updated,{...baseline,source:asset.source});
  assert.deepEqual(await readFile(join(f.dir,previous)),pic(20));assert.deepEqual(await readFile(join(f.dir,tail)),pic(25));
 });
+test('读历史仍能收录但旧版本和锁镜不能绑定；伪造名/跨项目/软链均拒绝',async t=>{
+ const f=await fixture(t),{preview}=await f.get();const submit={action:'submit',confirmed:true,digest:preview.digest};
+ assert.equal(preview.cost,'unknown');
+ assert.equal((await f.post(submit)).status,200);const {bytes,path}=await f.complete(preview.requestId);
+ // A later edit is not the confirmed snapshot.
+ assert.equal((await f.save(d=>d.shots[0].prompt='新编辑')).status,200);
+ const c=await f.post({action:'collect',confirmed:true,requestId:preview.requestId});assert.equal(c.status,200);const {asset,record}=await c.json();assert.equal(record.current,false);
+ assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,400);
+ const history=await f.get();assert.equal(history.records[0].asset.id,asset.id);assert.equal(history.records[0].current,false);
+ assert.equal((await f.save(d=>d.shots[0].locked=true)).status,200);
+ assert.equal((await f.get()).preview,null);
+ assert.equal((await f.post({action:'collect',confirmed:true,requestId:preview.requestId})).status,409);
+ const name='wb-draw-'+'1'.repeat(64)+'.png',forged='assets/'+name;
+ await writeFile(join(f.dir,forged),bytes);
+ assert.equal((await f.save(d=>d.shots[1].source=forged)).status,400);
+ assert.equal((await f.request('/assets')).status,200);
+ const listed=await (await f.request('/assets')).json();assert.ok(!listed.assets.some(a=>a.name===name));
+ await rm(join(f.dir,forged));await symlink(path,join(f.dir,forged));assert.equal((await f.save(d=>d.shots[1].source=forged)).status,400);
+});
+test('真实 queue double 保留普通 draw 元数据，专用首帧下载SHA；blocked 与 uncertain 严格区别',async t=>{
+ const f=await fixture(t),{JobQueue}=await import('../src/queue.mjs'),{launchDouble}=await import('./double.mjs');
+ let q=new JobQueue(f.studio,config,launchDouble);f.queue=q;
+ try{
+   q.submit('draw',{request_id:'ordinary',session:'ordinary',prompt:'ordinary asset',references:[]});await q.worker;
+   assert.equal(q.db.get('ordinary').state,'complete');
+   assert.equal(JSON.parse(q.db.get('ordinary').result).sha256,undefined);
+   const settings={prompt:'首帧已确认下载',referenceIds:[]},p=(await(await f.post({action:'preview',settings})).json()).preview;
+   assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);
+   await q.worker;const row=q.db.get(p.requestId),o=JSON.parse(row.result);
+   assert.equal(row.state,'complete',row.error);assert.equal(o.sha256,sha(await readFile(o.path)));
+   assert.match(o.browserResult.imageKey,/^[a-f0-9]{64}$/);
+   // Existing queue states are directly surfaced, no invented failed/unknown mapping.
+   q.db.set(p.requestId,'blocked',{});const b=(await f.get()).records.find(r=>r.requestId===p.requestId);assert.equal(b.state,'blocked');assert.equal(b.collect,false);assert.equal(b.canAbandon,false);
+   const next={prompt:'下一个明确请求',referenceIds:[]};assert.ok((await (await f.post({action:'preview',settings:next})).json()).preview);
+   q.db.set(p.requestId,'uncertain',{});const u=await f.get();assert.equal(u.records.find(r=>r.requestId===p.requestId).state,'uncertain');assert.equal(u.preview,null);assert.equal(u.records[0].canAbandon,false);
+   assert.equal((await f.post({action:'abandon',confirmed:true,requestId:p.requestId})).status,409);
+   assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);
+   const clicks=await readFile(join(f.studio,'clicks.jsonl'),'utf8');assert.equal(clicks.trim().split('\n').length,2);
+ }finally{await q.close();}
+});
+test('实际 queue 的打开失败无点击为 blocked；生成点击后断线为 uncertain，不能再派发',async t=>{
+ const f=await fixture(t),{JobQueue}=await import('../src/queue.mjs'),{launchDouble}=await import('./double.mjs');
+ let failOpen=true;
+ const q=new JobQueue(f.studio,config,home=>failOpen?Promise.reject(Error('fixture open failed')):launchDouble(home));f.queue=q;
+ try{
+   const p=(await f.get()).preview;assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest})).status,200);
+   await q.worker;assert.equal(q.db.get(p.requestId).state,'blocked');
+   assert.equal(await readFile(join(f.studio,'clicks.jsonl'),'utf8').catch(e=>e.code==='ENOENT'?'':Promise.reject(e)),'');
+   assert.equal((await f.get()).records[0].state,'blocked');
+   failOpen=false;
+   const settings={prompt:'DISCONNECT_AFTER_CLICK',referenceIds:[]},n=(await(await f.post({action:'preview',settings})).json()).preview;
+   assert.ok(n);assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
+   await q.worker;const row=q.db.get(n.requestId);assert.equal(row.state,'uncertain',row.error);
+   const view=await f.get();assert.equal(view.preview,null);assert.equal(view.records.find(r=>r.requestId===n.requestId).state,'uncertain');
+   assert.equal((await f.post({action:'abandon',confirmed:true,requestId:n.requestId})).status,409);
+   assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
+   assert.equal((await readFile(join(f.studio,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);
+ }finally{await q.close();}
+});
