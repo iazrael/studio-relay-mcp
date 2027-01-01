@@ -73,10 +73,11 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     const issue=(code,label,target='shot')=>issues.push({code,label,target});
     const associated=candidates.get(shot.id)??[];
     const selected=shot.adoptedCandidate??null;
-    const fileHash=await media(shot.source,['image','video']);
+    const effectiveSource=selected?.source??shot.source;
+    const fileHash=await media(effectiveSource,['image','video']);
     const pin=selected&&Object.hasOwn(snapshot?.candidateHashes??{},selected.source)?snapshot.candidateHashes[selected.source]:null;
-    const adopted=!!fileHash&&valid&&(!selected||(shot.source===selected.source&&fileHash===pin&&associated.some(c=>c.id===selected.id&&c.source===selected.source&&c.sha256===pin)));
-    const source=adopted?'verified':shot.source?'unknown':'missing';
+    const adopted=!!fileHash&&valid&&(!selected||(fileHash===pin&&associated.some(c=>c.id===selected.id&&c.source===selected.source&&c.sha256===pin)));
+    const source=adopted?'verified':effectiveSource?'unknown':'missing';
     const reviewRow=reviews?.shots?.find(s=>s.shotId===shot.id);
     const currentReview=adopted&&reviewRow?reviewStatus(reviewRow.effectiveReview):null;
     const stale=reviews?.history?.some(r=>r.shotId===shot.id&&r.stale);
@@ -99,7 +100,7 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
       else {const row=job(req);states.push(!row?'needs_check':active.has(row.state)?'active':terminal.has(row.state)?'none':'needs_check');}
     }
     generation=states.includes('needs_check')?'needs_check':states.includes('active')?'active':states.includes('collected')||associated.length?'collected':generation;
-    const unused=associated.filter(c=>!(adopted&&c.source===shot.source&&c.sha256===fileHash));
+    const unused=associated.filter(c=>!(adopted&&c.source===effectiveSource&&c.sha256===fileHash));
     const unreviewed=unused.filter(c=>reviewStatus(reviewRow?.media?.find(m=>m.candidateId===c.id&&m.source===c.source&&m.sha256===c.sha256)?.currentReview)!=='changes');
     const refs=Array.isArray(shot.referenceIds)?shot.referenceIds:[];
     const frameSources=[...(shot.source&&MEDIA_TYPES.get(extname(shot.source).toLowerCase())?.[0]==='image'?[shot.source]:[]),...refs.map(r=>typeof r==='string'&&r.startsWith('制作/')?r.slice(3):r)];
@@ -107,7 +108,7 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
       (await Promise.all(frameSources.map(r=>media(r,['image'])))).every(Boolean);
     let state;
     if(!valid||conflict||!saved){state='unknown';issue(!saved?'unsaved':'identity_unknown',!saved?'请先保存草稿':'草稿或镜头来源待核对');}
-    else if(shot.source&&!adopted){state='unknown';issue('source_unknown','画面文件或采用凭据待核对');}
+    else if(effectiveSource&&!adopted){state='unknown';issue('source_unknown','画面文件或采用凭据待核对');}
     else if(generation==='needs_check'||ledger===null){state='reconcile';issue('generation_unknown','原任务待核对','generation');}
     else if(generation==='active'){state='pending';issue('generation_active','原任务进行中','generation');}
     else if(unreviewed.length){state='review';issue('candidate_review','已有候选可审片','review');}

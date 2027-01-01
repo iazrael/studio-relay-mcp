@@ -29,7 +29,7 @@ test('候选只有实际文件和回执指纹吻合才待审；已采用的指�
   f.snapshot.storyboard.candidates=[candidate];
   let r=await readProjectReadiness(f);
   assert.equal(r.shots[1].state,'review');
-  f.snapshot.draft.shots[1].source=candidate.source;
+  // Original source stays immutable: selected candidate is stored separately.
   f.snapshot.draft.shots[1].adoptedCandidate={id:candidate.id,source:candidate.source};
   f.snapshot.candidateHashes={[candidate.source]:h};
   r=await readProjectReadiness(f);assert.equal(r.shots[1].state,'adopted');
