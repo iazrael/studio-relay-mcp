@@ -44,6 +44,7 @@ test('320px：从空项目写字幕和旁白，不消费 TTS；重载草稿可�
   assert.equal(await save.count(),1);
   await page.setViewportSize({width:320,height:780});
   assert.equal(await save.getAttribute('id'),'save');assert.equal(await save.isVisible(),true);
+  assert.ok(await page.locator('#undo').isVisible(),'时间轴也可访问同一全局撤回入口');
   await save.click();await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
   assert.equal(saves.length,1);assert.equal(await save.isVisible(),true);
   await page.reload();await page.locator('.timeline-captions [data-authored-id]').click();
