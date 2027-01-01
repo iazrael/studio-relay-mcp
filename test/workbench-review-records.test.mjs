@@ -75,7 +75,8 @@ ui('mobile Chromium compares real clips at one time and records review without a
     const context={shotId:'s1',revision:1,canWrite:true};
     const api=async(url,opts)=>{const r=await fetch(url,opts),b=await r.json();if(!r.ok)throw Error(b.error);return b;};
     window.reviewChanged=0;
-    createShotReview(host,{projectId:project,api,getContext:()=>context,onChanged:()=>{window.reviewChanged++;}}).update(context);
+    window.qaReview=createShotReview(host,{projectId:project,api,getContext:()=>context,onChanged:()=>{window.reviewChanged++;}});
+    window.qaReview.update(context);
   },project);
   await page.locator('#qa-review summary').first().click();
   await page.getByLabel('A 候选',{exact:true}).waitFor();
@@ -156,5 +157,8 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.equal(await page.getByLabel('审片备注').inputValue(),'旧页面尚有备注');
   assert.equal((await get('/reviews')).history.length,1);
   assert.equal(await page.evaluate(()=>window.reviewChanged),1);
+  await page.evaluate(()=>window.qaReview.update({shotId:'s2',revision:2,canWrite:true}));
+  assert.equal(await page.locator('#qa-review details.sb-review').evaluate(n=>n.open),false);
+  assert.equal(await page.locator('#qa-review video').count(),0);
 
 });

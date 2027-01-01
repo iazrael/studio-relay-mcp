@@ -176,7 +176,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     update(next){
       host.hidden=!next;
       const changed=next?.shotId!==context?.shotId||next?.revision!==context?.revision;
-      if(next?.shotId!==context?.shotId){aId=bId=null;reviewSide='A';}
+      if(next?.shotId!==context?.shotId){aId=bId=null;reviewSide='A';panel.open=false;stop();}
       context=next;
       if(changed){++epoch;stop();view=null;content.replaceChildren();if(context&&panel.open)void refresh();}
       else repaint();
