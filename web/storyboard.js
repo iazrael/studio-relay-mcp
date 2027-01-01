@@ -88,6 +88,8 @@ const requestedProject = new URLSearchParams(window.location.search).get('projec
 const MODE = requestedProject && requestedProject.trim() ? 'real' : 'sim';
 const PROJECT_ID = MODE === 'real' ? requestedProject.trim() : null;
 const DRAFT_URL = MODE === 'real' ? `/api/projects/${encodeURIComponent(PROJECT_ID)}/storyboard-draft` : null;
+// AI 建议面板（4AI1）只在真实模式 + 显式 ?ai=1 时加载；正常分镜页不带该参数，行为不变。
+const AI_DEMO = MODE === 'real' && new URLSearchParams(window.location.search).get('ai') === '1';
 
 class ApiError extends Error {
   constructor(message, status, body) {
@@ -385,6 +387,7 @@ async function initReal() {
   const ticket = resetTimelineData();
   void loadAssets(ticket);
   void loadTimeline(ticket);
+  if (AI_DEMO) void initAiDemo();
 }
 
 let timelineDataEpoch = 0;
@@ -401,6 +404,70 @@ async function loadTimeline(ticket) {
     if (ticket !== timelineDataEpoch) return;
     timeline.setProjection(data);
   } catch { if (ticket === timelineDataEpoch) timeline.setError('时间轴数据读取失败，请重读页面。'); }
+}
+
+// ── AI 演示面板（4AI1）：正常模式不加载，不改既有行为 ────
+// 面板只通过 bridge 访问分镜编辑器：选中镜头、锁、脏输入确认、命令通道与状态栏。
+// applySuggestionFields 是「带入」的唯一入口：逐条走 applyCommand（edit），与手动
+// 保存共用版本推进与撤回历史；任何守护不满足都不改会话。
+const AI_FIELD_LABELS = { prompt: '提示词', narration: '旁白' };
+let aiNotify = null;
+function aiBridge() {
+  return {
+    selectedShotId: () => currentShot()?.id ?? null,
+    shotLocked: () => currentShot()?.locked ?? true,
+    saving: () => state.saving,
+    readonly: () => readOnlyNow(),
+    formDirty,
+    confirmDiscard,
+    announce,
+    sessionRevision: () => state.session.revision, // AI 面板发送时绑定，带入前核对（含撤回与重读）
+    // 表单内容签名（输入值 + 参考素材列表，顺序敏感）：AI 面板在「确认放弃」时刻取基线，
+    // 执行前比对——确认之后的新输入或参考增删不在授权范围内，不得被旧建议覆盖。
+    formSignature: () => JSON.stringify([
+      document.getElementById('f-narration').value,
+      document.getElementById('f-prompt').value,
+      document.getElementById('f-duration').value,
+      JSON.stringify(state.refs),
+    ]),
+    onShotChange: callback => { aiNotify = callback; },
+    async applySuggestionFields(shotId, changes) {
+      if (state.saving) return { ok: false, error: '其他操作正在进行，请稍候。' };
+      const shot = currentShot();
+      if (!shot || shot.id !== shotId) return { ok: false, error: `当前选中镜头已不是 ${shotId}。` };
+      if (state.readonly) return { ok: false, error: '当前分镜只读，不能带入。' };
+      if (shot.locked) return { ok: false, error: `分镜 ${shotId} 已锁定，需显式解锁后才能带入。` };
+      // 旧回复不能覆盖新编辑：建议的 before 与当前会话值不一致即拒绝。
+      for (const { field, before } of changes) {
+        if (shot[field] !== before) {
+          return { ok: false, error: `分镜 ${shotId} 的${AI_FIELD_LABELS[field] ?? field}在建议生成后又有新修改，旧建议不能覆盖，请重新发送。` };
+        }
+      }
+      let session = state.session;
+      try {
+        for (const { field, value } of changes) {
+          session = applyCommand(session, { type: 'edit', shotId, field, value, baseRevision: session.revision }).session;
+        }
+      } catch (error) {
+        if (error instanceof WorkbenchEditError) return { ok: false, error: error.message };
+        throw error;
+      }
+      state.session = session;
+      renderAll();
+      return { ok: true };
+    },
+  };
+}
+async function initAiDemo() {
+  $('ai-panel').hidden = false;
+  $('top-note').textContent = 'AI 模拟演示 · 无真实上游 · 建议不自动写入';
+  $('memory-note').textContent += ' AI 建议面板是隔离演示：仅使用模拟上游与模拟镜头核对，建议需手动带入与手动保存，不会自动写入草稿。';
+  try {
+    const { initAiPanel } = await import('./storyboard-ai.js');
+    await initAiPanel(aiBridge(), PROJECT_ID);
+  } catch (error) {
+    announce(`AI 演示面板载入失败：${error.message}`, true);
+  }
 }
 
 // 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
@@ -525,6 +592,7 @@ async function selectShot(key) {
     state.selectedKey = key;
     renderAll();
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
+    aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
   }
   if (window.matchMedia('(max-width: 767px)').matches) {
     document.body.dataset.view = 'detail';
@@ -817,6 +885,7 @@ async function rereadReal() {
       : '已重读服务端内容：草稿暂不可用，只读展示，未落盘修改已放弃。');
     void loadAssets(ticket);
     void loadTimeline(ticket);
+    aiNotify?.(); // 重读重建会话并重置选中：AI 面板旧建议随之作废，不得复用
   };
   try {
     rebuild(await api(DRAFT_URL));

@@ -143,6 +143,51 @@
       </details>
       </form>
 
+      <!-- AI 建议（第四批 4AI1 隔离演示）：仅 ?project=…&ai=1 时由 storyboard.js 显示。
+           建议不自动写入：带入是显式操作且只进内存会话，落盘靠编辑器「保存修改」手动 PUT。 -->
+      <section aria-label="AI 建议（模拟）" id="ai-panel" hidden>
+        <div class="sb-ai__head">
+          <h2 class="sb-sec-title">AI 建议（模拟）</h2>
+          <span class="sb-badge sb-badge--warn"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>仅模拟数据 · 无真实上游与消费</span>
+        </div>
+        <p class="sb-ai__hint" id="ai-hint">针对当前选中镜头比较三条模拟建议：核对发送 → 标记偏好 → 手动带入编辑区 → 手动保存草稿。带入不落盘，可用状态栏撤回。</p>
+        <p class="sb-ai__shot" id="ai-shot" hidden></p>
+        <div class="sb-ai__form">
+          <div class="sb-field">
+            <label for="ai-intent">本次意图</label>
+            <textarea id="ai-intent" maxlength="1000" rows="2" placeholder="例如：突出主体，保留环境"></textarea>
+          </div>
+          <div class="sb-field">
+            <label for="ai-combination">可用组合</label>
+            <select id="ai-combination"></select>
+          </div>
+          <div class="sb-actions">
+            <button type="button" class="btn ui-press" id="ai-prepare">查看发送内容</button>
+            <button type="button" class="btn btn--primary ui-press" id="ai-send" disabled>确认并发送模拟请求</button>
+          </div>
+        </div>
+        <p class="sb-ai__context" id="ai-context" hidden></p>
+        <label class="sb-ai__confirm" id="ai-confirm-label" hidden><input type="checkbox" id="ai-confirmed"> 我已核对本次模拟发送内容</label>
+        <p class="sb-ai__status" id="ai-status" role="status" aria-live="polite">等待核对发送内容（模拟）</p>
+        <div class="sb-actions">
+          <button type="button" class="btn btn--ghost ui-press" id="ai-refresh">重新核对状态</button>
+        </div>
+        <div class="sb-actions" id="ai-actions" hidden>
+          <button type="button" class="btn btn--primary ui-press" id="ai-bring" disabled>带入编辑区（不保存）</button>
+          <button type="button" class="btn btn--ghost ui-press" id="ai-abort">中止请求</button>
+          <button type="button" class="btn btn--ghost ui-press" id="ai-reject">拒绝整组</button>
+        </div>
+        <ul class="sb-ai__cards" id="ai-suggestions"></ul>
+        <details class="sb-sim" id="ai-sim-box">
+          <summary>模拟异常（仅演示进程内存）</summary>
+          <p class="sb-sim__hint">仅改变本次演示进程的模拟状态，重启演示后恢复；不修改任何文件。</p>
+          <div class="sb-order__btns">
+            <button type="button" class="btn btn--ghost ui-press" id="ai-simulate-stale">模拟镜头变化</button>
+            <button type="button" class="btn btn--ghost ui-press" id="ai-simulate-quota">模拟额度耗尽</button>
+          </div>
+        </details>
+      </section>
+
       <section aria-label="与原稿差异">
         <h2 class="sb-sec-title">与原稿差异</h2>
         <p class="sb-diff__summary" id="diff-summary"></p>
