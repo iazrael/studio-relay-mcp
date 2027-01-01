@@ -4,7 +4,7 @@ module.exports = {
     name: 'studio-relay-workbench',
     cwd: __dirname,
     script: process.execPath,
-    args: ['./tools/workbench.mjs'],
+    args: ['./packages/workbench/server/workbench.mjs'],
     interpreter: 'none',
     exec_mode: 'fork',
     instances: 1,

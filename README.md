@@ -35,6 +35,13 @@
 | `browser_release_draw` | 不调用模型 | 用末次 request_id 核验并关闭非活动的已完成生图页，临时会话关闭后无法恢复 |
 | `browser_close` | 不调用模型 | 全部任务结束后关闭独立 Chrome |
 
+## 仓库与运行方式
+
+- **制作工作台**：`packages/workbench/web/` 是界面，`packages/workbench/server/` 是 HTTP 服务；在仓库根目录用 `npm run start:workbench` 独立启动。
+- **MCP 与工具**：`packages/mcp/` 包含 stdio 服务、单一生成队列、Chrome/Flow 适配和媒体 CLI。用 `npm run start:mcp` 单独启动，原客户端的 `node src/server.mjs` 入口继续可用。
+- 独立工作台不接管生成队列。需要从工作台提交生成时，仍使用原组合模式 `STUDIO_WORKBENCH=1 node src/server.mjs`，不必另外启动 HTTP 服务。
+- 改动后可分别跑 `npm run test:workbench-unit` 或 `npm run test:mcp`；跨包连接用 `npm run test:integration`，全量入口保持 `npm run test:all`。详见[拆包设计](docs/设计/制作工作台与MCP分包.md)。
+
 ## 快速开始：先生成一句语音
 
 **准备：** 已验证的系统是 **macOS + Google Chrome**。需要 **Node.js 22.18+**（推荐 24 LTS）、能登录 Google AI Studio 的账号，以及支持 **MCP `2026-07-28`（`server/discover`）** 的本地 stdio 客户端。仅支持旧握手的客户端连不上。

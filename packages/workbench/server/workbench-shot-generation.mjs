@@ -2,9 +2,8 @@ import {join,basename,extname,isAbsolute} from 'node:path';
 import {realpath,unlink} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {flowPlan} from '../src/flow.mjs';
-import {flowInput} from '../src/server.mjs';
-import {artifactFingerprint} from '../src/artifact.mjs';
+import {flowInput} from '@studio-relay/mcp/contracts';
+import {artifactFingerprint} from '@studio-relay/mcp/contracts';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
 import {generationRecords,generationReceipt,ledgerName,once,requestPattern,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
 const run=promisify(execFile), outcome=(status,body)=>({status,body});
@@ -13,7 +12,7 @@ const digest=o=>sha(JSON.stringify(o));
 const unique=items=>[...new Set(items)];
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const active=new Set(['queued','preparing','submitted','uncertain','held','download_held','download_queued']);
-const live=q=>q&&!q.closing&&!q.browserClosing;
+const live=q=>Boolean(q?.available);
 class GenerationError extends Error{}
 const message=e=>e instanceof GenerationError?e.message:'生成配置、媒体或任务凭据校验失败，请在项目或任务中心核对。';
 async function frame(dir,source){
@@ -53,7 +52,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings}){
   const raw={prompt:shot.prompt,model:flow.model,aspect_ratio:flow.aspect_ratio,duration_seconds:shot.duration,...(flow.resolution?{resolution:flow.resolution}:{}),...Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,v.name])),track_result:true};
   if(!live(queue))throw new GenerationError('执行服务未连接，当前只能查看。');
   const {request_id:_,...normalized}=flowInput.parse({request_id:'validation',...raw});
-  const plan=flowPlan(queue.config,'flow_video',normalized);
+  const plan=queue.plan('flow_video',normalized);
   if(plan.flowUi!=='google-flow')throw new GenerationError('只支持已校准的原生 Flow 视频。');
   const inputs={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,args:normalized,frames:Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,{source:v.source,sha256:v.sha256}])),flowProject:plan.newUrl};
   const inputDigest=digest(inputs),confirmation=digest({rootReal,inputDigest});
@@ -66,7 +65,7 @@ function requireCurrentShot(snapshot,shotId){
   if(shots.length!==1||shots[0].locked)throw new GenerationError('原镜头已移除、编号不唯一或已锁定，请在任务中心保留原结果。');
 }
 function jobFor(queue,record){
-  const row=queue?.db?.get(record.requestId);if(!row)return null;
+  const row=queue?.job(record.requestId);if(!row)return null;
   if(row.kind!=='flow_video'||row.args!==JSON.stringify(record.args))throw new GenerationError('任务身份或原参数不符，禁止处理。');return row;
 }
 async function projectStatus(queue,dir,record){
@@ -76,7 +75,7 @@ async function projectStatus(queue,dir,record){
   return {requestId:record.requestId,revision:record.revision,state,candidate,collect};
 }
 async function stage(queue,frames){
-  const root=await realpath(queue.studio.root);await safeDir(root,'inputs');
+  const root=await realpath(queue.artifactRoot);await safeDir(root,'inputs');
   for(const f of Object.values(frames)){
     await once(root,'inputs/'+f.name,f.bytes);
     if(f.sha256!==(await artifactFingerprint(join(root,'inputs',f.name),{image:true}))?.sha256)throw new GenerationError('引用图像文件不完整。');
@@ -84,7 +83,7 @@ async function stage(queue,frames){
 }
 async function collect(queue,dir,record,recheck){
   const row=jobFor(queue,record);if(row?.state!=='complete')throw new GenerationError('原任务未完成；请在任务中心核对或补下载。');
-  const result=JSON.parse(row.result),root=await realpath(queue.studio.root),outputs=await realpath(join(root,'outputs'));
+  const result=JSON.parse(row.result),root=await realpath(queue.artifactRoot),outputs=await realpath(join(root,'outputs'));
   if(outputs!==join(root,'outputs')||!isAbsolute(result.path)||await realpath(result.path)!==join(outputs,basename(result.path))||!new RegExp('^'+record.requestId+'(?:\\.recovered-[a-f0-9]{16}(?:-\\d+)?)?\\.mp4$').test(basename(result.path))||typeof result.clip_id!=='string'||!result.clip_id||result.browserResult?.clip_id!==result.clip_id)throw new GenerationError('原任务缺少可信视频下载凭据。');
   const p=join(outputs,basename(result.path)),proof=await artifactFingerprint(p,{mp4:true});
   if(!proof||proof.sha256!==result.sha256||proof.bytes!==result.bytes)throw new GenerationError('视频与原任务指纹不符；请按原号补下载。');
@@ -132,8 +131,8 @@ export async function handleShotGeneration(options){
     const existing=records.find(r=>r.requestId===d.args.request_id);
     if(existing)return outcome(200,{record:await projectStatus(queue,dir,existing),message:'原任务已登记，未重复提交。'});
     if(records.some(r=>r.shotId===shotId&&(!jobFor(queue,r)||active.has(jobFor(queue,r).state))))return reject('该镜头有未核对原任务。请到任务中心处理，禁止重复生成。');
-    if(queue.paused?.has('Flow')||queue.closing||queue.browserClosing)return reject('Flow 当前暂停或正在关闭。');
-    if(queue.db.get(d.args.request_id))return reject('任务编号已存在但无本项目提交凭据，禁止接管。');
+    if(queue.paused('Flow')||!queue.available)return reject('Flow 当前暂停或正在关闭。');
+    if(queue.job(d.args.request_id))return reject('任务编号已存在但无本项目提交凭据，禁止接管。');
     await stage(queue,d.frames);
     await safeDir(dir,ledgerName);
     // Staging may take time. Re-read saved version and reference bytes under the same

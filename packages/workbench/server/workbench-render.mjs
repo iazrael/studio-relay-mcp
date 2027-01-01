@@ -12,7 +12,7 @@ import {buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';
 import {timelineProjection} from './workbench-timeline.mjs';
 const exec=promisify(execFile);
-const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
+const kit=fileURLToPath(import.meta.resolve('@studio-relay/mcp/videokit'));
 const allowedImage=/^\.(png|jpe?g|webp)$/i;
 const LOCAL_FORMATS='mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg';
 const allowedMedia=/^\.(png|jpe?g|webp|mp4|m4v|mov|webm|mkv|mp3|wav|m4a|aac|flac|ogg|opus)$/i;

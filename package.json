@@ -1,5 +1,5 @@
 {
-  "name": "studio-relay-mcp",
+  "name": "studio-relay",
   "version": "0.2.0",
   "private": true,
   "license": "MIT",
@@ -22,15 +22,14 @@
     "test:workbench-phase3": "node tools/test-suites.mjs phase3",
     "test:workbench-phase4": "node tools/test-suites.mjs phase4",
     "test:workbench-phase5": "node tools/test-suites.mjs phase5",
-    "test:workbench-phase6": "node tools/test-suites.mjs phase6"
+    "test:workbench-phase6": "node tools/test-suites.mjs phase6",
+    "start:mcp": "npm run start -w @studio-relay/mcp",
+    "start:workbench": "npm run start -w @studio-relay/workbench",
+    "test:mcp": "npm test -w @studio-relay/mcp",
+    "test:workbench-unit": "npm test -w @studio-relay/workbench",
+    "test:integration": "node tools/test-suites.mjs integration"
   },
-  "dependencies": {
-    "@modelcontextprotocol/server": "2.5.0",
-    "playwright": "1.57.0",
-    "pngjs": "7.0.0",
-    "zod": "^4.2.0"
-  },
-  "devDependencies": {
-    "@modelcontextprotocol/client": "2.5.0"
-  }
+  "workspaces": [
+    "packages/*"
+  ]
 }

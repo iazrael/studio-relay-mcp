@@ -4,8 +4,7 @@ import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {expectedModel,resolveJobPlan} from '../src/config.mjs';
-import {studioInputs} from '../src/server.mjs';
+import {studioInputs} from '@studio-relay/mcp/contracts';
 import {encodeId,scanAssets,MEDIA_TYPES} from './workbench-asset-index.mjs';
 import {candidateMediaHash} from './workbench-shot-candidates.mjs';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
@@ -14,7 +13,7 @@ const exec=promisify(execFile), ledger='.workbench-first-frames';
 const idPattern=/^wb-draw-[a-f0-9]{64}$/;
 const filePattern=/^(wb-draw-[a-f0-9]{64})\.(png|jpg|webp)$/;
 const digest=value=>sha(JSON.stringify(value)), json=bytes=>{try{return JSON.parse(bytes);}catch{return null;}};
-const reply=(status,body)=>({status,body}), live=q=>q&&!q.closing&&!q.browserClosing;
+const reply=(status,body)=>({status,body}), live=q=>Boolean(q?.available);
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const terminal=new Set(['complete','blocked']);
 class Problem extends Error{constructor(message,status=409){super(message);this.status=status;}}
@@ -52,7 +51,7 @@ async function records(dir,projectId,shotId){
   return all.sort((a,b)=>b.input.revision-a.input.revision||String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 function jobFor(queue,r){
-  const row=queue?.db?.get(r.requestId);if(!row)return null;
+  const row=queue?.job(r.requestId);if(!row)return null;
   if(row.id!==r.requestId||row.kind!=='draw'||row.args!==JSON.stringify(argsOf(r))||!row.plan||digest(json(row.plan))!==digest(r.input.plan))fail('任务身份或原参数不符，请核对原号。');
   return row;
 }
@@ -132,7 +131,7 @@ const images=assets=>assets.filter(a=>a.kind==='image'&&a.path.startsWith('制�
 async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,referenceOptions}){
   const shot=currentShot(snapshot,shotId);
   if(!live(queue))fail('本地 AI Studio 执行服务未连接；可导入本机素材。',503);
-  if(queue.paused?.has('AI Studio'))fail('AI Studio 已暂停，请在任务中心核对。');
+  if(queue.paused('AI Studio'))fail('AI Studio 已暂停，请在任务中心核对。');
   // The saved video references can include an independently prepared tail frame.
   // A draw reference must be explicitly selected for this particular request.
   const raw=settings??{prompt:shot.prompt,referenceIds:[]};
@@ -153,15 +152,15 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
   }
   let model,plan,base;
   try{
-    model=expectedModel(queue.config.draw,'draw');
+    model=queue.model('draw');
     const prompt=raw.prompt.trim(),names=refs.map(x=>x.name);
-    const basePlan=resolveJobPlan(queue.config,'draw',{request_id:'validation',prompt,model:model.id,references:names});
+    const basePlan=queue.plan('draw',{request_id:'validation',prompt,model:model.id,references:names});
     // A fresh named session is derived from the complete immutable base plan,
     // independently of the final digest; it cannot inherit an earlier chat.
     base={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,source:shot.source,sourceSha,prompt,model:model.id,options:basePlan.options,references:refs.map(({bytes,...v})=>v)};
     const session='wb-first-'+digest([rootReal,base,basePlan]);
     const args=studioInputs.draw.parse({request_id:'validation',session,prompt,model:model.id,references:names,...(Object.keys(basePlan.options).length?{options:basePlan.options}:{})});
-    plan=resolveJobPlan(queue.config,'draw',args);
+    plan=queue.plan('draw',args);
     base={...base,session,plan};
   }catch(e){fail('本地生图模型或网页参数尚未完成校准。');}
   const confirmation=digest([rootReal,base]);
@@ -171,7 +170,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
 async function canSubmitFlow(dir,projectId,shotId,queue){
   for(const r of await generationRecords(dir,projectId,{strict:true})){
     if(r.shotId!==shotId)continue;
-    const j=queue?.db?.get(r.requestId);
+    const j=queue?.job(r.requestId);
     if(!j||j.kind!=='flow_video'||j.args!==JSON.stringify(r.args)||!terminal.has(j.state))fail('该镜头有未核对的视频任务，请先在任务中心处理。');
   }
 }
@@ -181,7 +180,7 @@ async function collect(dir,r,queue,recheck){
   const result=json(row.result);
   if(!result||!['png','jpg','webp'].includes(result.format)||!Number.isSafeInteger(result.bytes)||!hash(result.sha256)||!hash(result.browserResult?.imageKey))fail('任务缺少已确认的图片及下载时的指纹。');
   if(result.browserResult.imageKey!==result.sha256)fail('网页确认的图像与本地下载指纹不一致，请核对原任务；确认文件后可手动导入，勿自动重发。');
-  const name=r.requestId+'.'+result.format,root=await realpath(queue.studio.root),outputs=join(root,'outputs');
+  const name=r.requestId+'.'+result.format,root=await realpath(queue.artifactRoot),outputs=join(root,'outputs');
   if(await realpath(outputs)!==outputs||result.path!==join(outputs,name))fail('原任务的图片不在可信输出目录。');
   const bytes=await safeBytes(outputs,name);
   if(!bytes?.length||bytes.length!==result.bytes||sha(bytes)!==result.sha256)fail('原图片与下载时的指纹不符。');
@@ -204,8 +203,8 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,qu
     const snapshot=(await readDraft()).body,all=await records(dir,projectId,shotId),options=await referenceOptions();
     let preview=null,reason=null,modelOptions=[];
     if(live(queue))try{
-      const model=expectedModel(queue.config.draw,'draw');
-      resolveJobPlan(queue.config,'draw',{request_id:'validation',prompt:'validation',model:model.id,references:[]});
+      const model=queue.model('draw');
+      queue.plan('draw',{request_id:'validation',prompt:'validation',model:model.id,references:[]});
       modelOptions=[model];
     }catch{/* uncalibrated model is not an available selection */}
     try{
@@ -250,9 +249,9 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,qu
       if(old)return reply(200,{record:await status(dir,old,queue,snapshot)});
       for(const v of all){if(!terminal.has(jobFor(queue,v)?.state)&&!(jobFor(queue,v)===null&&await abandoned(dir,v.requestId)))fail('先核对未完成的原首帧任务。');}
       await canSubmitFlow(dir,projectId,shotId,queue);
-      if(queue.db.get(r.requestId))fail('任务编号已存在但缺少项目凭据。');
+      if(queue.job(r.requestId))fail('任务编号已存在但缺少项目凭据。');
       if(d.refs.length){
-        const root=await realpath(queue.studio.root);await safeDir(root,'inputs');
+        const root=await realpath(queue.artifactRoot);await safeDir(root,'inputs');
         for(const ref of d.refs){await verifyImage(ref.bytes,imageExtension(ref.source));await once(root,'inputs/'+ref.name,ref.bytes);}
       }
       await safeDir(dir,ledger);

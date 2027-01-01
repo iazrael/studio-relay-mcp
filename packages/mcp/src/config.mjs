@@ -1,3 +1,5 @@
+import {expectedModel,thinkingLevels} from './model-catalog.mjs';
+export {expectedModel,thinkingLevels,modelIds} from './model-catalog.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { flowKinds, flowPlan } from './flow.mjs';
@@ -13,36 +15,15 @@ export const studioUrl = (value) => {
   return url;
 };
 export function readConfig() { return JSON.parse(readFileSync(configPath,'utf8')); }
-const modelProfiles = {
-  discuss: {
-    'gemini-4-carbon':'Gemini 4 Carbon',
-    'gemini-4-neon':'Gemini 4 Neon',
-  },
-  draw: {'gemini-nano-banana-3':'Nano Banana 3'},
-  tts: {'gemini-3.8-flash-tts':'Gemini 3.8 Flash TTS'},
-  lyria: {
-    'lyria-3.5':'Lyria 3.5',
-    'lyria-3-clip-preview':'Lyria 3 Clip Preview',
-  },
-};
-const defaults={discuss:'gemini-4-neon',draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3.5'};
 const localizedControls={
   'button[aria-label="Download"]':'button.download-button, button[aria-label="Download"]',
   'button[aria-label="Close"]':'button.close-button, button[aria-label="Close"]',
 };
 const localizeControl=selector=>typeof selector==='string' ? (localizedControls[selector.trim()] ?? selector) : selector;
-export const modelIds=kind=>Object.keys(modelProfiles[kind] ?? {});
-export const thinkingLevels=['low','medium','high','xhigh'];
 export const thinkingLabels={
   low:['Low'],medium:['Medium'],high:['High'],xhigh:['XHigh','X-High','Extra High']
 };
 export const isAudio=(kind)=>kind==='tts'||kind==='lyria';
-export function expectedModel(recipe,kind) {
-  const id=recipe?.modelId ?? defaults[kind];
-  const profiles=modelProfiles[kind];
-  if (typeof id!=='string' || !profiles || !Object.hasOwn(profiles,id)) throw new Error('不支持此工具配置的模型。');
-  return {id,label:profiles[id]};
-}
 export function sessionKey(kind,args,modelId) {
   return kind+':'+(args.session===undefined?'model:'+modelId:'named:'+args.session);
 }

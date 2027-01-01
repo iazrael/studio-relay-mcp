@@ -5,7 +5,8 @@ import { applyOptions, verifyOptions, optionBindings, resolveOptions } from './o
 
 const wait=7000;
 const required=['mode','model','aspect_ratio','duration','outputs'];
-export const flowKinds=['flow_image','flow_video','flow_trim'];
+export {flowKinds} from './model-catalog.mjs';
+import {flowKinds} from './model-catalog.mjs';
 export function flowUrl(value,{home=false,scene=false}={}) {
   const url=URL.parse(value);
   if (typeof value!=='string' || !url || url.origin!=='https://flow.google.com' || url.username || url.password ||

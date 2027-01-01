@@ -4,10 +4,9 @@ import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {expectedModel,resolveJobPlan} from '../src/config.mjs';
 import {encodeId} from './workbench-asset-index.mjs';
-import {audioFormat} from '../src/audio.mjs';
-import {studioInputs} from '../src/server.mjs';
+import {audioFormat} from '@studio-relay/mcp/contracts';
+import {studioInputs} from '@studio-relay/mcp/contracts';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
 import {once,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
 
@@ -18,7 +17,7 @@ const response=(status,body)=>({status,body});
 class Problem extends Error {constructor(message,status=409){super(message);this.status=status;}}
 const fail=(message,status)=>{throw new Problem(message,status);};
 const error=e=>e instanceof Problem?e:new Problem('旁白文件或任务凭据未通过校验。请核对原任务，勿重复生成。');
-const live=q=>q&&!q.closing&&!q.browserClosing;
+const live=q=>Boolean(q?.available);
 const decode=b=>{try{return JSON.parse(b);}catch{return null;}};
 function writable(s){
   if(!s?.draft||!Number.isSafeInteger(s.version)||s.version<=0||!s.writable?.enabled||s.conflict)
@@ -29,12 +28,12 @@ function intent(rootReal,projectId,snapshot,queue){
   const text=snapshot.draft.timeline?.authored?.narrationText;
   if(typeof text!=='string'||!text.trim()||text.length>16000)fail('请先填写并保存旁白文稿。');
   if(!live(queue))fail('本地 AI Studio 执行服务未连接。请连接已校准的 MCP 实例，或导入本机录音。',503);
-  if(queue.paused?.has('AI Studio'))fail('AI Studio 已暂停，请在任务中心核对。');
+  if(queue.paused('AI Studio'))fail('AI Studio 已暂停，请在任务中心核对。');
   let model,plan;
   try{
-    model=expectedModel(queue.config.tts,'tts').id;
+    model=queue.model('tts').id;
     studioInputs.tts.parse({request_id:'validation',text,model});
-    plan=resolveJobPlan(queue.config,'tts',{prompt:text,model});
+    plan=queue.plan('tts',{prompt:text,model});
   }catch{fail('本机语音生成尚未完成校准，请校准 AI Studio 配音或导入录音。');}
   // Bind execution choices, not the mutable DB path, browser session or credentials.
   const input={projectId,revision:snapshot.version,sources:snapshot.sources,text,model,plan};
@@ -61,7 +60,7 @@ async function records(dir,projectId){
   return out.sort((a,b)=>b.input.revision-a.input.revision);
 }
 function rowFor(queue,r){
-  const row=queue?.db?.get(r.requestId);
+  const row=queue?.job(r.requestId);
   if(!row)return null;
   if(row.id!==r.requestId||row.kind!=='tts'||row.args!==JSON.stringify(argsFor(r))||
      (row.plan&&fingerprint(decode(row.plan))!==fingerprint(r.input.plan)))fail('任务与原旁白输入不符。');
@@ -140,7 +139,7 @@ async function collect(dir,r,queue,recheck){
   const result=decode(row.result);
   if(!result||!['wav','mp3'].includes(result.format)||!Number.isSafeInteger(result.bytes)||!(/^[a-f0-9]{64}$/.test(result.sha256))||
     !(/^[a-f0-9]{64}$/.test(result.browserResult?.audioKey)))fail('原任务缺少已确认的音频或下载时的文件指纹，不收录。');
-  const name=r.requestId+'.'+result.format,root=await realpath(queue.studio.root),outputs=join(root,'outputs');
+  const name=r.requestId+'.'+result.format,root=await realpath(queue.artifactRoot),outputs=join(root,'outputs');
   if(await realpath(outputs)!==outputs||result.path!==join(outputs,name))fail('原任务的音频不在可信输出目录。');
   const bytes=await safeBytes(outputs,name);
   if(!bytes?.length||bytes.length!==result.bytes||sha(bytes)!==result.sha256)fail('原音频与下载时的指纹不符，请人工核对。');
@@ -205,7 +204,7 @@ export async function handleNarrations({rootReal,projectId,method,body,queue,dra
         if(!row&&await abandoned(dir,r.requestId))continue;
         if(!['complete','blocked'].includes(row?.state))fail('先核对未完成的原旁白；如任务中心查无原号，可手动放弃其登记。');
       }
-      if(queue.db.get(d.requestId))fail('已有任务编号但缺少当前项目凭据。');
+      if(queue.job(d.requestId))fail('已有任务编号但缺少当前项目凭据。');
       await safeDir(dir,ledger);
       if(d.digest!==intent(rootReal,projectId,await check(),queue).digest)fail('输入发生变化，请重新确认。');
       const r={format:1,requestId:d.requestId,input:d.input};

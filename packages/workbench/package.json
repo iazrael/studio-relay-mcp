@@ -1,0 +1,24 @@
+{
+  "name": "@studio-relay/workbench",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": "./server/workbench.mjs"
+  },
+  "scripts": {
+    "start": "node server/workbench.mjs",
+    "test": "node ../../tools/test-suites.mjs workbench-unit",
+    "test:browser": "node ../../tools/test-suites.mjs workbench"
+  },
+  "dependencies": {
+    "@studio-relay/mcp": "0.2.0"
+  },
+  "devDependencies": {
+    "playwright": "1.57.0"
+  }
+}
