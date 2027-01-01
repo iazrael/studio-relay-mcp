@@ -561,7 +561,7 @@ async function resolveMediaFile(rootReal, decoded) {
   return null;
 }
 
-async function serveMedia(req, res, rootReal, rawId, mode, previews) {
+async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha) {
   const decoded = decodeAssetId(rawId);
   let file = await resolveMediaFile(rootReal, decoded);
   if(file && /^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(decoded.parts.at(-1))){
@@ -569,6 +569,18 @@ async function serveMedia(req, res, rootReal, rawId, mode, previews) {
     if(!await firstFramePin(join(rootReal,decoded.parts[0],'制作'),decoded.parts[0],decoded.parts.slice(2).join('/'))||decoded.parts[1]!=='制作')return sendError(res,404,UNKNOWN_MEDIA);
   }
   if (!file) return sendError(res, 404, UNKNOWN_MEDIA);
+  // The first-frame confirmation must show precisely the image whose bytes
+  // were hashed by the proposal. No re-opening after verification, and no
+  // stale proxy/cache or extra filesystem authority from a hash parameter.
+  if(pinnedSha!==null){
+    if(mode!==null||!/^[a-f0-9]{64}$/.test(pinnedSha)||!['image/png','image/jpeg','image/webp'].includes(decoded.mime)||decoded.parts[1]!=='制作'||decoded.parts[2]!=='assets')
+      return sendError(res,400,'参考图核对参数无效。');
+    const {safeBytes,sha}=await import('./workbench-generation-ledger.mjs');
+    const bytes=await safeBytes(rootReal,decoded.rel,20*1024*1024);
+    if(!bytes?.length||sha(bytes)!==pinnedSha)return sendError(res,409,'参考图已变化，请重新核对。');
+    res.writeHead(200,{'Content-Type':decoded.mime,'Content-Length':String(bytes.length),'Cache-Control':'private, no-store'});
+    return res.end(req.method==='HEAD'?undefined:bytes);
+  }
   if (mode !== null) {
     if (!previews || !['thumb','proxy'].includes(mode) || decoded.mime.startsWith('audio/'))
       return sendError(res, 400, '预览参数无效。');
@@ -1141,7 +1153,7 @@ async function handle(req, res, ctx) {
     if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
     const rootReal = await openRoot(ctx.root);
     return serveMedia(req, res, rootReal, segments[1], url.searchParams.get('preview'),
-      remote || localAddress === '127.0.0.1' ? ctx.previews : null);
+      remote || localAddress === '127.0.0.1' ? ctx.previews : null, url.searchParams.get('sha256'));
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');

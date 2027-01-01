@@ -2,6 +2,8 @@ import {uid} from './browser.mjs';
 const $ = selector => document.querySelector(selector);
 document.querySelectorAll('button.btn, a.btn').forEach(element => element.classList.add('ui-press'));
 const status = $('#status'), cards = $('#suggestions');
+const project=new URLSearchParams(location.search).get('project');
+$('#return-library').href=project?'/?project='+encodeURIComponent(project):'/';
 let shot, caps, job, timer, busy = false, preparedIntent, locked = false;
 let revision = 0, preference = null, uncertain = false, needsShot = false;
 const states = { pending:'等待派发', running:'模拟处理中', ready:'三条建议已就绪', rejected:'已拒绝整组建议', cancelled:'已确认中止', stale:'镜头已变化，建议已过期', paused_quota:'额度暂停，禁止继续派发', needs_review:'状态未确认，请人工核对原单', waiting_approval:'工具请求已暂停', failed:'建议校验失败' };
@@ -36,17 +38,32 @@ async function reloadShot(ticket) {
     return false;
   }
 }
+function unavailable(text){
+  message(text);
+  $('.ai-layout').dataset.unavailable='';
+  $('#ai-composer').hidden=true;$('#ai-demo-note').hidden=true;$('#ai-scenarios').hidden=true;
+  for(const id of ['intent','combination','prepare','send','refresh']) $('#'+id).disabled=true;
+}
+function quotaPaused(){return caps?.reason==='paused_quota'||(caps?.combinations?.length>0&&['limited','exhausted','conflict'].includes(caps.quotaState));}
 async function init() {
   try {
     [shot,caps] = await Promise.all([api('demo-shot'),api('capabilities')]); showShot();
     for (const c of caps.combinations) { const option = document.createElement('option'); option.value = JSON.stringify(c); option.textContent = `${c.provider} / ${c.model} / ${c.effort}`; $('#combination').append(option); }
-    if (!caps.enabled) message('模拟服务不可用，未开放 AI 调用。');
-  } catch { message('模拟服务未启用。请使用本机模拟演示命令启动。'); }
+    if(!caps.enabled){
+      unavailable(quotaPaused()?'额度暂停，禁止继续派发。':'模拟服务未启用。可返回素材库继续制作。');return;
+    }
+    delete $('.ai-layout').dataset.unavailable;
+    $('#ai-composer').hidden=false;$('#ai-demo-note').hidden=false;$('#ai-scenarios').hidden=false;
+    for(const id of ['intent','combination','prepare','refresh']) $('#'+id).disabled=false;
+    message('等待准备请求');
+  }catch{unavailable('模拟服务未启用。可返回素材库继续制作。');}
 }
 $('#prepare').onclick = async () => {
   if (uncertain) { message('发送结果未确认，无法核对编号；请停止并重启模拟演示后再试。'); return; }
   if (needsShot) { const ticket = nextRevision(); if (!await reloadShot(ticket)) return; }
-  if (locked || !shot || !caps?.enabled || !$('#intent').value.trim()) { message(caps?.quotaState !== 'available' ? '额度暂停，禁止继续派发。' : '请填写意图并确认模拟服务可用。'); return; }
+  if (!shot||!caps?.enabled){message(quotaPaused()?'额度暂停，禁止继续派发。':'模拟服务未启用。可返回素材库继续制作。');return;}
+  if(locked){message('请先核对当前请求。');return;}
+  if(!$('#intent').value.trim()){message('请填写本次意图。');return;}
   preparedIntent = $('#intent').value.trim();
   $('#context').textContent = `发送前核对（关联号与临时镜头号由服务端生成）\n意图：${preparedIntent}\n提示词：${shot.prompt}\n旁白：${shot.narration}\n约束：${shot.constraints.join('、')}\n镜头版本：${shot.baseVersion}`;
   $('#context').hidden = false; $('#confirm-label').hidden = false; $('#confirmed').checked = false; $('#send').disabled = true;

@@ -16,10 +16,15 @@ function imageUrl(url){
 }
 const leaf=path=>String(path??'').split('/').at(-1);
 const optionNames={aspect_ratio:'画幅',aspectRatio:'画幅',quality:'质量',resolution:'分辨率',size:'尺寸',count:'数量',n:'数量'};
-export function createFirstFramePanel(host,{shot,projectId,revision,api,canGenerate,reason,onCollected,onUse,currentAsset,refreshHost}){
+export function createFirstFramePanel(host,{shot,projectId,revision,api,canGenerate,reason,onCollected,onUse,currentAsset,refreshHost,onBusy=()=>{}}){
   const href=`/api/projects/${encodeURIComponent(projectId)}/shots/${encodeURIComponent(shot.id)}/first-frame`;
   const settings={prompt:shot.prompt??'',referenceIds:[]};
   let data=null,ticket=0,busy=false,disposed=false,status='',checked=null,refsExpanded=false,refTerm='',refScroll=0,editing=true;
+  let savedKey=fingerprint(settings);
+  const unsent=()=>fingerprint(settings)!==savedKey;
+  const confirmDiscard=()=>!unsent()||window.confirm('放弃本次尚未提交的首帧描述和参考图？');
+  function beforeUnload(event){if(unsent()){event.preventDefault();event.returnValue='';}}
+  window.addEventListener('beforeunload',beforeUnload);
   const originalRefs=new Set(shot.referenceIds??[]);
   const send=payload=>api(href,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const snapshot=()=>({prompt:settings.prompt,referenceIds:[...settings.referenceIds]});
@@ -38,7 +43,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
   function note(){
     const why=!canGenerate()?reason():'';
     statusLine.textContent=[why,status,editing?data?.reason:null].filter((value,index,all)=>value&&all.indexOf(value)===index).join(' · ');
-    refresh.disabled=busy;host.setAttribute('aria-busy',String(busy));
+    refresh.disabled=busy;host.setAttribute('aria-busy',String(busy));onBusy(busy);
   }
   function paintFields(){
     form.replaceChildren();
@@ -114,24 +119,46 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
       proposal.append(check);
       return;
     }
-    const {preview,input,key}=checked;
+    const {preview,input,key,referenceOptions,modelOptions}=checked;
     const panel=el('div','first-frame-confirm');
     const head=el('div','first-frame-record-head');head.append(el('h3','','核对本次生成'),action('返回修改',()=>{checked=null;paintAll();host.parentElement.scrollTop=0;},'undo'));
-    panel.append(head,el('p','first-frame-model',preview.model));
+    const modelLabel=modelOptions.find(m=>m.id===preview.model)?.label??preview.model;
+    panel.append(head,el('p','first-frame-model',modelLabel));
     const options=Object.entries(preview.options??{}).map(([k,v])=>`${optionNames[k]??k}：${typeof v==='object'?JSON.stringify(v):String(v)}`);
     if(options.length)panel.append(el('p','first-frame-muted',options.join(' · ')));
     panel.append(el('p','first-frame-frozen',preview.prompt));
-    if(preview.references?.length){
+    let waiting=preview.references?.length??0;
+    const ready=()=>{waiting--;if(waiting===0&&confirm.isConnected)confirm.disabled=busy||!canGenerate();};
+    if(waiting){
       const names=el('ul','first-frame-confirm-refs');
-      for(const r of preview.references)names.append(el('li','',r.source));
+      for(const r of preview.references){
+        // Resolve only the reference named in the server's frozen proposal,
+        // not the currently selected grid, and never use an external URL.
+        const asset=referenceOptions.find(a=>a.path==='制作/'+r.source&&a.kind==='image');
+        const row=el('li','first-frame-confirm-ref'),url=imageUrl(asset?.url);
+        if(url&&/^[a-f0-9]{64}$/.test(r.sha256)){
+          const src=new URL(url);src.searchParams.set('sha256',r.sha256);
+          const img=el('img');img.alt='';img.onload=ready;
+          img.onerror=()=>img.replaceWith(el('span','first-frame-ref-placeholder','图片已变化或不可用，请返回核对'));
+          img.src=src.href;row.append(img);
+        }else row.append(el('span','first-frame-ref-placeholder','图片不可用，请返回核对'));
+        const info=el('div','first-frame-confirm-ref-info'),name=el('strong','',asset?.name??leaf(r.source));
+        name.title=r.source;info.append(name);
+        const evidence=el('details','first-frame-request');evidence.append(el('summary','','核对文件'),el('code','',r.source),el('code','',r.sha256));info.append(evidence);
+        row.append(info);names.append(row);
+      }
       panel.append(el('strong','','本次参考图'),names);
     }else panel.append(el('p','first-frame-muted','不上传参考图'));
+    if(modelLabel!==preview.model){
+      const modelDetails=el('details','first-frame-request');
+      modelDetails.append(el('summary','','模型编号'),el('code','',preview.model));panel.append(modelDetails);
+    }
     panel.append(el('p','first-frame-cost','仅提交一次图片生成，可能消耗额度；费用以网页实际显示为准。不自动绑定或生成视频。'));
     const confirm=action('确认生成一次',()=>{
-      if(!canGenerate()||busy||fingerprint(settings)!==key){invalidate();return;}
+      if(waiting||!canGenerate()||busy||fingerprint(settings)!==key){invalidate();return;}
       void mutate({action:'submit',confirmed:true,digest:preview.digest,settings:input});
     },'spark',true);
-    confirm.disabled=busy||!canGenerate();panel.append(confirm);proposal.append(panel);
+    confirm.disabled=waiting>0||busy||!canGenerate();panel.append(confirm);proposal.append(panel);
   }
   function paintRecords(){
     records.replaceChildren();
@@ -156,7 +183,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
       if(row.asset){
         const result=el('div','first-frame-result'),img=el('img');img.alt='已收录的首帧候选 · '+row.asset.name;
         const use=action(historical?'历史候选 · 不可绑定':'用作首帧',async()=>{
-          if(historical||busy||!canGenerate())return;
+          if(historical||busy||!canGenerate()||!confirmDiscard())return;
           busy=true;status='正在核对已收录图片…';paintAll();
           try{
             const latest=await api(href);if(disposed)return;data=latest;
@@ -203,7 +230,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
     try{
       const value=await send({action:'preview',settings:input});if(disposed||seq!==ticket)return;
       data=value;status='';
-      if(value.preview&&canGenerate()&&fingerprint(settings)===key){checked={preview:value.preview,input,key};host.parentElement.scrollTop=0;}
+      if(value.preview&&canGenerate()&&fingerprint(settings)===key){checked={preview:value.preview,input,key,referenceOptions:value.referenceOptions??[],modelOptions:value.modelOptions??[]};host.parentElement.scrollTop=0;}
     }catch(err){if(!disposed&&seq===ticket)status=err.message;}
     finally{if(!disposed&&seq===ticket){busy=false;paintAll();}}
   }
@@ -213,10 +240,11 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
     status=payload.action==='submit'?'正在登记原任务…':payload.action==='collect'?'正在验证并收录图片…':'正在放弃原编号…';paintAll();
     try{
       const value=await send(payload);if(disposed||seq!==ticket)return;
+      if(payload.action==='submit')savedKey=fingerprint(settings);
       status=payload.action==='collect'?'已收录 · 请选择首帧':payload.action==='submit'?'已登记原任务。':'已放弃原编号。';editing=false;host.parentElement.scrollTop=0;
       if(value.asset)await onCollected(value.asset);
     }catch(err){if(!disposed&&seq===ticket)status=err.message+'。请刷新原任务，勿重复提交。';}
     finally{if(!disposed&&seq===ticket){busy=false;await load(true);}}
   }
-  return {open(){refresh.hidden=false;if(!data&&!busy)void load();else{checked=null;paintAll();}},close(){refresh.hidden=true;checked=null;},dispose(){disposed=true;ticket++;}};
+  return {open(){refresh.hidden=false;if(!data&&!busy)void load();else{checked=null;paintAll();}},close(){refresh.hidden=true;checked=null;},isBusy:()=>busy,confirmDiscard,dispose(){disposed=true;ticket++;window.removeEventListener('beforeunload',beforeUnload);}};
 }

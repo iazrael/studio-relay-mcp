@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import {mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
 import { createDemo } from '../tools/workbench-ai-demo.mjs';
 
 test('模拟建议：确认上下文后展示三条差异并选择偏好', async t => {
@@ -82,6 +84,24 @@ test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t =>
   const normal = createWorkbench({ port: 0 }); await normal.start(); t.after(() => normal.close());
   const base = `http://127.0.0.1:${normal.server.address().port}`;
   assert.equal((await fetch(base + '/api/ai/capabilities')).status, 404);
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  let posts=0;page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/api/ai/'))posts++;});
+  await page.goto(base+'/ai.html?project='+encodeURIComponent('第01期-项目'));
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('未启用'));
+  assert.ok(await page.locator('#prepare').isDisabled());
+  assert.ok(await page.locator('#intent').isDisabled());
+  assert.ok(await page.locator('#send').isDisabled());
+  assert.doesNotMatch(await page.locator('#status').textContent(),/额度暂停/);
+  assert.equal(new URL(await page.getByRole('link',{name:'返回素材库'}).getAttribute('href'),base).searchParams.get('project'),'第01期-项目');
+  assert.equal(posts,0);
+  for(const [width,height] of [[393,852],[320,640],[852,393],[1440,900]]){
+    await page.setViewportSize({width,height});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    assert.equal(await page.locator('#ai-composer').isVisible(),false);
+    const out=process.env.WORKBENCH_AI_CAPTURE;
+    if(out){await mkdir(out,{recursive:true});await page.screenshot({path:join(out,'unavailable-'+width+'.png')});}
+  }
   const demo = createDemo(); await demo.start(); t.after(() => demo.close());
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
   assert.equal((await fetch(origin + '/api/ai/capabilities', {headers:{origin:'http://evil.example'}})).status, 403);

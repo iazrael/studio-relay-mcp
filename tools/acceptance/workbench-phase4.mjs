@@ -207,6 +207,13 @@ async function waitGenStatus(){
 }
 async function generation(){
  const panel=await waitGenStatus();
+ for(const name of ['模型','画幅','首帧（必选）','尾帧（可选）']){
+  const field=panel.getByLabel(name,{exact:true});await field.scrollIntoViewIfNeeded();
+  assert.ok(await field.evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return r.height>=44&&r.width>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),'video generation field must be touchable: '+name);
+ }
  await panel.getByLabel('模型',{exact:true}).fill('Veo 3.1 - Lite');
  await panel.getByLabel('画幅',{exact:true}).selectOption('9:16');
  const frame=panel.getByLabel('首帧（必选）',{exact:true});
@@ -287,8 +294,29 @@ try{
   // Switching visible footage must switch the actual target, not let a user
   // who just watched B inadvertently judge hidden A.
   if(await panel.locator('.sb-review__target').count())assert.match(await panel.locator('.sb-review__target').textContent(),/^B ·/);else assert.equal(await panel.getByLabel('审片对象',{exact:true}).inputValue(),'B');
+  // On the primary phone view, the review decisions must be tappable without
+  // scrolling past the monitor and the unrelated document-save action.
+  for(const name of ['通过','需修改']){
+    const button=panel.getByRole('button',{name,exact:true});
+    assert.ok(await button.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.height>=44&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),'review decision must be reachable after the shared transport: '+name);
+  }
+  assert.equal(await page.locator('#save').isVisible(),false,'clean review must not promote unrelated draft save');
   await snap('review-B');
   await matrix('review-ab','#shot-review button,#shot-review select,#shot-review summary');
+  await page.setViewportSize({width:852,height:393});await stable();
+  const landscapeAction=panel.getByRole('button',{name:'通过',exact:true});
+  await landscapeAction.scrollIntoViewIfNeeded();
+  assert.ok(await landscapeAction.evaluate(button=>{
+    const r=button.getBoundingClientRect();
+    return r.height>=44&&r.width>=44&&button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.equal(await panel.getByRole('button',{name:'查看候选 B'}).getAttribute('aria-pressed'),'true');
+  assert.equal(Number(await slider.inputValue()),t);
+  await snap('review-B-landscape');
   await page.setViewportSize({width:393,height:852});
   await panel.getByLabel('审片备注',{exact:true}).fill('蓝色原稿到金黄候选的节奏需要核对');
   await panel.getByLabel('记录当前时间点',{exact:true}).check();

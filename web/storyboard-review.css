@@ -88,3 +88,10 @@
  .sb-review__body:has(.sb-review__switch)>.sb-review__history{grid-column:1/-1;grid-row:4}
  .sb-review__form textarea{min-height:54px}
 }
+
+/* Clean, writable reviews commit via their own action, not the draft form.
+   Keep the shared save whenever editing is pending or reread/recovery is needed. */
+@media(max-width:600px),(max-height:500px) and (orientation:landscape){
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))):has(#shot-review:not([hidden]) .sb-review[open] .sb-review__actions button:enabled)
+   .sb-statusbar #save:not(.btn--primary):not([aria-busy=true]){display:none}
+}
