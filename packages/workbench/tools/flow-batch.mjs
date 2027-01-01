@@ -56,7 +56,7 @@ export async function batch(project,call,{stage,readBytes}={},batchSize=Infinity
   }
   const requests=new Map();
   let submitted=0;
-  const stageFrame=async(relPath,jpeg,label)=>{
+  const loadFrame=(relPath,jpeg,label)=>{
     const frame=local(dir,relPath);
     const ext=frame.split('.').pop().toLowerCase();
     if(!IMAGE_EXTS.includes(ext)) throw new Error(label+'格式无效。');
@@ -69,7 +69,7 @@ export async function batch(project,call,{stage,readBytes}={},batchSize=Infinity
     }
     const format=jpeg || ext==='jpeg'?'jpg':ext;
     const name=hash(data)+'.'+(jpeg?'jpg':ext);
-    return await (stage ?? ((bytes,fmt,name)=>stageRemote(call,bytes,fmt,name)))(data,format,name);
+    return {name,data,format};
   };
   for(const shot of shots) {
     if(!shot.flow) {
@@ -85,22 +85,29 @@ export async function batch(project,call,{stage,readBytes}={},batchSize=Infinity
     const id=args.request_id;
     if(typeof id!=='string' || !/^[a-zA-Z0-9][\w-]{0,79}$/.test(id) || requests.has(id)
       || shot.source!=='assets/'+id+'.mp4') throw new Error('请使用唯一请求号并指定 assets/<request_id>.mp4。');
-    if(args.start_frame) args.start_frame=await stageFrame(shot.flow.start_frame,shot.jpeg,'首帧');
-    if(args.end_frame) args.end_frame=await stageFrame(shot.flow.end_frame,shot.jpeg,'尾帧');
-    // Validate every shot against the provider before submitting the first one.
-    if(call.prepare) await call.prepare('flow_video',args);
+    const frames=[];
+    for(const [key,label] of [['start_frame','首帧'],['end_frame','尾帧']]) {
+      if(!args[key]) continue;
+      const load=()=>loadFrame(shot.flow[key],shot.jpeg,label);
+      const {name}=load();args[key]=name;
+      // Keep only the identity, not all frames of a full episode in memory.
+      // Re-read and compare bytes immediately before upload.
+      frames.push({name,load});
+    }
     const record=join(jobs,id+'.json'), output=projectAsset(dir,id,'mp4');
     const prev=existsSync(record)?read(record):null;
     if(prev && !isDeepStrictEqual(prev.args,JSON.parse(JSON.stringify(args)))) throw new Error(id+' 参数有变化，请为新版本指定新编号。');
     if(existsSync(output)) {
       if(!prev?.sha256 || hash(readFileSync(output))!==prev.sha256) throw new Error('已有文件未通过校验：'+id);
       checkVideo(output);
+    } else if(call.prepare && !prev) {
+      await call.prepare('flow_video',args);
     }
-    requests.set(id,{args,record,output,prev});
+    requests.set(id,{args,record,output,prev,frames});
   }
   // Resolve earlier interrupted work before submitting even a reordered shot.
   const ordered=[...requests].sort((a,b)=>Number(!!b[1].prev)-Number(!!a[1].prev));
-  for(const [request_id,{args,record,output,prev}] of ordered) {
+  for(const [request_id,{args,record,output,prev,frames}] of ordered) {
     if(prev?.sha256 && existsSync(output)) continue;
     if(submitted>=batchSize) {
       console.log('本批已提交 '+submitted+' 段，已暂停。审核后用相同命令继续，下一单 '+request_id);
@@ -115,6 +122,12 @@ export async function batch(project,call,{stage,readBytes}={},batchSize=Infinity
       }
       return call(name,input);
     },{beforeSubmit:async()=>{
+      for(const frame of frames) {
+        const {name,data,format}=frame.load();
+        if(name!==frame.name) throw new Error('待提交期间参考图已变动，请重新核对。');
+        const staged=await (stage ?? ((bytes,fmt,n)=>stageRemote(call,bytes,fmt,n)))(data,format,name);
+        if(staged!==name) throw new Error('MCP 参考图回执与工程不符。');
+      }
       if(submitted) {
         // Serial generation already spaces submits by the clip length and the driver keeps a 20 s minimum.
         const delay=cooldownMs ?? 0;

@@ -143,6 +143,13 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       row.job=job;
       save();
     };
+    let ownIntent=known;
+    const submit=async()=>{
+      // Stage is safe to retry. Only write the intent after staging succeeds.
+      await call.stage?.(tool,args);
+      if(!ownIntent) { writeFileSync(file,JSON.stringify(row),{flag:'wx'}); ownIntent=true; }
+      await invoke(tool,args);
+    };
     const query={request_id,expected_studio:{tool,args}};
     const session=step.sessionKey ?? stepSession(step);
     const unmetDep=mode!=='status' ? step.deps.find(id=>rowsById.get(id)?.review!=='approved') : undefined;
@@ -174,14 +181,13 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       if(!blocker) await invoke('job_status',query);
       if(!blocker && mode==='resume' && !row.sha256) {
         const {status,resume_action,download_retryable}=row.job;
-        if(status==='paused' && resume_action==='submit_same_request') await invoke(tool,args);
+        if(status==='paused' && resume_action==='submit_same_request') await submit();
         else if((status==='paused' && resume_action==='job_retry_download') || (status==='uncertain' && download_retryable))
           await invoke('job_retry_download',{request_id});
       }
     } else {
-      // Record intent before the first call. A lost reply must never cause a second generation.
-      writeFileSync(file,JSON.stringify(row),{flag:'wx'});
-      await invoke(tool,args);
+      // A lost generation reply must never cause a second submission.
+      await submit();
     }
     for(let released=false;mode!=='status';released=true) {
       while(['queued','preparing','submitted'].includes(row.job.status)) {
@@ -206,7 +212,7 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       // The server checks all original image fingerprints, page history and queued dependencies.
       const result=await call('browser_release_draw',{request_id:idle.request_id});
       if(result.status!=='released' || result.request_id!==idle.request_id) break;
-      await invoke(tool,args);
+      await submit();
     }
     if(row.job.status==='complete') {
       const result=row.job.result,format=artifactFormat(result,tool);

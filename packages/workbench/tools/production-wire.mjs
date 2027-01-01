@@ -18,8 +18,7 @@ export function productionWire(client,projectDir) {
     plans.set(key(name,args),plan);
     return plan;
   }
-  const call=async(name,args)=>{
-    const plan=generators.has(name) && (plans.get(key(name,args)) ?? await prepare(name,args));
+  const stage=async(name,args)=>{
     if(name==='draw' && args.references?.length) {
       const folder=join(realpathSync(projectDir),'assets');
       if(realpathSync(folder)!==folder) throw new Error('参考图目录不能是软链接。');
@@ -31,6 +30,9 @@ export function productionWire(client,projectDir) {
         await stageImage(client,readFileSync(file),ext==='jpeg'?'jpg':ext,ref);
       }
     }
+  };
+  const call=async(name,args)=>{
+    const plan=generators.has(name) && (plans.get(key(name,args)) ?? await prepare(name,args));
     const value=plan
       ? await client.call('generation_submit',{tool:name,args,plan_sha256:plan.plan_sha256})
       : await client.call(name,args);
@@ -45,6 +47,7 @@ export function productionWire(client,projectDir) {
     return {...job,result:detail.result};
   };
   call.prepare=prepare;
+  call.stage=stage;
   return call;
 }
 
