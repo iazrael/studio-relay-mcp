@@ -21,7 +21,7 @@ export function classify(paths){
  for(const path of paths){
   if(prose(path))continue;
   // Wire contract changes can invalidate both client and server.
-  if(/^packages\/mcp\/src\/(?:schemas|server|transport|http|mcp-http|workbench-tools|workbench-api|workbench-contract)\.mjs$/.test(path))return all();
+  if(/^packages\/mcp\/src\/(?:schemas|server|transport|http|mcp-http|task-view|transfer|workbench-tools|workbench-api|workbench-contract)\.mjs$/.test(path))return all();
   if(/^packages\/[^/]+\/(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json)$/.test(path))return all();
   if(path.startsWith('packages/mcp/')){
    impact.mcp=impact.mcp_browser=true;
