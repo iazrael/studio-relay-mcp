@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
-import { hashes, issue, makeFixture } from '../../packages/mcp/tools/acceptance/workbench-fixture.mjs';
+import { hashes, issue, makeFixture } from './workbench-fixture.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(),'studio-acceptance-fixture-'));
 const evidence = mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT || tmpdir(),'studio-acceptance-report-'));

@@ -11,8 +11,8 @@ import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { Store } from '../../packages/mcp/src/store.mjs';
 import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
-import { inputMedia, sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
-import { issue as oldIssue, makeFixture, hashes } from '../../packages/mcp/tools/acceptance/workbench-fixture.mjs';
+import { inputMedia, sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
+import { issue as oldIssue, makeFixture, hashes } from './workbench-fixture.mjs';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase4-')));
 const evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase4-report-'));

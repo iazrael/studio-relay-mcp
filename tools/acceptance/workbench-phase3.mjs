@@ -10,9 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
 import { config as providerFixture } from '../../packages/mcp/test/fixture.mjs';
-import { mediaFixtures, tones, subtitleBands } from '../../packages/mcp/tools/acceptance/phase3-fixture.mjs';
-import { sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
-import { issue as legacyIssue, makeFixture, hashes } from '../../packages/mcp/tools/acceptance/workbench-fixture.mjs';
+import { mediaFixtures, tones, subtitleBands } from './phase3-fixture.mjs';
+import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
+import { issue as legacyIssue, makeFixture, hashes } from './workbench-fixture.mjs';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase3-')));
 const evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase3-report-'));

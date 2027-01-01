@@ -9,8 +9,8 @@ import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { Store } from '../../packages/mcp/src/store.mjs';
 import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
-import { sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
-import { mediaFixtures, tones } from '../../packages/mcp/tools/acceptance/phase3-fixture.mjs';
+import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
+import { mediaFixtures, tones } from './phase3-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase5-trial-')));

@@ -14,7 +14,7 @@ import {config as drawConfig} from '../../packages/mcp/test/fixture.mjs';
 import {resolveJobPlan} from '../../packages/mcp/src/config.mjs';
 import {Store} from '../../packages/mcp/src/store.mjs';
 import {createWorkbench} from '../../packages/workbench/server/workbench.mjs';
-import {inputMedia,sha,fileSha,filmMetrics,samples} from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
+import {inputMedia,sha,fileSha,filmMetrics,samples} from './phase2-fixture.mjs';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase6-'))),
  evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase6-report-')),

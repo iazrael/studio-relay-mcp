@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { chromium } from 'playwright';
 import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
-import { inputMedia, fileSha } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
+import { inputMedia, fileSha } from './phase2-fixture.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'workbench-ui-matrix-'));
 const evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'workbench-visual-report-'));
