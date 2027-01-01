@@ -144,3 +144,58 @@ class DeliveryTest(unittest.TestCase):
         bad.mkdir()
         with self.assertRaisesRegex(ValueError, '抽帧不完整'):
             videokit.validate(film, bad, [dict(id='long', start=0, end=2)])
+
+    def test_declarative_overlay_cards_layout_and_collision(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+        from overlay_cards import card_layout_bounds
+        shots = [dict(start=0, end=6)]
+        captions = [dict(start=0, end=5, text='底部口播字幕正常显示')]
+        overlays = [
+            dict(start=0.2, end=2.5, y=210, card=dict(
+                kind='stat_compare', theme='light',
+                items=[
+                    dict(label='东行顺风', value='约 12', unit='小时', accent='mint'),
+                    dict(label='西行逆风', value='约 14', unit='小时', accent='warm'),
+                ],
+                note='跨洋航线典型空中耗时示意'
+            )),
+            dict(start=2.6, end=4.5, y=215, card=dict(
+                kind='badge', theme='dark', accent='warm',
+                title='对流层顶 9–12 km · 西风急流',
+                subtitle='常见风速约 130–250+ km/h',
+                highlights=['西风急流']
+            )),
+            dict(start=4.6, end=5.8, card=dict(
+                kind='corner_note', theme='light', accent='cool',
+                text='物理类比示意'
+            )),
+        ]
+        p = dict(shots=shots, captions=captions, overlays=overlays, size=62, target_lufs=-14)
+        layout = videokit.subtitles(p, self.root)
+        card_entries = [row for row in layout if row[4] == '[card]']
+        self.assertEqual(len(card_entries), 3)
+        cn = card_layout_bounds(overlays[2], 6)
+        self.assertGreaterEqual(cn['bounds'][0], 36)
+        self.assertLess(cn['bounds'][1], 540)
+        plain_b = card_layout_bounds(dict(start=0.2, end=1.2, card=dict(kind='badge', theme='dark', title='无高亮等大胶囊')), 6)
+        pop_b = card_layout_bounds(dict(start=0.2, end=1.2, card=dict(
+            kind='badge', theme='dark', title='西飞：逆风 + 绕远路',
+            highlights=[dict(text='逆风', accent='cool'), dict(text='绕远路', accent='warm')]
+        )), 6)
+        float_a = card_layout_bounds(dict(start=0.2, end=1.2, card=dict(
+            kind='pop_text', title='南北温差 + 地转偏向力',
+            highlights=[dict(text='南北温差', accent='warm'), dict(text='地转偏向力', accent='cool')]
+        )), 6)
+        self.assertGreater(pop_b['bounds'][3] - pop_b['bounds'][2], plain_b['bounds'][3] - plain_b['bounds'][2] + 12)
+        self.assertGreater(float_a['bounds'][3] - float_a['bounds'][2], 50)
+        colliding = dict(p, overlays=[dict(start=0.5, end=2.0, y=1540, card=dict(
+            kind='badge', theme='light', title='故意压在底部字幕上'
+        ))])
+        with self.assertRaisesRegex(ValueError, '重叠'):
+            videokit.subtitles(colliding, self.root)
+        conflict = dict(p, overlays=[dict(start=0.5, end=2.0, text='文字', card=dict(
+            kind='corner_note', text='角标'
+        ))])
+        with self.assertRaisesRegex(ValueError, '须且仅能指定'):
+            videokit.subtitles(conflict, self.root)

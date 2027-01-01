@@ -1,6 +1,6 @@
 # 高级配置与维护
 
-> 基准：0e790aa / 2026-12-12
+> 基准：3b0e591 / 2027-01-01
 
 第一次使用请从 [README 的 TTS 快速开始](../README.md#快速开始先生成一句语音) 走一遍。这里是配置其他模型、排查任务和维护项目的说明。
 
@@ -109,10 +109,20 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 
 ## 本机工作台与 PM2
 
-在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:4173/>。该配置只启动一个只读网页服务，MCP 由原客户端启动。若 4173 已有服务，先确认归属，避免同时启动两个管理器。
+在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:4173/>。该配置只启动独立网页服务，MCP 由原客户端启动。若 4173 已有服务，先确认归属，避免同时启动两个管理器。
 
 - 查看和重启用 `pm2 show studio-relay-workbench` 和 `pm2 restart studio-relay-workbench`。
 - 停止用 `pm2 stop studio-relay-workbench`。退出 PM2 管理用 `pm2 delete studio-relay-workbench`，之后可恢复 `node tools/workbench.mjs`。如需更新恢复清单，核对其他进程后运行 `pm2 save`。
+
+独立工作台每次启动时按字段读取配置，优先用 `~/.config/studio-relay/cloudcli.env`，缺少的字段再用进程环境变量。默认只在本机提供只读服务，关闭真实 AI。文件须归当前用户所有，权限设为 600，不能是符号链接，最大 8 KiB。文件不存在时使用环境变量，文件权限不安全或读取出错时退回本机只读并关闭 AI。MCP 进程内嵌的工作台不加载这些文件开关。
+
+旧版 PM2 进程可能保留之前的环境变量。要关闭功能，请显式设为下方的关闭值，删除字段会恢复使用环境变量。
+
+按需在文件里设置下列字段，保留原有密钥。修改后运行 `pm2 restart studio-relay-workbench`。
+
+- `STUDIO_WORKBENCH_WRITE=1` 开启草稿写入，设为 `0` 关闭。
+- `STUDIO_WORKBENCH_LAN=192.168.1.2` 额外监听本机指定的私网 IPv4，留空关闭。仅在可信局域网启用，同网段设备无需登录即可使用已开放的功能，HTTP 不加密。
+- `STUDIO_WORKBENCH_CLOUDCLI=1` 开启真实 AI 建议，设为 `0` 关闭。
 
 ### CloudCLI 接入检查
 
@@ -120,6 +130,6 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 
 确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node tools/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
 
-PM2 配置显式启用 `STUDIO_WORKBENCH_CLOUDCLI=1`。从首页选期，点「AI 助手」，选择镜头，填写意图，查看发送内容并勾选确认，点「发送给 GLM」才会消耗模型额度。模型固定为 zcode / GLM-5.3-Flash / max。CloudCLI 以工作台仓库为工作目录，使用 bypassPermissions，可直接读写文件、执行命令。工作台的草稿只读设置仅限制工作台保存接口。只读时可比较和复制建议。
+开启真实 AI 后，从首页选期，点「AI 助手」，选择镜头，填写意图，查看发送内容并勾选确认，点「发送给 GLM」才会消耗模型额度。模型固定为 zcode / GLM-5.3-Flash / max。CloudCLI 以工作台仓库为工作目录，使用 bypassPermissions，可直接读写文件、执行命令。工作台的草稿只读设置仅限制工作台保存接口。只读时可比较和复制建议。
 
-若要关闭真实调用，把 ecosystem.config.cjs 的该开关改为 `'0'`，运行 `pm2 startOrRestart ecosystem.config.cjs --only studio-relay-workbench --update-env` 并更新 PM2 恢复清单。重启前先核对在途任务，重启不会取消已发出的 CloudCLI 任务。模拟演示入口独立，仍使用假上游。
+重启前先核对在途任务，重启不会取消已发出的 CloudCLI 任务。模拟演示入口独立，仍使用假上游。

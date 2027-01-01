@@ -1,6 +1,7 @@
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
+import {uid} from './browser.mjs';
 import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
 // - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
@@ -1339,7 +1340,7 @@ $('add-shot-form').onsubmit=async e=>{
   // Do not discard the form being edited on another shot. Close the picker first for the native confirmation.
   $('add-shot-dialog').close();
   if(!await confirmDiscard('添加镜头'))return;
-  const id='shot-new-'+crypto.randomUUID();
+  const id='shot-new-'+uid();
   const shot={id,source:asset.path.slice('制作/'.length),start:0,end:0,duration,captionTexts:[],candidateIds:[],referenceIds:[],narration:'',prompt:'',locked:false,draftAdded:true};
   try{
     const position=currentIndex()<0?state.session.doc.shots.length:currentIndex()+1;

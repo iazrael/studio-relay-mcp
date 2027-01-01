@@ -1,3 +1,4 @@
+import {uid} from './browser.mjs';
 // Draft-only, project-relative track editor. Media and narration are explicit
 // operations; opening a sheet, scrubbing and undoing never create a job.
 const roleNames={captions:'字幕',voice:'旁白',bgm:'配乐',sfx:'音效'};
@@ -5,7 +6,6 @@ const n=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined
 const round=s=>Math.round(s*1000)/1000;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const audioList=assets=>[...assets.values()].filter(a=>a.kind==='audio' && a.path?.startsWith('制作/assets/') && a.url==='/media/'+a.id);
-const uid=()=>crypto.randomUUID();
 let pendingGesture=null;
 export function ownGesture(cancel){
   pendingGesture?.();pendingGesture=cancel;

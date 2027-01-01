@@ -325,3 +325,28 @@ test('纯函数：Range 边界与编号解码口径', () => {
   }
   assert.equal(decodeAssetId('aGkh'), null);
 });
+
+test('局域网入口只接受同源请求，本机入口仍独立校验 Host', async t => {
+  const {networkInterfaces} = await import('node:os');
+  const address = Object.values(networkInterfaces()).flat().find(i =>
+    i.family === 'IPv4' && !i.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(i.address))?.address;
+  if (!address) return t.skip('无私网 IPv4');
+  const root = await mkdtemp(join(tmpdir(), 'wb-lan-'));
+  t.after(() => rm(root,{recursive:true,force:true}));
+  const wb = createWorkbench({port:0, projectsRoot:root, dbPath:join(root,'empty.db'), lanAddress:address});
+  await wb.start();
+  t.after(() => wb.close());
+  const port = wb.server.address().port;
+  const origin = 'http://' + address + ':' + port;
+  assert.equal((await fetch(origin + '/browser.mjs', {headers:{origin}})).status, 200);
+  assert.equal((await fetch(origin + '/', {headers:{origin:'http://localhost:' + port}})).status, 403);
+  for (const [host, header] of [[address,'localhost'],['127.0.0.1',address]]) {
+    const status = await new Promise((resolve,reject) => {
+      request({host,port,headers:{host:header + ':' + port}}, res => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on('error',reject).end();
+    });
+    assert.equal(status,403);
+  }
+});

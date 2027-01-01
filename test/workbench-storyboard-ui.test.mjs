@@ -22,6 +22,7 @@ const MIME = {
 };
 // 白名单：只有分镜页自身与它引用的模块/共用样式，其余路径一律 404。
 const FILES = {
+  '/browser.mjs': 'web/browser.mjs',
   '/storyboard.html': 'web/storyboard.html',
   '/storyboard.css': 'web/storyboard.css',
   '/style.css': 'web/style.css',
@@ -544,4 +545,26 @@ test('窄屏逐层与内存边界：手机先列表后详情、返回保护输�
       `${width}px 无横向溢出`);
   }
   assert.deepEqual(failures, []);
+});
+
+test('缺少安全上下文 API 时生成 UUID，复制失败仍清理临时输入框', async t => {
+  const {page} = await open(t);
+  const result = await page.evaluate(async () => {
+    Object.defineProperty(crypto,'randomUUID',{value:undefined});
+    Object.defineProperty(navigator,'clipboard',{value:undefined});
+    const {uid,copyText} = await import('/browser.mjs');
+    const before = document.querySelectorAll('textarea').length;
+    const copies = [];
+    document.execCommand = cmd => {
+      copies.push([cmd,document.activeElement.value]);
+      return copies.length === 1;
+    };
+    await copyText('第一行\n第二行');
+    const failure = await copyText('拒绝').then(() => null, err => err.message);
+    return {id:uid(),copies,failure,extra:document.querySelectorAll('textarea').length-before};
+  });
+  assert.match(result.id,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.deepEqual(result.copies,[['copy','第一行\n第二行'],['copy','拒绝']]);
+  assert.equal(result.failure,'浏览器拒绝复制');
+  assert.equal(result.extra,0);
 });
