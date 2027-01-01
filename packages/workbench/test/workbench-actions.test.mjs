@@ -167,3 +167,30 @@ integrationTest('工作台联调：真实页面两步确认后仅在原队列安
     await browser.close();
   }
 });
+
+test('本地素材与已知任务在关联接口异常或无响应时仍可浏览，最多等待两秒', async t=>{
+  const {projects,job,queue,base}=await setup(t);
+  const project='第01期-测试',file=join(projects,project,'picture.png');
+  const bytes=Buffer.from('local image');await writeFile(file,bytes);
+  const sha256=createHash('sha256').update(bytes).digest('hex');
+  job('image-1','draw','complete',{path:file,bytes:bytes.length,sha256,format:'png'});
+  const list=()=>fetch(base+'/api/projects/'+encodeURIComponent(project)+'/assets');
+  const detail=()=>fetch(base+'/api/tasks/image-1');
+  const prior=queue.reply;
+  for(const hung of [false,true]){
+    queue.reply=async(name,args)=>{
+      if(name!=='job_media')return prior(name,args);
+      // Model both a server tool returning an error and a transport call that
+      // does not settle by the workbench's local read budget.
+      if(hung)return new Promise(()=>{});
+      throw Error('fixture job_media failure');
+    };
+    const start=performance.now(),responses=await Promise.all([list(),detail()]);
+    assert.ok(performance.now()-start<3500,'两处读取应能独立及时降级');
+    assert.deepEqual(responses.map(r=>r.status),[200,200]);
+    const [assets,task]=await Promise.all(responses.map(r=>r.json()));
+    assert.deepEqual(assets.assets.find(a=>a.name==='picture.png').taskIds,[]);
+    assert.deepEqual(task.task.media,[]);
+    assert.equal(task.task.id,'image-1');
+  }
+});
