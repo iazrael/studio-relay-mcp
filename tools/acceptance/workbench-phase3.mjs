@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { createWorkbench } from '../workbench.mjs';
 import { config as providerFixture } from '../../test/fixture.mjs';
 import { mediaFixtures, tones, subtitleBands } from './phase3-fixture.mjs';
-import { sha, fileSha, filmMetrics } from './phase2-fixture.mjs';
+import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
 import { issue as legacyIssue, makeFixture, hashes } from './workbench-fixture.mjs';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase3-')));
@@ -53,8 +53,9 @@ async function ui(path,action,method='POST'){
  const body=await res.json();assert.ok(res.ok(),JSON.stringify(body));return {status:res.status(),body,request:res.request().postDataJSON()};
 }
 async function save(){
- if(!await page.locator('#save').isVisible()&&await page.locator('.timeline-close').isVisible())await page.locator('.timeline-close').click();
- const result=await ui(api+'/storyboard-draft',()=>page.locator('#save').click(),'PUT');revision=result.body.version;return result.body.draft;
+ const saveTrack=page.getByRole('button',{name:'保存草稿',exact:true});
+ const control=await saveTrack.isVisible()?saveTrack:page.locator('#save');
+ const result=await ui(api+'/storyboard-draft',()=>control.click(),'PUT');revision=result.body.version;return result.body.draft;
 }
 async function enterTimeline(){
  if(!await page.locator('.timeline-clock').isVisible())await page.locator('#timeline-open').click();
@@ -111,24 +112,30 @@ function verifyFilm(path,seconds,preset){
 }
 function verifyAuthoredMedia(path,preset){
  const fps=preset==='standard'?30:24,info=verifyFilm(path,12,preset);
+ const cuts=samples(path,[4*fps-1,4*fps,8*fps-1,8*fps],info.size[0],info.size[1]);
+ const classify=([r,g,b])=>r>g*2&&r>b*2?'red':b>r*2&&b>g*1.5?'blue':g>r*2&&g>b*1.5?'green':'other';
+ assert.deepEqual(cuts.map(classify),['red','blue','blue','green'],'picture must cut at exact authored boundaries');
  const subtitleTimes=[1.6,5.6,9.6],bands=subtitleTimes.map(t=>subtitleBands(path,Math.round(t*fps)));
  for(let i=0;i<3;i++){
   assert.ok(bands[i][i]>5,'subtitle ink missing at expected top/middle/bottom position: '+JSON.stringify(bands));
   assert.ok(bands[i].every((v,k)=>k===i||v<bands[i][i]*.15),'subtitle rendered in wrong vertical region');
  }
  const before=tones(path,.1),fadeIn=tones(path,1.1),full=tones(path,2.65),fadeOut=tones(path,3.75),
-   emptyVoice=tones(path,4.3),mockVoice=tones(path,6.4),bgmTail=tones(path,9.7),silence=tones(path,11);
+   duringFadeIn=tones(path,1.45),lateFadeIn=tones(path,1.75),duringFadeOut=tones(path,3.4),emptyVoice=tones(path,4.3),mockVoice=tones(path,6.4),bgmTail=tones(path,9.7),silence=tones(path,11);
  // FFT-like magnitudes: exact source trim, distinct role overlap and gain,
  // fade envelope and silence; tolerances allow AAC and channel conversion.
- assert.ok(full[440]>.025&&full[440]<.075,'-6dB voice amplitude incorrect');
- assert.ok(full[660]>.006&&full[660]<.025,'background gain incorrect');
- assert.ok(full[880]>.02&&full[1320]>.015,'both SFX clips must sound during overlap');
- assert.ok(fadeIn[440]<full[440]*.5&&fadeOut[440]<full[440]*.5,'voice fade envelope missing');
+ for(const [frequency,gain] of [[440,-6],[660,-18],[880,-9],[1320,-9]]){
+  // VideoKit mono->stereo then ffprobe/ffmpeg stereo->mono has a -3 dB
+  // pan coefficient. Compare against the independently generated .1 amplitude PCM.
+  const expected=.1*Math.SQRT1_2*10**(gain/20);
+  assert.ok(Math.abs(20*Math.log10(full[frequency]/expected))<1.5,'frequency '+frequency+' gain differs by >1.5 dB');
+ }
+ assert.ok(fadeIn[440]<duringFadeIn[440]&&duringFadeIn[440]<lateFadeIn[440]&&lateFadeIn[440]<full[440]&&full[440]>duringFadeOut[440]&&duringFadeOut[440]>fadeOut[440],'voice fade envelope missing');
  assert.ok(before[660]<full[660]*.5&&bgmTail[660]<full[660]*.5,'bed fade envelope missing');
  assert.ok(full[110]<.003&&fadeIn[110]<.003,'source-in skipped prefix must not leak');
  assert.ok(emptyVoice[440]<.003&&mockVoice[330]>.02,'voice stops and accepted narration starts');
  assert.ok(Object.values(silence).every(v=>v<.003),'tail silence unexpectedly contains audio');
- return {info,bands,pcm:{before,fadeIn,full,fadeOut,emptyVoice,mockVoice,bgmTail,silence}};
+ return {info,cuts,bands,pcm:{before,fadeIn,duringFadeIn,lateFadeIn,full,duringFadeOut,fadeOut,emptyVoice,mockVoice,bgmTail,silence}};
 }
 async function matrix(name,selectors){
  const old=page.viewportSize();
@@ -139,6 +146,7 @@ async function matrix(name,selectors){
    return {scroll:document.documentElement.scrollWidth,width:document.documentElement.clientWidth,controls};
   },selectors);
   assert.ok(sizes.scroll<=sizes.width+1,name+' horizontal overflow '+width);
+  assert.ok(sizes.controls.length>=4,name+' expected mobile editing/render controls are missing');
   assert.ok(sizes.controls.every(c=>c.name),name+' unlabeled control');
   if(width<1440)assert.ok(sizes.controls.every(c=>c.rect[2]>=43.5&&c.rect[3]>=43.5),name+' undersized controls '+JSON.stringify(sizes.controls));
   writeFileSync(join(evidence,name+'-'+width+'.json'),JSON.stringify(sizes,null,2));await snap(name+'-'+width);

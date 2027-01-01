@@ -44,10 +44,10 @@ function requireNative() {
 
 if (selected==='list') {
  console.log(JSON.stringify(suites,null,2));
-} else if(selected==='acceptance'||selected==='phase2'||selected==='visual') {
+} else if(selected==='acceptance'||selected==='phase2'||selected==='phase3'||selected==='visual') {
  requireNative();
- const script=selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
- if(!await run(process.execPath,[script],{...env,STUDIO_TEST_PROFILE:selected},selected==='phase2'||selected==='visual'?600_000:480_000))process.exitCode=1;
+ const script=selected==='phase3'?'tools/acceptance/workbench-phase3.mjs':selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
+ if(!await run(process.execPath,[script],{...env,STUDIO_TEST_PROFILE:selected},selected==='phase2'||selected==='phase3'||selected==='visual'?600_000:480_000))process.exitCode=1;
 } else {
  if (!suites[selected] && selected!=='all') throw Error('Use unit/workbench/media/flow/video/all/list');
  // Run one file at a time, with its name printed immediately. Node buffers
@@ -74,6 +74,7 @@ if (selected==='list') {
  }
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench.mjs'],{...env,STUDIO_TEST_PROFILE:'acceptance'},480_000))failed=true;
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase2.mjs'],{...env,STUDIO_TEST_PROFILE:'phase2'},600_000))failed=true;
+ if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench-phase3.mjs'],{...env,STUDIO_TEST_PROFILE:'phase3'},600_000))failed=true;
  if(failed||stopped) process.exitCode=1;
 }
 
