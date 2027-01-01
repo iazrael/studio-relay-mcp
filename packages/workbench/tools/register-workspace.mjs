@@ -4,6 +4,9 @@
 import {lstat,readdir,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {validateRenderJournal,JOURNAL_NAME} from '../server/workbench-render-jobs.mjs';
+import {sha} from '../server/workbench-generation-ledger.mjs';
 import {parseArgs} from 'node:util';
 import {safeBytes,once,validRecord,generationReceipt,migrationProof,hasMigrationProof} from '../server/workbench-generation-ledger.mjs';
 import {validFirstFrameRecord,verifiedFirstFrameOutput} from '../server/workbench-first-frame.mjs';
@@ -24,6 +27,41 @@ async function children(p){
   if(!s.isDirectory()||await realpath(p)!==p)throw Error('非独立目录：'+p);
   return readdir(p,{withFileTypes:true});
 }
+// Legacy SQLite is read only by this explicit offline converter. A journal
+// with a live owner, damaged row or outstanding WAL/hot journal is a blocker;
+// report before writing any file, do not silently lose the history.
+async function renderConversion(dir,projectId){
+  const renders=join(dir,'renders');
+  if(!await localStat(renders))return null;
+  await children(renders);
+  const path=join(renders,'.jobs.sqlite');
+  if(!await localStat(path))return null;
+  const bytes=await safeBytes(renders,'.jobs.sqlite');
+  if(!bytes)throw Error(projectId+'：旧渲染日志不可读。');
+  for(const suffix of ['-wal','-shm','-journal'])if(await localStat(path+suffix))
+    throw Error(projectId+'：旧渲染日志存在 '+suffix+'，请先在旧版正常结束任务并关闭服务。');
+  const hash=sha(bytes);
+  if(await localStat(join(renders,JOURNAL_NAME))){
+    const current=parse(await safeBytes(renders,JOURNAL_NAME));
+    if(validateRenderJournal(current,projectId).legacySha256!==hash)throw Error(projectId+'：旧渲染日志与已转换历史不一致，不覆盖。');
+    return null;
+  }
+  const db=new DatabaseSync(path,{readOnly:true});
+  let jobs;
+  try{jobs=db.prepare('SELECT * FROM jobs ORDER BY rowid').all().map(row=>({...row,data:JSON.parse(row.data)}));}
+  finally{db.close();}
+  const journal={schemaVersion:1,legacySha256:hash,jobs};
+  validateRenderJournal(journal,projectId);
+  for(const row of jobs){
+    if(!['queued','running'].includes(row.status))continue;
+    let alive=true;
+    try{process.kill(row.pid,0);}catch(e){if(e.code==='ESRCH')alive=false;else throw e;}
+    if(alive)throw Error(projectId+'：旧渲染任务仍有活跃进程，关闭旧服务再转换。');
+    row.status='interrupted';row.data={...row.data,status:'interrupted',stage:'done',error:{code:'LOCAL_RENDER_INTERRUPTED',message:'上次服务异常退出，未自动重试。请核对素材后重新创建任务。'}};
+  }
+  if(!(await safeBytes(renders,'.jobs.sqlite'))?.equals(bytes))throw Error(projectId+'：旧渲染日志在转换期间发生变化。');
+  return text(journal);
+}
 export async function registerWorkspace({root,id,name,apply=false}){
   if(!root)throw Error('需要 --root。');
   validateWorkspace({schemaVersion:1,id,name});
@@ -41,6 +79,7 @@ export async function registerWorkspace({root,id,name,apply=false}){
     const projectId=project.name,dir=join(root,projectId,'制作');projects.push(projectId);
     const contents=await children(dir);
     if(!contents.length)continue;
+    const history=await renderConversion(dir,projectId);if(history)intend(join(dir,'renders'),JOURNAL_NAME,history);
     const assets=await children(join(dir,'assets')),jobs=await children(join(dir,'jobs')),seen=new Set();
     const warn=(id,reason)=>pending.push({project:projectId,id,reason});
     const doc=parse(await safeBytes(dir,'project.json',4*1024*1024));

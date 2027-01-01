@@ -4,7 +4,10 @@ import {mkdtemp,mkdir,writeFile,readFile,realpath,rename,rm,access} from 'node:f
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {randomUUID} from 'node:crypto';
+import {createRenderJobs} from '../server/workbench-render-jobs.mjs';
 import {promisify} from 'node:util';
 import {generationRecords,sha,workbenchCandidates} from '../server/workbench-generation-ledger.mjs';
 import {firstFramePin} from '../server/workbench-first-frame.mjs';
@@ -66,4 +69,27 @@ test('新旁白的手动核对预览：同工作区搬家编号不变，同名�
  const next=join(tmp,'moved');await rename(root,next);root=next;assert.equal((await preview()).requestId,first.requestId);
  const file=join(root,'workspace.json'),m=JSON.parse(await readFile(file));await writeFile(file,JSON.stringify({...m,id:'travel'}));assert.notEqual((await preview()).requestId,first.requestId);
  await writeFile(file,JSON.stringify({...m,id:'../bad'}));assert.equal(await preview(),null);
+});
+
+test('只读导出旧渲染历史，保留原库：运行中拒绝转换，退出后保留成片及原中断编号',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'ws-render-history-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=join(root,project,'制作','renders');await mkdir(dir,{recursive:true});const path=join(dir,'.jobs.sqlite');
+ const child=spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});t.after(()=>child.kill());
+ const db=new DatabaseSync(path);
+ db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY,status TEXT NOT NULL,pid INTEGER NOT NULL,owner TEXT NOT NULL,data TEXT NOT NULL)');
+ const done={id:randomUUID(),projectId:project,status:'completed',result:{file:'制作/renders/original/film.mp4'},revision:1};
+ const live={id:randomUUID(),projectId:project,status:'running',revision:2,stage:'rendering'};
+ for(const job of [done,live])db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?)').run(job.id,job.status,child.pid,'old-owner',JSON.stringify(job));
+ db.close();
+ const before=await readFile(path),manager=createRenderJobs({root});t.after(()=>manager.close());
+ await assert.rejects(manager.list(project),e=>e.code==='LOCAL_RENDER_INVALID');
+ await assert.rejects(migrate(root,'science',true),e=>/活跃进程/.test(e.stderr));
+ await assert.rejects(access(join(root,'workspace.json')),{code:'ENOENT'});
+ await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGKILL');});
+ const dry=await migrate(root);assert.ok(dry.created.includes(project+'/制作/renders/.jobs.json'));
+ await migrate(root,'science',true);assert.deepEqual(await readFile(path),before);
+ const history=await manager.list(project);assert.deepEqual(history[1],done);
+ assert.equal(history[0].id,live.id);assert.equal(history[0].status,'interrupted');
+ assert.deepEqual((await migrate(root,'science',true)).created,[]);
+ assert.deepEqual(await readFile(path),before);
 });
