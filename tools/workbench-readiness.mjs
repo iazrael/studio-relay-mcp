@@ -81,7 +81,7 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     const reviewRow=reviews?.shots?.find(s=>s.shotId===shot.id);
     const currentReview=adopted&&reviewRow?reviewStatus(reviewRow.effectiveReview):null;
     const stale=reviews?.history?.some(r=>r.shotId===shot.id&&r.stale);
-    const review=currentReview??(reviewRow?stale?'stale':'unreviewed':'unknown');
+    let review=currentReview??(reviewRow?stale?'stale':'unreviewed':'unknown');
     let generation=ledger===null||!getJob?'unknown':'none';
     const states=[];
     if(valid)for(const rec of ledger??[]){
@@ -101,7 +101,9 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     }
     generation=states.includes('needs_check')?'needs_check':states.includes('active')?'active':states.includes('collected')||associated.length?'collected':generation;
     const unused=associated.filter(c=>!(adopted&&c.source===effectiveSource&&c.sha256===fileHash));
-    const unreviewed=unused.filter(c=>reviewStatus(reviewRow?.media?.find(m=>m.candidateId===c.id&&m.source===c.source&&m.sha256===c.sha256)?.currentReview)!=='changes');
+    const candidateReviews=unused.map(c=>reviewStatus(reviewRow?.media?.find(m=>m.candidateId===c.id&&m.source===c.source&&m.sha256===c.sha256)?.currentReview));
+    if(!adopted&&unused.length)review=candidateReviews.includes('passed')?'passed':candidateReviews.includes(null)?reviewRow?'unreviewed':'unknown':'changes';
+    const candidateLabel=candidateReviews.includes(null)?'候选待审':candidateReviews.includes('passed')?'候选通过，待采用':'候选需修改';
     const refs=Array.isArray(shot.referenceIds)?shot.referenceIds:[];
     const frameSources=[...(shot.source&&MEDIA_TYPES.get(extname(shot.source).toLowerCase())?.[0]==='image'?[shot.source]:[]),...refs.map(r=>typeof r==='string'&&r.startsWith('制作/')?r.slice(3):r)];
     const inputsReady=typeof shot.prompt==='string'&&!!shot.prompt.trim()&&Number.isFinite(shot.duration)&&shot.duration>0&&frameSources.length>0&&
@@ -111,8 +113,9 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     else if(effectiveSource&&!adopted){state='unknown';issue('source_unknown','画面文件或采用凭据待核对');}
     else if(generation==='needs_check'||ledger===null){state='reconcile';issue('generation_unknown','原任务待核对','generation');}
     else if(generation==='active'){state='pending';issue('generation_active','原任务进行中','generation');}
-    else if(unreviewed.length){state='review';issue('candidate_review','已有候选可审片','review');}
-    else if(adopted){state='adopted';if(review==='changes'||review==='stale')issue('review_changed','已有审片需重新核对','review');}
+    else if(unused.length){state='review';issue('candidate_review',candidateLabel,'review');}
+    else if(adopted&&(review==='changes'||review==='stale')){state='review';issue('review_changed',review==='changes'?'采用画面需修改':'采用画面需复核','review');}
+    else if(adopted){state='adopted';}
     else if(inputsReady){state='generate';issue('generate',generation==='unknown'?'引用已就绪，任务库未知；生成前须核对原任务':'引用已就绪，生成前仍需核对参数','generation');}
     else{state='prepare';issue('prepare','补充画面或生成所需引用');}
     counts[state]++;

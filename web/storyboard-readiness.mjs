@@ -2,7 +2,7 @@ const names={prepare:'待准备',generate:'待生成',pending:'进行中',reconc
 const groups={
   picture:{label:'待画面',icon:'▧',states:['prepare','generate','unknown']},
   tasks:{label:'任务',icon:'◷',states:['pending','reconcile']},
-  review:{label:'待审片',icon:'◇',states:['review']},
+  review:{label:'审片',icon:'◇',states:['review']},
   adopted:{label:'采用',icon:'✓',states:['adopted']}
 };
 const matches=(shot,key)=>groups[key]?.states.includes(shot.state);
@@ -48,7 +48,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl
         const button=el('button','readiness-shot',shot.shotId);
         if(!shot.shotId)continue;
         button.type='button';
-        const note=shot.issues?.[0]?.label; if(note)button.append(el('span','readiness-shot-status',names[shot.state]));
+        const note=shot.issues?.[0]?.label; if(note)button.append(el('span','readiness-shot-status',shot.state==='review'?note:names[shot.state]));
         if(note)button.title=note;
         button.addEventListener('click',()=>onSelectShot(shot.shotId));
         list.append(button);
