@@ -1,5 +1,6 @@
 // Offline acceptance, real browser and FFmpeg; only the TTS executor is fake.
 // All new project and multi-track authoring changes must be made in the UI.
+import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,11 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { join, basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../workbench.mjs';
-import { config as providerFixture } from '../../test/fixture.mjs';
-import { mediaFixtures, tones, subtitleBands } from './phase3-fixture.mjs';
-import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
-import { issue as legacyIssue, makeFixture, hashes } from './workbench-fixture.mjs';
+import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { config as providerFixture } from '../../packages/mcp/test/fixture.mjs';
+import { mediaFixtures, tones, subtitleBands } from '../../packages/mcp/tools/acceptance/phase3-fixture.mjs';
+import { sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
+import { issue as legacyIssue, makeFixture, hashes } from '../../packages/mcp/tools/acceptance/workbench-fixture.mjs';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase3-')));
 const evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase3-report-'));
@@ -34,7 +35,7 @@ async function step(name,fn){note(name);await fn();report.steps.push(name);}
 async function snap(name){const file=name+'.png';await page.screenshot({path:join(evidence,file),animations:'disabled'});report.screenshots.push(file);}
 async function startServer(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- wb=createWorkbench({projectsRoot:projects,dbPath:join(scratch,'isolated.sqlite'),host:'127.0.0.1',port:0,executor:()=>fakeQueue});
+ wb=createWorkbench({projectsRoot:projects,dbPath:join(scratch,'isolated.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>fakeQueue)});
  await wb.start();base='http://127.0.0.1:'+wb.server.address().port;
 }
 async function newPage(mobile=false){

@@ -1,15 +1,16 @@
 // New authoring journey: start empty, use real local UI for all positive writes.
 // Only the paid Provider is a fake; no server accesses Google or a real account.
+import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
-import { Store } from '../../src/store.mjs';
-import { createWorkbench } from '../workbench.mjs';
-import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
-import { mediaFixtures, tones } from './phase3-fixture.mjs';
+import { Store } from '../../packages/mcp/src/store.mjs';
+import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
+import { mediaFixtures, tones } from '../../packages/mcp/tools/acceptance/phase3-fixture.mjs';
 import { execFileSync } from 'node:child_process';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase5-trial-')));
@@ -41,7 +42,7 @@ async function step(name,fn){const t=Date.now(),start=trialTaps.length;console.l
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:()=>fakeQueue});
+ server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>fakeQueue)});
  await server.start();origin='http://127.0.0.1:'+server.server.address().port;apiBase=id?'/api/projects/'+encodeURIComponent(id):null;
 }
 async function newPage(mobile=false){

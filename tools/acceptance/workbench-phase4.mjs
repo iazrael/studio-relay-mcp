@@ -1,5 +1,6 @@
 // New authoring journey: start empty, use real local UI for all positive writes.
 // Only the paid Provider is a fake; no server accesses Google or a real account.
+import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -8,10 +9,10 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
-import { Store } from '../../src/store.mjs';
-import { createWorkbench } from '../workbench.mjs';
-import { inputMedia, sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
-import { issue as oldIssue, makeFixture, hashes } from './workbench-fixture.mjs';
+import { Store } from '../../packages/mcp/src/store.mjs';
+import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { inputMedia, sha, fileSha, filmMetrics, samples } from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
+import { issue as oldIssue, makeFixture, hashes } from '../../packages/mcp/tools/acceptance/workbench-fixture.mjs';
 
 const scratch=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase4-')));
 const evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase4-report-'));
@@ -40,7 +41,7 @@ async function step(name,fn){console.log(name);await fn();report.steps.push(name
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:()=>fakeQueue});
+ server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>fakeQueue)});
  await server.start();origin='http://127.0.0.1:'+server.server.address().port;apiBase=id?'/api/projects/'+encodeURIComponent(id):null;
 }
 async function newPage(mobile=false){

@@ -1,6 +1,7 @@
 // Real local browser and native media; only provider submissions are mocked.
 // All pictures are synthetic calibration colours. No user project, real account,
 // Google request or copyrighted music is accessed.
+import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -9,11 +10,11 @@ import {basename,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
-import {config as drawConfig} from '../../test/fixture.mjs';
-import {resolveJobPlan} from '../../src/config.mjs';
-import {Store} from '../../src/store.mjs';
-import {createWorkbench} from '../workbench.mjs';
-import {inputMedia,sha,fileSha,filmMetrics,samples} from './phase2-fixture.mjs';
+import {config as drawConfig} from '../../packages/mcp/test/fixture.mjs';
+import {resolveJobPlan} from '../../packages/mcp/src/config.mjs';
+import {Store} from '../../packages/mcp/src/store.mjs';
+import {createWorkbench} from '../../packages/workbench/server/workbench.mjs';
+import {inputMedia,sha,fileSha,filmMetrics,samples} from '../../packages/mcp/tools/acceptance/phase2-fixture.mjs';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase6-'))),
  evidence=mkdtempSync(join(process.env.WORKBENCH_EVIDENCE_ROOT||tmpdir(),'studio-phase6-report-')),
@@ -52,7 +53,7 @@ const step=async(name,fn)=>{console.log(name);await fn();report.steps.push(name)
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled',scale:'device'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE=writable?'1':'0';
- app=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:()=>connected?queue:null});
+ app=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>connected?queue:null)});
  await app.start();origin='http://127.0.0.1:'+app.server.address().port;
 }
 async function newPage(){ctx=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
