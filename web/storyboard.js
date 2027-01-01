@@ -153,6 +153,12 @@ if (MODE === 'sim') {
     timeline = createTimeline($('timeline'), {onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
       if (!canExportNow()) throw new Error('请先保存当前修改，再导出。');
       return await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/export`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRevision:state.disk.revision})});
+    },onRenderJobs:{
+      preflight:preset=>renderAction('renders/preflight',preset),
+      start:preset=>renderAction('renders',preset),
+      list:async()=>{const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders`);return out.jobs;},
+      get:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}`),
+      cancel:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}/cancel`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})})
     },select: async key => { await selectShot(key); return state.selectedKey === key; }});
 
   } catch (err) {
@@ -1049,6 +1055,10 @@ function undoBlocker() {
 }
 
 // ── 渲染 ──────────────────────────────────────────────────
+async function renderAction(path,preset){
+  if(!canExportNow())throw new Error('请先保存当前修改，再导出。');
+  return api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRevision:state.disk.revision,preset})});
+}
 function canExportNow() {return MODE==='real' && !!state.disk.revision && !state.saving && !readOnlyNow() && !state.lastConflict && !needPersist() && !formDirty();}
 function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow() || b.dataset.timelineBlocked==='true';}
 function updateTimelineView() {
