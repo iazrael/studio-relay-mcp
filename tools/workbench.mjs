@@ -36,6 +36,8 @@ const STATIC_FILES = new Map([
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
   ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
+  ['/timeline-editor.mjs', 'timeline-editor.mjs'], ['/timeline-model.mjs', 'timeline-model.mjs'],
+  ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
   ['/storyboard-ai.js', 'storyboard-ai.js'],
 ]);
@@ -53,6 +55,8 @@ const STATIC_TYPES = {
   'storyboard.css': 'text/css; charset=utf-8',
   'storyboard.js': 'text/javascript; charset=utf-8',
   'timeline.mjs': 'text/javascript; charset=utf-8',
+  'timeline-editor.mjs': 'text/javascript; charset=utf-8',
+  'timeline-model.mjs': 'text/javascript; charset=utf-8',
   'timeline.css': 'text/css; charset=utf-8',
   'storyboard-ai.js': 'text/javascript; charset=utf-8',
 };
@@ -552,24 +556,28 @@ const decodeSegment = raw => {
   catch { return { ok: false }; }
 };
 
-async function serveMedia(req, res, rootReal, rawId) {
-  const decoded = decodeAssetId(rawId);
-  if (!decoded) return sendError(res, 404, UNKNOWN_MEDIA);
-  let file = { abs: rootReal };
+// 编号解析后的每一层都不能经过符号链接；读取媒体和验证成片回执使用同一套规则。
+async function resolveMediaFile(rootReal, decoded) {
+  if (!decoded) return null;
+  let abs = rootReal;
   for (const [index, part] of decoded.parts.entries()) {
-    file.abs = join(file.abs, part);
+    abs = join(abs, part);
     let info;
-    try { info = await lstat(file.abs); }
+    try { info = await lstat(abs); }
     catch (err) {
-      if (err.code === 'ENOENT') return sendError(res, 404, UNKNOWN_MEDIA);
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
       throw err;
     }
-    if (info.isSymbolicLink() || (index < decoded.parts.length - 1 && !info.isDirectory())) {
-      return sendError(res, 404, UNKNOWN_MEDIA);
-    }
-    if (index === decoded.parts.length - 1 && !info.isFile()) return sendError(res, 404, UNKNOWN_MEDIA);
-    file.size = info.size;
+    if (index === decoded.parts.length - 1) return info.isFile() ? {abs, size: info.size} : null;
+    if (!info.isDirectory()) return null;
   }
+  return null;
+}
+
+async function serveMedia(req, res, rootReal, rawId) {
+  const decoded = decodeAssetId(rawId);
+  const file = await resolveMediaFile(rootReal, decoded);
+  if (!file) return sendError(res, 404, UNKNOWN_MEDIA);
   const range = parseRange(req.headers.range, file.size);
   if (range?.invalid) {
     res.setHeader('Content-Range', `bytes */${file.size}`);
@@ -589,6 +597,99 @@ async function serveMedia(req, res, rootReal, rawId) {
     res.destroy();
   });
   stream.pipe(res);
+}
+
+// 与任务操作共用小型 JSON 请求上限，错误已经写回时用 undefined 中断。
+function validActionHeaders(req, res) {
+  if (req.headers.origin !== `http://${req.headers.host}`) { sendError(res, 403, '操作需要同源请求。'); return false; }
+  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) {
+    sendError(res, 415, '请使用 JSON。'); return false;
+  }
+  return true;
+}
+async function readActionJson(req, res) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 4096) { sendError(res, 413, '请求过大。'); return; }
+    chunks.push(chunk);
+  }
+  try { return parseJson(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks))); }
+  catch { sendError(res, 400, '请求编码无效。'); }
+}
+
+// Legacy drafts without a selected take need no pins. For an adopted take,
+// both its current project association and its original server-side digest
+// must still be known. The renderer checks those very bytes while copying.
+function selectedCandidateHashes(snapshot) {
+  const pins = new Map();
+  for (const shot of snapshot.draft.shots) {
+    const take = shot.adoptedCandidate;
+    if (!take) continue;
+    const match = snapshot.storyboard?.candidates?.find(c =>
+      c.shotId === shot.id && c.id === take.id && c.source === take.source);
+    const savedHash = snapshot.candidateHashes && Object.hasOwn(snapshot.candidateHashes, take.source)
+      ? snapshot.candidateHashes[take.source] : null;
+    if (!match || typeof savedHash !== 'string' || !/^[0-9a-f]{64}$/.test(savedHash) ||
+        (match.sha256 !== undefined && match.sha256 !== savedHash)) return null;
+    pins.set(take.source, savedHash);
+  }
+  return Object.fromEntries(pins);
+}
+
+async function exportSavedRevision(res, ctx, projectId, baseRevision) {
+  const root = await openRoot(ctx.root);
+  const knownProject = (await listProjects(root)).some(p => p.id === projectId);
+  if (!knownProject) return sendError(res, 404, '项目不存在。');
+  const {status, body} = await handleStoryboardDraft({method:'GET'}, ctx.draft, root, {projectId, knownProject});
+  if (status !== 200) {
+    if (status === 404 && body.version === 0) return sendError(res, 409, '请先保存草稿，再导出成片。');
+    return sendError(res, status, body.error ?? '无法读取已保存的草稿。');
+  }
+  if (body.version !== baseRevision) return sendError(res, 409, '草稿版本已变化，请刷新核对后再导出。');
+  if (body.conflict) return sendError(res, 409, '来源已变化，请先处理草稿冲突。');
+  if (!body.draft || !body.writable?.enabled) return sendError(res, 409, '当前草稿只读或已锁定，不能导出。');
+  const hashes = selectedCandidateHashes(body);
+  if (!hashes) return sendError(res, 409, '已采用候选的来源或文件指纹已变化，请重新核对并选择后保存。');
+  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
+  try {
+    const render = ctx.renderTimeline ?? (await import('./workbench-render.mjs')).exportTimeline;
+    if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
+    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft, sources:body.sources,
+      ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})});
+    if (revision !== baseRevision || typeof directory !== 'string' ||
+        !/^制作\/renders\/[^./\\][^/\\]*$/u.test(directory) || file !== directory+'/film.mp4' ||
+        !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(shots) || shots < 1 ||
+        !Number.isSafeInteger(captions) || captions < 0) throw new Error('invalid receipt');
+    const asset = encodeId(projectId+'/'+file);
+    if (!(await resolveMediaFile(root, decodeAssetId(asset)))?.size) throw new Error('invalid export file');
+    return sendJson(res, 200, {revision,directory,file,duration,shots,captions,mediaUrl:'/media/'+asset});
+  } catch (err) {
+    if (err?.code === 'LOCAL_RENDER_CONFLICT') return sendError(res, 409, '已采用的候选文件已变化，请重新核对并选择后保存。');
+    if (err?.code === 'LOCAL_RENDER_INVALID') return sendError(res, 422, '请检查素材是否可用、字幕是否超出画面或音轨是否会被截断。');
+    return sendError(res, 500, '本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。');
+  }
+}
+
+async function handleExport(req, res, ctx, rawProject) {
+  res.setHeader('Cache-Control','no-store');
+  if (req.method !== 'POST') return methodError(res, 'POST');
+  if (!ctx.draft.writeEnabled) return sendError(res, 403, '当前为只读模式，需以 STUDIO_WORKBENCH_WRITE=1 启用导出。');
+  if (!validActionHeaders(req, res)) return;
+  const body = await readActionJson(req,res);
+  if (body === undefined) return;
+  if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || !Object.hasOwn(body,'baseRevision') ||
+      !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 1) return sendError(res, 400, '仅接受已保存草稿的正整数版本号 baseRevision。');
+  const id = decodeSegment(rawProject);
+  if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
+  if (!ISSUE_RE.test(id.value)) return sendError(res, 404, '项目不存在。');
+  // 读正文期间可能已开始关闭；从此刻到入表之间不可 await，否则 close 可能漏等。
+  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
+  if (ctx.exports.has(id.value)) return sendError(res, 409, '该项目正在导出，请等待本次完成。');
+  const job = exportSavedRevision(res,ctx,id.value,body.baseRevision);
+  ctx.exports.set(id.value,job);
+  try { await job; } finally { ctx.exports.delete(id.value); }
 }
 
 async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
@@ -629,21 +730,11 @@ async function handle(req, res, ctx) {
   if (segments[0] === 'api') {
     if (segments.length === 4 && segments[1] === 'tasks' && segments[3] === 'actions') {
       if (req.method !== 'POST') return methodError(res, 'POST');
-      if (!req.headers.origin || req.headers.origin !== `http://${req.headers.host}`) return sendError(res, 403, '操作需要同源请求。');
-      if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers['content-type'] ?? '')) return sendError(res, 415, '请使用 JSON。');
+      if (!validActionHeaders(req, res)) return;
       const id = decodeSegment(segments[2]);
       if (!id.ok || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value)) return sendError(res, 400, '任务编号无效。');
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 4096) return sendError(res, 413, '请求过大。');
-        chunks.push(chunk);
-      }
-      let raw;
-      try { raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)); }
-      catch { return sendError(res, 400, '请求编码无效。'); }
-      const body = parseJson(raw);
+      const body = await readActionJson(req, res);
+      if (body === undefined) return;
       const names = ['studio_reconcile', 'flow_reconcile', 'job_retry_download', 'flow_download', 'resume'];
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action','confirmed','fingerprint'].includes(k)) ||
           !names.includes(body.action) || body.confirmed !== true ||
@@ -659,6 +750,7 @@ async function handle(req, res, ctx) {
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }
     }
+    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'export') return handleExport(req,res,ctx,segments[2]);
     if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft') {
       // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写入仅认
       // STUDIO_WORKBENCH_WRITE=1（含解锁命令，语义见 tools/workbench-draft.mjs）。
@@ -790,6 +882,7 @@ export function createWorkbench(options = {}) {
   const ctx = {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
+    renderTimeline: options.renderTimeline, exports: new Map(),
     closing: false,
     actualPort: () => server.address()?.port ?? port,
   };
@@ -824,6 +917,8 @@ export function createWorkbench(options = {}) {
         ctx.closing = true;
         for (const stream of ctx.eventStreams) stream.end();
         await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
+        // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
+        await Promise.allSettled(ctx.exports.values());
         await new Promise(done => server.close(() => done()));
         await Promise.resolve(ctx.draft.releaseAll())
           .catch(err => console.error('释放草稿写锁失败：', err.name));

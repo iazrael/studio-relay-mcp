@@ -379,3 +379,21 @@ body[data-detail="open"] .detail { visibility: visible; }
 @media (max-width: 370px) {
   .topbar__note { max-width: 84px; text-align: center; }
 }
+
+.task-context { display: flex; gap: 9px; align-items: baseline; flex-wrap: wrap;
+  padding: 14px 16px 6px; background: var(--surface); }
+.task-context__scope { color: var(--accent); font-size: 12px; font-weight: 600; }
+.task-context__origin { font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.task-diagnostics { background: var(--surface); border-bottom: 1px solid var(--hairline); padding: 0 16px; }
+.task-diagnostics summary, .job-diagnostics summary { cursor: pointer; font-size: 13px; font-weight: 600;
+  color: var(--text-2); padding-block: 7px; }
+.task-diagnostics p { font-size: 12px; color: var(--text-2); padding: 2px 0 10px; overflow-wrap: anywhere; }
+.task-row__name { font-size: 15px; color: var(--text); flex: none; }
+.job-diagnostics { margin: 12px 0; border-top: 1px solid var(--hairline); }
+.job-diagnostics > .detail__meta { margin-top: 8px; }
+@media (max-width: 767px) {
+  .task-diagnostics summary, .job-diagnostics summary { min-height: 44px; padding-block: 12px; }
+  .task-context { padding: 8px 12px 0; }
+}
+.task-row__id { color: var(--text-3); font-weight: 450; font-size: 12px; }
+.detail-media-note { color: var(--text-2); font-size: 13px; }

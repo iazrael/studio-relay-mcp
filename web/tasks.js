@@ -366,8 +366,9 @@ function renderMeta() {
     ? `生成服务运行中（PID ${meta.servicePid}），数据可能随时变化`
     : '生成服务未运行，页面为历史快照';
   const wal = meta.walBytes > 0 ? ' · 有未合并写入' : '';
-  box.textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
-  box.title = box.textContent;
+  box.textContent = meta.serviceRunning ? '生成服务运行中' : '历史快照 · 生成服务未运行';
+  $('#service-diagnostics').textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
+
 }
 
 /* ── 恢复提示条：需要处理的任务一目了然 ────────────────── */
@@ -544,10 +545,14 @@ function buildTaskRow(task) {
 
   const main = el('span', 'task-row__main');
   const title = el('span', 'task-row__title');
-  title.append(el('span', 'task-row__kind', task.kindLabel));
+  title.append(el('strong', 'task-row__name', task.kindLabel));
   title.append(el('code', 'task-row__id', task.id));
   main.append(title);
-  main.append(el('span', 'task-row__error', task.error ?? (task.recovery === 'done' ? '正常完成' : '无错误信息')));
+  const nextStep = {
+    download: '补下载已有产物', review: '核对原任务的生成结果',
+    resubmit: '查看原因，再决定下一步', resume: '检查后决定是否继续提交',
+  }[task.recovery];
+  if (nextStep) main.append(el('span', 'task-row__error', nextStep));
   row.append(main);
 
   const side = el('span', 'task-row__side');
@@ -903,6 +908,10 @@ $('#media-lightbox-close').addEventListener('click', () => mediaLightbox.close()
 function renderDetail() {
   const pane = $('#detail');
   const paneHadFocus = pane.contains(document.activeElement);
+  const same = pane.dataset.owner === state.selectedId;
+  const diagnosticsOpen = same && pane.querySelector('.job-diagnostics')?.open;
+  const restoreSummary = same && document.activeElement?.matches('.job-diagnostics > summary');
+  pane.dataset.owner = state.selectedId || '';
   pane.replaceChildren();
 
   const bar = el('div', 'detail__bar');
@@ -949,23 +958,26 @@ function renderDetail() {
     if (task.plan?.modelId) addRow('模型', task.plan.modelId);
     if (task.plan?.thinkingLevel) addRow('思考等级', task.plan.thinkingLevel);
     if (task.plan?.timeoutMs) addRow('生成超时', `${task.plan.timeoutMs} ms`);
-    scroll.append(meta);
+    const diagnostics = el('details', 'job-diagnostics');
+    diagnostics.open = Boolean(diagnosticsOpen);
+    diagnostics.append(el('summary', null, '技术详情'), meta);
 
     if (Array.isArray(task.media) && task.media.length) scroll.append(buildDetailMedia(task.media));
+    else if (task.recovery === 'done') scroll.append(el('p', 'detail-media-note', '此任务已完成，没有可直接预览的本机媒体。'));
 
-    if (task.slots?.length) scroll.append(buildDetailSlots(task.slots));
+    if (task.slots?.length) diagnostics.append(buildDetailSlots(task.slots));
 
     const hasArgs = Object.keys(task.args ?? {}).some(key => key !== 'request_id');
     if (hasArgs) {
       const argsBody = { ...task.args };
       delete argsBody.request_id;                  // 编号已在标题，参数区不重复
-      scroll.append(buildDetailSection('生成参数', kvNode(argsBody)));
+      diagnostics.append(buildDetailSection('生成参数', kvNode(argsBody)));
     }
     if (task.plan?.options && Object.keys(task.plan.options).length) {
-      scroll.append(buildDetailSection('执行选项', kvNode(task.plan.options)));
+      diagnostics.append(buildDetailSection('执行选项', kvNode(task.plan.options)));
     }
     if (task.result && Object.keys(task.result).length) {
-      scroll.append(buildDetailSection('执行结果', kvNode(task.result)));
+      diagnostics.append(buildDetailSection('执行结果', kvNode(task.result)));
     }
     if (task.error) {
       scroll.append(buildDetailSection('错误信息', el('p', 'kv__pre', task.error)));
@@ -973,13 +985,14 @@ function renderDetail() {
 
     const meta2 = state.detailMeta;
     if (meta2) {
-      scroll.append(el('p', 'detail__foot', `数据截至 ${formatClock(meta2.readAt)} · 来源 ${meta2.source}`));
+      diagnostics.append(el('p', 'detail__foot', `数据截至 ${formatClock(meta2.readAt)} · 来源 ${meta2.source}`));
     }
+    scroll.append(diagnostics);
   }
   pane.append(scroll);
   // 重建会丢焦点：浮层开着、或焦点本来就在详情里（如操作后被重建），放回关闭按钮
   if (!pane.contains(document.activeElement) && (paneHadFocus || document.body.dataset.detail === 'open')) {
-    $('.detail__close')?.focus();
+    (restoreSummary ? pane.querySelector('.job-diagnostics > summary') : $('.detail__close'))?.focus();
   }
 }
 
@@ -1172,6 +1185,13 @@ function connectEvents() {
 /* ── 启动 ─────────────────────────────────────────────── */
 
 // 素材反查跳转：/tasks.html?task=<编号> → 用编号做搜索词定位任务并打开详情
+const fromProject = new URLSearchParams(location.search).get('project');
+if (fromProject) {
+  const back = $('#return-to-project');
+  back.href = `/?project=${encodeURIComponent(fromProject)}`;
+  back.textContent = '返回项目';
+  $('#task-origin').textContent = `来自 ${fromProject}`;
+}
 const wantedTask = (() => {
   const raw = new URLSearchParams(location.search).get('task');
   return raw && /^[A-Za-z0-9_-]{1,200}$/.test(raw) ? raw : null;

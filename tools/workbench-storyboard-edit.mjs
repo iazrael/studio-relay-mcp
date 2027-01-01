@@ -6,8 +6,10 @@
 // 撤回严格 LIFO：普通撤回不得解除锁定（lock 是屏障，解除须显式 unlock）；撤回 unlock 可恢复锁定。
 // 解析器对无可用时间的镜头输出 start=end=duration=0 并告警：仅该占位形态允许载入，时长补正后可撤回到未知。
 
-const DOC_FIELDS = ['projectId', 'shots', 'warnings'];
-const SHOT_FIELDS = ['id', 'source', 'start', 'end', 'duration', 'captionTexts', 'narration', 'prompt', 'referenceIds', 'locked', 'candidateIds'];
+import {validCandidatePath} from './workbench-storyboard.mjs';
+import {validateTimelineEdits,assertTimelineLocks} from '../web/timeline-model.mjs';
+const DOC_FIELDS = ['projectId', 'shots', 'warnings', 'timeline'];
+const SHOT_FIELDS = ['id', 'source', 'start', 'end', 'duration', 'captionTexts', 'narration', 'prompt', 'referenceIds', 'locked', 'candidateIds', 'adoptedCandidate'];
 export const EDITABLE_FIELDS = ['narration', 'prompt', 'referenceIds', 'duration'];
 const FIELD_LABELS = { narration: '旁白', prompt: '提示词', referenceIds: '参考素材', duration: '时长' };
 const COMMAND_FIELDS = {
@@ -15,6 +17,8 @@ const COMMAND_FIELDS = {
   lock: ['type', 'shotId', 'baseRevision'],
   unlock: ['type', 'shotId', 'baseRevision'],
   move: ['type', 'shotId', 'toIndex', 'baseRevision'],
+  adopt: ['type','shotId','candidate','baseRevision'],
+  timeline: ['type','value','baseRevision'],
   undo: ['type', 'baseRevision'],
 };
 
@@ -62,9 +66,19 @@ export function validateShot(raw, { label = '分镜' } = {}) {
   if (!text(raw.narration) || !text(raw.prompt)) fail('INVALID_SHAPE', `${label} ${raw.id} 的 narration/prompt 必须是字符串`);
   validateReferences(raw.referenceIds, `${label} ${raw.id} 的 referenceIds`);
   if (typeof raw.locked !== 'boolean') fail('INVALID_SHAPE', `${label} ${raw.id} 的 locked 必须是布尔值`);
-  return { ...raw, captionTexts: [...raw.captionTexts], referenceIds: [...raw.referenceIds], candidateIds: [...raw.candidateIds] };
+  if ('adoptedCandidate' in raw) validateCandidate(raw, raw.adoptedCandidate);
+  return { ...raw, ...('adoptedCandidate' in raw ? {adoptedCandidate:{...raw.adoptedCandidate}} : {}), captionTexts: [...raw.captionTexts], referenceIds: [...raw.referenceIds], candidateIds: [...raw.candidateIds] };
 }
 
+function validateCandidate(shot,c) {
+  if (!object(c) || !nonBlank(c.id) || !validCandidatePath(c.source))
+    fail('INVALID_SHAPE','候选必须是当前镜头已关联的本地媒体');
+  checkFields(c,['id','source'],'采用候选');
+}
+function checkedTimeline(value,shots) {
+  try { return validateTimelineEdits(value,shots); }
+  catch(e) { fail('INVALID_SHAPE', e.message); }
+}
 export function validateDoc(raw) {
   if (!object(raw)) fail('INVALID_SHAPE', '文档不是对象');
   checkFields(raw, DOC_FIELDS, '文档');
@@ -78,17 +92,17 @@ export function validateDoc(raw) {
     seen.add(shot.id);
     return shot;
   });
-  return { projectId: raw.projectId, shots, warnings: [...raw.warnings] };
+  return { projectId: raw.projectId, shots, warnings: [...raw.warnings], ...('timeline' in raw ? {timeline:checkedTimeline(raw.timeline,shots)} : {}) };
 }
 
 const cloneShot = shot => ({ ...shot, captionTexts: [...shot.captionTexts], referenceIds: [...shot.referenceIds], candidateIds: [...shot.candidateIds] });
-const cloneDoc = doc => ({ projectId: doc.projectId, shots: doc.shots.map(cloneShot), warnings: [...doc.warnings] });
+const cloneDoc = doc => ({ projectId: doc.projectId, shots: doc.shots.map(cloneShot), warnings: [...doc.warnings], ...(doc.timeline ? {timeline:structuredClone(doc.timeline)} : {}) });
 const copyValue = (field, value) => field === 'referenceIds' ? [...value] : value;
 const sameValue = (field, a, b) => field === 'referenceIds' ? arrayEqual(a, b) : a === b;
 
 // 版本比较口径：顺序 + 每镜的锁、时长与编辑字段。
 export function shotFingerprint(shot) {
-  return { id: shot.id, locked: shot.locked, duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: [...shot.referenceIds] };
+  return { id: shot.id, ...(shot.adoptedCandidate ? {adoptedCandidate: {...shot.adoptedCandidate}} : {}), locked: shot.locked, duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: [...shot.referenceIds] };
 }
 export function shotsFingerprint(shots) { return shots.map(shotFingerprint); }
 export function sameFingerprint(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
@@ -103,6 +117,7 @@ export function diffShots(before, after) {
   for (const shot of after) {
     const prev = beforeById.get(shot.id);
     if (!prev) continue;
+    if (!sameFingerprint(prev.adoptedCandidate,shot.adoptedCandidate)) changes.push(`分镜 ${shot.id} 采用 ${shot.adoptedCandidate?.id ?? '原始素材'}`);
     if (prev.locked !== shot.locked) changes.push(`分镜 ${shot.id} ${shot.locked ? '锁定' : '解锁'}`);
     if (prev.duration !== shot.duration) changes.push(`分镜 ${shot.id} 时长 ${prev.duration} → ${shot.duration}`);
     if (prev.narration !== shot.narration) changes.push(`分镜 ${shot.id} 旁白变更`);
@@ -150,6 +165,7 @@ function applyEdit(session, { shotId, field, value }) {
   }
   const doc = cloneDoc(session.doc);
   doc.shots[index] = { ...doc.shots[index], [field]: copyValue(field, value) };
+  if(field==='duration' && doc.timeline) checkedTimeline(doc.timeline,doc.shots);
   const entry = { kind: 'edit', shotId, field, before: copyValue(field, shot[field]), after: copyValue(field, value), fingerprintAfter: shotFingerprint(doc.shots[index]) };
   return { session: { doc, revision: session.revision + 1, history: [...session.history, entry] }, applied: { changed: true, kind: 'edit', shotId, field, revision: session.revision + 1 } };
 }
@@ -188,7 +204,25 @@ function applyMove(session, { shotId, toIndex }) {
   return { session: { doc, revision: session.revision + 1, history: [...session.history, entry] }, applied: { changed: true, kind: 'move', shotId, revision: session.revision + 1 } };
 }
 
+function applyAdopt(session,{shotId,candidate}) {
+  const doc=cloneDoc(session.doc), index=findShot(doc,shotId), shot=doc.shots[index];
+  if (shot.locked) fail('LOCKED',`分镜 ${shotId} 已锁定`);
+  if (candidate !== null) validateCandidate(shot,candidate);
+  const before=shot.adoptedCandidate ?? null;
+  if (sameFingerprint(before,candidate)) return {session,applied:{changed:false}};
+  if (candidate === null) delete shot.adoptedCandidate; else shot.adoptedCandidate={id:candidate.id,source:candidate.source};
+  return {session:{doc,revision:session.revision+1,history:[...session.history,{kind:'adopt',shotId,before,fingerprintAfter:shotFingerprint(shot)}]},applied:{changed:true,kind:'adopt'}};
+}
+function applyTimeline(session,{value}) {
+  const doc=cloneDoc(session.doc), before=doc.timeline, next=checkedTimeline(value,doc.shots);
+  if (sameFingerprint(before,next)) return {session,applied:{changed:false}};
+  doc.timeline=next;
+  try {assertTimelineLocks(session.doc,doc);} catch(e) {fail('LOCKED',e.message);}
+  return {session:{doc,revision:session.revision+1,history:[...session.history,{kind:'timeline',before,after:structuredClone(next)}]},applied:{changed:true,kind:'timeline'}};
+}
 const describeEntry = entry => {
+  if(entry.kind==='timeline') return '时间轴编辑';
+  if(entry.kind==='adopt') return `分镜 ${entry.shotId} 的候选采用`;
   if (entry.kind === 'edit') return `分镜 ${entry.shotId} 的${FIELD_LABELS[entry.field]}编辑`;
   if (entry.kind === 'lock') return `分镜 ${entry.shotId} ${entry.after ? '锁定' : '解锁'}`;
   return `分镜 ${entry.shotId} 从位置 ${entry.fromIndex} 移到 ${entry.toIndex}`;
@@ -202,7 +236,11 @@ function applyUndo(session) {
   if (entry.kind === 'lock' && entry.after) fail('UNDO_LOCK_FORBIDDEN', `撤回不能解除锁定：请对分镜 ${entry.shotId} 显式执行 unlock`, { shotId: entry.shotId });
   const doc = cloneDoc(session.doc);
   // 撤回前先做版本比较：受影响范围必须仍处于该操作完成后的状态，否则视为新修改，拒绝撤回。
-  if (entry.kind === 'move') {
+  if(entry.kind==='timeline'){
+    if(!sameFingerprint(doc.timeline,entry.after)) fail('UNDO_CONFLICT','时间轴已变化，不能撤回');
+    if(entry.before) doc.timeline=structuredClone(entry.before); else delete doc.timeline;
+    try {assertTimelineLocks(session.doc,doc);} catch(e) {fail('LOCKED',e.message);}
+  } else if (entry.kind === 'move') {
     if (!sameFingerprint(shotsFingerprint(session.doc.shots), entry.fingerprintAfter)) {
       fail('UNDO_CONFLICT', `分镜 ${entry.shotId} 的排序结果之后又有新修改，撤回终止`, { kind: entry.kind, shotId: entry.shotId });
     }
@@ -214,7 +252,9 @@ function applyUndo(session) {
     if (!sameFingerprint(shotFingerprint(session.doc.shots[index]), entry.fingerprintAfter)) {
       fail('UNDO_CONFLICT', `分镜 ${entry.shotId} 在待撤回操作之后又有新修改，撤回终止`, { kind: entry.kind, shotId: entry.shotId });
     }
-    doc.shots[index] = entry.kind === 'edit'
+    if (entry.kind === 'adopt'){
+      if(entry.before) doc.shots[index].adoptedCandidate={...entry.before}; else delete doc.shots[index].adoptedCandidate;
+    } else doc.shots[index] = entry.kind === 'edit'
       ? { ...doc.shots[index], [entry.field]: copyValue(entry.field, entry.before) }
       : { ...doc.shots[index], locked: entry.before };
   }
@@ -234,6 +274,8 @@ export function applyCommand(session, command) {
   if (!Number.isSafeInteger(command.baseRevision) || command.baseRevision < 0) fail('INVALID_SHAPE', 'baseRevision 必须是非负整数');
   if (command.baseRevision !== session.revision) fail('REVISION_CONFLICT', `命令基于版本 ${command.baseRevision}，当前已是版本 ${session.revision}，旧版本命令不生效`);
   switch (command.type) {
+    case 'timeline': return applyTimeline(session, command);
+    case 'adopt': return applyAdopt(session, command);
     case 'edit': return applyEdit(session, command);
     case 'lock': return applyLock(session, command, true);
     case 'unlock': return applyLock(session, command, false);

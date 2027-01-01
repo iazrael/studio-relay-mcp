@@ -1,0 +1,99 @@
+import { existsSync, readdirSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+
+const root=fileURLToPath(new URL('../',import.meta.url));
+const workbench=[
+ 'workbench-actions-ui','workbench-actions','workbench-ai-ui','workbench-cloudcli',
+ 'workbench-project-shell','workbench-shot-review','workbench-storyboard-ai-e2e',
+ 'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
+ 'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
+ 'workbench-timeline-ui','workbench-ui',
+];
+const media=['workbench-render-edits','workbench-timeline-export'];
+const flow=['flow-browser','tab-cdp','e2e','tab-slots','prompt-markdown'];
+const video=['video'];
+// Everything else is a deterministic contract or mock test. The explicit inventory
+// below makes a newly added real browser/native test an intentional classification.
+const unit=[
+ 'artifact','audio-download','e2e','flow-browser','flow-job','flow-pause','flow-save','flow-unit',
+ 'options-unit','options','production','queue','recovery','restart','setup','studio-resilience',
+ 'submit-interval','tab-mcp','tab-slots','workbench-actions','workbench-ai-context','workbench-ai-storyboard',
+ 'workbench-ai','workbench-cloudcli-check','workbench-cloudcli','workbench-draft-concurrency',
+ 'workbench-draft','workbench-events','workbench-export-http','workbench-mcp','workbench-render-edits',
+ 'workbench-shot-review','workbench-storyboard-edit','workbench-storyboard-integration',
+ 'workbench-storyboard','workbench-tasks','workbench-timeline','workbench',
+];
+const suites={unit,workbench,media,flow,video};
+const covered=new Set(Object.values(suites).flat());
+const found=readdirSync(join(root,'test')).filter(f=>f.endsWith('.test.mjs')).map(f=>f.replace(/\.test\.mjs$/,''));
+const mismatch=[...found.filter(f=>!covered.has(f)),...[...covered].filter(f=>!found.includes(f))];
+if(mismatch.length) throw Error('Classify every test file in tools/test-suites.mjs: '+mismatch.join(', '));
+const env={...process.env,TEST_BROWSER:'0',FLOW_BROWSER_TEST:'0',STUDIO_SLOT_CDP_TEST:'0'};
+delete env.FLOW_TEST_CHROMIUM;
+const selected=process.argv[2]??'unit';
+let stopped=false;
+function requireNative() {
+ const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
+ for(const [command,args] of [['python3',['-V']],['ffprobe',['-version']],[ff,['-hide_banner','-filters']]]) {
+   const probe=spawnSync(command,args,{encoding:'utf8',timeout:15_000,maxBuffer:8*1024*1024});
+   if(probe.status!==0 || (command===ff&&!probe.stdout.includes(' ass '))) throw Error('Native media suite requires Python 3, ffprobe and FFmpeg with libass: '+command);
+ }
+}
+
+if (selected==='list') {
+ console.log(JSON.stringify(suites,null,2));
+} else if(selected==='acceptance') {
+ requireNative();
+ if(!await run(process.execPath,['tools/acceptance/workbench.mjs'],{...env,STUDIO_TEST_PROFILE:'acceptance'},480_000))process.exitCode=1;
+} else {
+ if (!suites[selected] && selected!=='all') throw Error('Use unit/workbench/media/flow/video/all/list');
+ // Run one file at a time, with its name printed immediately. Node buffers
+ // concurrent files' TAP; a stuck later worker can otherwise look like the
+ // last printed file is stalled. Also avoid concurrent Chromium/FFmpeg startup.
+ const profiles=selected==='all'?Object.keys(suites):[selected];
+ let failed=false;
+ if(profiles.includes('media')||profiles.includes('video')) requireNative();
+ for(const profile of profiles){
+  for(const file of suites[profile]){
+   if(stopped)break;
+   const testEnv={...env,STUDIO_TEST_PROFILE:profile};
+   const args=['--test','--test-concurrency=1','--test-timeout=120000'];
+   if(profile==='flow'){
+    if(file==='flow-browser'){testEnv.FLOW_BROWSER_TEST='1';if(process.env.FLOW_TEST_CHROMIUM)testEnv.FLOW_TEST_CHROMIUM=process.env.FLOW_TEST_CHROMIUM;}
+    if(file==='tab-cdp')testEnv.STUDIO_SLOT_CDP_TEST='1';
+    if(file==='e2e'){testEnv.TEST_BROWSER='1';args.push('--test-name-pattern=^Neon High');}
+    if(file==='tab-slots'){testEnv.TEST_BROWSER='1';args.push('--test-name-pattern=^临时会话旧正文');}
+   }
+   args.push('test/'+file+'.test.mjs');
+   if(!await run(process.execPath,args,testEnv,file==='workbench-storyboard-e2e'?480_000:360_000))failed=true;
+  }
+ }
+ if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench.mjs'],{...env,STUDIO_TEST_PROFILE:'acceptance'},480_000))failed=true;
+ if(failed||stopped) process.exitCode=1;
+}
+
+function run(command,args,env,deadline){
+ console.log('\n>>> '+env.STUDIO_TEST_PROFILE+': '+args.at(-1));
+ return new Promise(resolve=>{
+  const unix=process.platform!=='win32';
+  const child=spawn(command,args,{cwd:root,env,stdio:'inherit',detached:unix});
+  let timedOut=false;
+  const killTree=()=>{
+   const pid=child.pid;if(!pid)return;
+   if(unix){try{process.kill(-pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')console.error(e);}}
+   else {const k=spawn('taskkill',['/pid',String(pid),'/T','/F'],{stdio:'ignore'});k.on('error',()=>child.kill());}
+  };
+  const watchdog=setTimeout(()=>{
+   timedOut=true;
+   console.error('Hard deadline exceeded: '+args.at(-1)+' ('+deadline+' ms)');
+   killTree();
+  },deadline);
+  const interrupted=()=>{stopped=true;killTree();};
+  process.once('SIGINT',interrupted);process.once('SIGTERM',interrupted);
+  const cleanup=()=>{clearTimeout(watchdog);process.off('SIGINT',interrupted);process.off('SIGTERM',interrupted);};
+  child.once('error',err=>{cleanup();console.error(err);resolve(false);});
+  child.once('close',code=>{cleanup();resolve(!timedOut && code===0);});
+ });
+}

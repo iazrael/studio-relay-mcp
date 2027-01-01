@@ -33,13 +33,15 @@ const trimPage=(slider=false)=>'<div id=ready>Ready</div><div id=scene>'+clip('a
   '<script>window.clicks=0;for(const el of document.querySelectorAll(".clip")) el.querySelector(".save").onclick=()=>{window.clicks++; for(const k of ["start","end"]) el.querySelector(".saved-"+k).textContent=el.querySelector("."+k).value;}</script>';
 
 const enabled = process.env.FLOW_BROWSER_TEST==='1' || Boolean(process.env.FLOW_TEST_CHROMIUM);
-const browserTest=(name,fn)=>test(name,{skip:!enabled},fn);
+const browserTest=(name,fn)=>{if(process.env.STUDIO_TEST_PROFILE==='unit')return;return test(name,{skip:!enabled},fn);};
 let browser;
 before(async ()=>{if(!enabled) return; browser=await chromium.launch({executablePath:process.env.FLOW_TEST_CHROMIUM||undefined,headless:true});});
 after(async ()=>{await browser?.close();});
 async function scenario(html,kind,input,testFn,customConfig=config){
   const context=await browser.newContext();
   try{
+    // All requests stay in this fake DOM, including accidental navigation/subresources.
+    await context.route('**/*',route=>route.abort());
     await context.route(url,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:html}));
     const page=await context.newPage();await page.goto(url);
     const plan=flowPlan(customConfig,kind,input),r=flowRecipe(customConfig,kind,input,plan),trace=[];
@@ -111,6 +113,7 @@ async function nativeScenario(opts,kind,input,testFn){
   };
   const context=await browser.newContext();
   try{
+    await context.route('**/*',route=>route.abort());
     await context.route(url+'**',route=>{
       const reqUrl=new URL(route.request().url());
       const path=reqUrl.pathname;

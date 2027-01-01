@@ -163,7 +163,7 @@ export async function initAiPanel(bridge, projectDir, live = false) {
     if (data.state !== 'ready') preference = null;
     $('ai-actions').hidden = !['running', 'ready', 'paused_quota'].includes(data.state);
     $('ai-abort').hidden = !['running', 'paused_quota'].includes(data.state);
-    $('ai-bring').hidden = data.state !== 'ready' || (live && bridge.readonly());
+    $('ai-bring').hidden = live || data.state !== 'ready';
     if (live) $('ai-reject').hidden = data.state !== 'ready';
     $('ai-bring').disabled = !(data.state === 'ready' && preference?.jobId === id);
     $('ai-suggestions').replaceChildren();
@@ -208,7 +208,18 @@ export async function initAiPanel(bridge, projectDir, live = false) {
           if (current(check, id) && result.state === 'ready') panelMessage(`已标记建议 ${item.id} 为偏好；未写入草稿。${live && bridge.readonly() ? '可复制建议。' : '请点击「带入编辑区」。'}`);
         } catch { if (current(check, id)) { $('ai-suggestions').replaceChildren(); panelMessage('连接中断，无法核对建议；请重新核对状态。'); } }
       };
-      card.append(button); $('ai-suggestions').append(card);
+      // On a real project the card is the sole adoption control. Keep the audited
+      // two-phase stale/dirty/version checks below, and never auto-save or reissue.
+      if (live) {
+        if (!bridge.readonly()) {
+          const adopt = document.createElement('button');
+          adopt.className='btn btn--primary ui-press'; adopt.textContent='采用到草稿';
+          adopt.onclick=()=>{ if (!current(ticket,id) || busy || bridge.readonly()) return;
+            preference={jobId:id,itemId:item.id}; return $('ai-bring').onclick(); };
+          card.append(adopt);
+        }
+      } else card.append(button);
+      $('ai-suggestions').append(card);
     }
   }
   async function refresh() {

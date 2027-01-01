@@ -37,7 +37,8 @@ def probe(path):
     aud_dur = float(audio['duration']) if 'duration' in audio else fmt_dur
     return dict(duration=fmt_dur, video=vid_dur if v else None,
                 audio=aud_dur if audio else None,
-                width=v.get('width'), height=v.get('height'), fps=v.get('avg_frame_rate'))
+                width=v.get('width'), height=v.get('height'), fps=v.get('avg_frame_rate'),
+                frames=int(v['nb_frames']) if str(v.get('nb_frames','')).isdigit() else None)
 
 
 def require(ok, message):
@@ -360,9 +361,9 @@ def _still_filter(in_idx, width, height, frames, fps, z0, z1):
             f"d={frames}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS")
 
 
-def render(file, out, preset, interpolate):
+def render(file, out, preset, interpolate, asset_root=None):
     p = json.loads(file.read_text(encoding='utf8'))
-    directory = file.resolve().parent
+    directory = asset_root.resolve(strict=True) if asset_root else file.resolve().parent
     def asset(name):
         path = (directory/name).resolve(strict=True)
         require(path.is_relative_to(directory) and path.is_file(), '素材超出工程目录')
@@ -416,6 +417,24 @@ def render(file, out, preset, interpolate):
         inputs.append(dict(id=shot['id'], source=shot['source'], sha256=sha256_file(source), **info))
         # Report every unusable cut at once instead of stopping at the first one on each retry.
         try:
+            # Workbench slices use the same source clock as the interactive preview.
+            # Unretimed short clips hold their last frame; never stretch audio to fill.
+            if 'workbench_window' in shot:
+                w = shot['workbench_window']
+                whole = number(w['whole'], .2, 86400)
+                lo = number(w['in'], 0, whole)
+                hi = number(w['out'], lo+.199999, whole)
+                base_in = number(shot.get('source_in', 0), 0, info['video'])
+                base_out = min(number(shot.get('source_out', info['video']), base_in+.01, info['video']+3/fps), info['video'])
+                held = number(shot.get('hold_end', 0), 0, whole-.199999)
+                authored = any(k in shot for k in ('source_in','source_out','hold_end'))
+                rate = (base_out-base_in)/(whole-held) if authored else 1
+                a = base_in + lo*rate
+                b = min(base_out,base_in+hi*rate)
+                if b <= a+.01:
+                    raise ValueError(shot['id']+' 完全落在尾帧定格内，请保留至少 0.2 秒动态素材')
+                hold = max(0, hi-lo-(b-a)/rate)
+                shot = dict(shot,source_in=a,source_out=b,hold_end=hold)
             a, b, frames, rate = shot_timing(shot, fps, info['video'])
         except ValueError as error:
             where = shot['source'] if str(error).startswith(shot['id']) else f'{shot["id"]}（{shot["source"]}）'
@@ -445,7 +464,7 @@ def render(file, out, preset, interpolate):
     video_label = 'v'
     media_overlays = [item for item in p.get('overlays', []) if 'source' in item]
     if media_overlays:
-        filters.append(f'[{video_label}]fps={fps}[vbase]')
+        filters.append(f'[{video_label}]settb=1/{fps},setpts=N[vbase]')
         video_label = 'vbase'
     for k, ov in enumerate(media_overlays):
         require('text' not in ov, '叠层不能同时指定 text 和 source')
@@ -488,8 +507,10 @@ def render(file, out, preset, interpolate):
     features = run(FF, '-hide_banner', '-filters')
     require(' ass ' in features, '需要带 libass 的 FFmpeg，可设置 FFMPEG 指向完整版本')
     subtitles(p, out)
-    fps_prefix = '' if media_overlays else f'fps={fps},'
-    filters.append(f'[{video_label}]{fps_prefix}ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
+    # Each shot/media overlay already targets the preset fps. A second fps
+    # filter treats concat's terminal PTS as EOF and loses the final frame.
+    target_frames = round(duration*fps)
+    filters.append(f'[{video_label}]ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
     effects = number(p.get('effects_db', -17), -100, 12)
     filters.append(f'[fx]volume={effects}dB[effects]')
     labels = '[effects]'
@@ -499,11 +520,14 @@ def render(file, out, preset, interpolate):
         path = asset(p[name])
         audio = probe(path)['audio']
         inputs.append(dict(track=name, sha256=sha256_file(path), duration=audio))
-        require(audio and (name != 'voiceover' or audio <= duration+.02), '缺少音频或会截断旁白')
+        delay = number(p.get(name+'_start', 0), 0, duration)
+        require(audio and (name != 'voiceover' or delay+audio <= duration+.02), '缺少音频或会截断旁白')
+        trim = f",atrim=duration={number(p['bgm_limit'], .01, 86400)}" if name == 'bgm' and 'bgm_limit' in p else ''
+        shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
         cmd += ['-i', path]
         gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
         fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
-        filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={gain}dB{fade}[{name}]')
+        filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo{trim}{shift},volume={gain}dB{fade}[{name}]')
         labels += f'[{name}]'
         in_idx += 1
     normalize = ''
@@ -518,6 +542,7 @@ def render(file, out, preset, interpolate):
         '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
     result = validate(out/'film.mp4', out, shots, dict(source_out_trimmed=trimmed) if trimmed else None)
     require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
+    require(result['frames'] == target_frames, f'渲染帧数错误：预期 {target_frames}，实得 {result["frames"]}')
     return result
 
 
@@ -760,6 +785,7 @@ def main():
             sub.add_argument('--style', choices=STYLES)
         if name == 'render':
             sub.add_argument('--preset', choices=PRESETS, default='standard')
+            sub.add_argument('--asset-root', type=Path, help='只从此目录读取已保存快照中的相对素材路径')
             sub.add_argument('--interpolate', action='store_true')
         if name == 'align':
             sub.add_argument('--words', type=Path, required=True)
@@ -793,7 +819,7 @@ def main():
         args.output.mkdir(parents=True)
         try:
             info = (validate(args.path, args.output) if args.command == 'validate' else
-                    render(args.path, args.output, args.preset, args.interpolate))
+                    render(args.path, args.output, args.preset, args.interpolate, args.asset_root))
         except Exception:
             # An empty folder would only block the retry under the same name.
             if not any(args.output.iterdir()):

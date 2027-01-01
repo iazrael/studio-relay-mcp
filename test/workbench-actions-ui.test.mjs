@@ -268,6 +268,7 @@ test('只读兼容：无 actions、无 events 时页面保持只读', async () =
   state.eventsEnabled = false;                             // 旧只读服务没有 /api/events
   await gotoTasks();
   await page.click('.task-row[data-id="a-review"]');
+  await page.locator('.job-diagnostics > summary').click();
   await page.waitForSelector('.detail__scroll .kv', { timeout: 5000 });
   assert.equal(await page.locator('[data-action]').count(), 0, '无 actions 时没有操作按钮');
   assert.equal(await page.textContent('#topbar-note'), '本机 · 只读 · 不触发生成');
@@ -564,7 +565,9 @@ test('素材反查：taskIds 跳转任务并自动定位详情', async () => {
     ['a-review', 'a-complete'],
   );
   await page.click('.asset-task-link >> nth=0');
-  await page.waitForURL(/tasks\.html\?task=a-review$/, { timeout: 5000 });
+  await page.waitForURL(url => url.pathname === '/tasks.html'
+    && url.searchParams.get('task') === 'a-review'
+    && url.searchParams.get('project') === '第10期-test', { timeout: 5000 });
   await page.waitForSelector('.task-row[data-id="a-review"].is-selected', { timeout: 8000 });
   assert.equal(await page.inputValue('#task-search'), 'a-review');
   assert.match(await page.textContent('#detail'), /a-review/);
@@ -609,6 +612,7 @@ test('详情打开时实时刷新：焦点不丢、内容保留', async () => {
   seedBase();
   await gotoTasks();
   await page.click('.task-row[data-id="a-complete"]');
+  await page.locator('.job-diagnostics > summary').click();
   await page.waitForSelector('.detail__scroll .kv', { timeout: 5000 });
   await page.focus('.detail__close');
   mock.pushInvalidate();

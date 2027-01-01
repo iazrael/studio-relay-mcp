@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import {testFor} from './suite-profile.mjs';
+const test=testFor('unit'), integrationTest=testFor('workbench');
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -116,7 +117,7 @@ test('项目副本按内容关联产物和输入，跳过同名同大小异内�
   assert.deepEqual((await list()).map(a => a.taskIds), [[], []]);
 });
 
-test('工作台联调：真实页面两步确认后仅在原队列安排补下载', async t => {
+integrationTest('工作台联调：真实页面两步确认后仅在原队列安排补下载', async t => {
   const { chromium } = await import('playwright');
   const { queue, job, base } = await setup(t);
   job('inspect1', 'draw', 'uncertain', { pending: { marker: 'prior' } });

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 // 分镜页（web/storyboard.html 真实模式）端到端联调（第四批 4C1）。
 // 走正式入口 createWorkbench（默认使用仓库 web/ 与 tools/ 静态白名单）、真实文件系统
 // 与真实浏览器：127.0.0.1 随机端口、mkdtemp 临时仿真期数工程与素材，STUDIO_WORKBENCH_WRITE=1
@@ -128,10 +129,20 @@ async function assertSourcesUnchanged(projects, before) {
 
 // 写开关只在隔离环境生效：进服务前设置，退出后恢复（start 失败也恢复）。
 // dbPath 指向临时目录中不存在的库，素材接口照常可用（关联任务为空）。
+// Close the browsers belonging to each server instance before closing that server.
+// A Chromium client can keep a local media/HTTP connection open on failure;
+// waiting for server.close() first makes cleanup depend on the later t.after.
+const clients = new AsyncLocalStorage();
+async function localBrowser() {
+  const browser=await chromium.launch({timeout:30_000});
+  clients.getStore().push(browser);
+  return browser;
+}
 async function withWorkbench(projectsRoot, run, { write = true } = {}) {
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = write ? '1' : '0';
   let workbench;
+  const browsers=[];
   try {
     workbench = createWorkbench({
       projectsRoot,
@@ -141,9 +152,10 @@ async function withWorkbench(projectsRoot, run, { write = true } = {}) {
     });
     await workbench.start();
     const origin = `http://127.0.0.1:${workbench.server.address().port}`;
-    return await run(origin, workbench);
+    return await clients.run(browsers,()=>run(origin, workbench));
   } finally {
-    await workbench?.close();
+    try { await Promise.all(browsers.map(browser=>browser.close())); }
+    finally { await workbench?.close(); }
     if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = previous;
   }
@@ -186,8 +198,7 @@ async function apiSaveDoc(origin, version, doc) {
 // 打开真实页面：页面异常与控制台错误记录在案（浏览器会把预期的 404/409/503 网络响应
 // 记成 console 资源错误，这些状态在各测试里都有显式断言，故不计入 failures）。
 async function openPage(t, origin, path, { width = 1280, height = 800 } = {}) {
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
+  const browser = await localBrowser();
   const context = await browser.newContext({ viewport: { width, height } });
   const page = await context.newPage();
   const failures = [];
@@ -360,7 +371,7 @@ test('刷新与服务重启后恢复草稿；再编辑、撤回、锁定落盘�
   const base = await mkdtemp(join(tmpdir(), 'sb-e2e-resume-'));
   const projects = await makeIssueProjects(base);
   const before = await snapshotSources(projects);
-  const page = await withWorkbench(projects, async origin => {
+  await withWorkbench(projects, async origin => {
     assert.equal(await apiFirstSave(origin), 1);
     // 再经真实 API 保存一版旁白（版本 2），供刷新恢复与撤回验证
     const draft = await readDiskDraft(projects);
@@ -377,9 +388,7 @@ test('刷新与服务重启后恢复草稿；再编辑、撤回、锁定落盘�
     assert.equal(await page.locator('#undo').isDisabled(), true, '刷新后没有可撤回历史，不伪称可撤回');
     await assertSourcesUnchanged(projects, before);
     assert.deepEqual(failures, []);
-    return page;
   });
-  await page.close();
 
   // 服务重启（同一工程重新起服务）：草稿仍在，写锁已随关闭释放
   await withWorkbench(projects, async origin => {
@@ -444,8 +453,7 @@ test('双窗口并发：旧版本保存 409，输入保留不自动覆盖，重�
   const projects = await makeIssueProjects(base);
   await withWorkbench(projects, async origin => {
     assert.equal(await apiFirstSave(origin), 1);
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
+    const browser = await localBrowser();
     const makePage = async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
@@ -633,9 +641,13 @@ test('手机逐层返回：列表→详情→返回→返回素材库，无横�
     await page.click('#back-to-list');
     assert.equal(await page.locator('.sb-list').isVisible(), true);
 
-    // 返回素材库：还原 ?project= 的当期选中
+    // 从分镜直接返回该期素材；项目选择器留在上一级，切换入口可达。
     await page.click('#back-to-library');
-    await page.waitForSelector('.project-item');
+    await page.waitForSelector('#current-project');
+    await page.click('#back-to-projects');
+    const activeProject = page.locator('.project-item[aria-current="true"]');
+    assert.equal(await activeProject.getAttribute('data-id'), '第10期-联调牧场');
+    await activeProject.click();
     assert.match(await page.locator('#current-project').innerText(), /第10期-联调牧场/);
     assert.equal(await page.locator('#storyboard-link').isHidden(), false);
     await shotPath(page, 'mobile-index.png');
@@ -680,6 +692,7 @@ test('保存在途冻结：PUT 回执延迟期间控件冻结、不能改输新�
     let putCount = 0;
     let releaseGate;
     const gate = new Promise(done => { releaseGate = done; });
+    t.after(()=>releaseGate());
     await interceptDraftPut(page, async route => {
       putCount += 1;
       const response = await route.fetch(); // 真实后端已处理并落盘
@@ -1100,8 +1113,7 @@ test('重读到空列表：清掉旧详情并禁写，不产生写请求', async
   const projects = await makeIssueProjects(base);
   await withWorkbench(projects, async origin => {
     assert.equal(await apiFirstSave(origin), 1);
-    const browser = await chromium.launch();
-    t.after(() => browser.close());
+    const browser = await localBrowser();
     const makePage = async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();

@@ -1,4 +1,5 @@
-import {test} from 'node:test';
+import {testFor} from './suite-profile.mjs';
+const test=testFor('unit'), integrationTest=testFor('workbench');
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -26,7 +27,7 @@ test('ZCode 只接受本轮终态，拒绝串单，额度耗尽和中止单独�
   assert.equal((await idle.status(stopped)).stopConfirmed,true);
 });
 
-test('PM2 模式从首页选择工程，确认后只发送一单并复制建议，草稿保持只读',async t=>{
+integrationTest('PM2 模式从首页选择工程，确认后只发送一单并复制建议，草稿保持只读',async t=>{
   const root = await mkdtemp(join(tmpdir(),'relay-glm-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
   const issue='第88期-清晨';

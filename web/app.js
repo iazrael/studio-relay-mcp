@@ -34,6 +34,7 @@ const state = {
   assets: [],
   assetsStatus: 'idle',      // idle | loading | ready | error
   assetsError: '',
+  mediaView: 'library',
   q: '',
   kind: 'all',
   version: 'all',
@@ -196,10 +197,10 @@ async function loadProjects() {
     if (!state.projects.length) {
       renderProjects();
       const box = $('#projects-state');
-      box.replaceChildren(buildStateBlock('服务没有返回任何期数，请确认 projects 目录。', '没有找到期数', false, null));
+      box.replaceChildren(buildStateBlock('在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, null));
       box.hidden = false;
       const stage = $('#stage');
-      stage.replaceChildren(buildStateBlock('服务没有返回任何期数，请确认 projects 目录。', '没有找到期数', false, () => loadProjects()));
+      stage.replaceChildren(buildStateBlock('在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, () => loadProjects(), '重新读取'));
       renderCount(0);
       return;
     }
@@ -208,7 +209,7 @@ async function loadProjects() {
       // 从分镜页返回时带 ?project=期数目录名：恢复选中该期；不带或不在列表时选最新一期
       const wanted = new URLSearchParams(location.search).get('project');
       const target = state.projects.some((p) => p.id === wanted) ? wanted : state.projects[0].id;
-      selectProject(target, { initial: true });
+      selectProject(target, { initial: true, deepLink: wanted === target });
     }
   } catch (err) {
     if (err.name === 'AbortError' || token !== projectsToken) return;
@@ -223,6 +224,7 @@ async function loadProjects() {
 function visibleAssets() {
   const q = state.q.trim().toLowerCase();
   return state.assets.filter((asset) => {
+    if (state.mediaView === 'outputs' && !isOutput(asset)) return false;
     if (q && !asset.name.toLowerCase().includes(q)) return false;
     if (state.kind !== 'all' && asset.kind !== state.kind) return false;
     if (state.version !== 'all' && versionOf(asset.path) !== state.version) return false;
@@ -234,6 +236,7 @@ function renderVersionOptions() {
   const select = $('#version');
   const versions = [];
   for (const asset of state.assets) {
+    if (state.mediaView === 'outputs' && !isOutput(asset)) continue;
     const version = versionOf(asset.path);
     if (!versions.includes(version)) versions.push(version);
   }
@@ -250,7 +253,7 @@ function buildOption(value, label) {
 }
 
 function renderCount(shown) {
-  const total = state.assets.length;
+  const total = state.mediaView === 'outputs' ? state.assets.filter(isOutput).length : state.assets.length;
   $('#asset-count').textContent = state.assetsStatus === 'ready'
     ? (shown === total ? `${total} 个素材` : `显示 ${shown} / ${total} 个`)
     : '';
@@ -268,9 +271,20 @@ function renderGrid() {
   if (state.assetsStatus === 'idle') return;
 
   const items = visibleAssets();
+  // The active inspector must always refer to a visible card.
+  if (state.selectedId && !items.some(a => a.id === state.selectedId)) {
+    state.selectedId = null;
+    closePreview({ immediate: true, skipFocus: true });
+    renderPreview();
+    announce('原素材不在当前筛选结果中，已关闭预览。');
+  }
   renderCount(items.length);
   if (!state.assets.length) {
-    stage.append(buildStateBlock('这一期还没有收录素材。', '暂无素材', false, null));
+    stage.append(buildStateBlock('将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取'));
+    return;
+  }
+  if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
+    stage.append(buildStateBlock('这里仅展示制作/renders 或发布目录中已有的视频，不会自动生成。', '尚无成片', false, () => setMediaView('library'), '查看素材'));
     return;
   }
   if (!items.length) {
@@ -340,6 +354,9 @@ function buildCard(asset) {
     video.playsInline = true;
     video.preload = 'metadata';
     video.setAttribute('tabindex', '-1');
+    video.addEventListener('loadedmetadata', () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) addDuration(thumb, video.duration);
+    }, { once: true });
     video.addEventListener('loadeddata', () => video.classList.add('is-loaded'));
     video.addEventListener('error', () => {
       video.replaceWith(buildThumbFallback('video', '无法预览'));
@@ -347,6 +364,7 @@ function buildCard(asset) {
     thumb.append(video);
   } else {
     thumb.append(buildThumbFallback('audio', null));
+    if (Number.isFinite(asset.duration)) addDuration(thumb, asset.duration);
   }
   thumb.append(buildKindChip(asset.kind), buildCheckMark());
   card.append(thumb);
@@ -361,6 +379,13 @@ function buildCard(asset) {
   card.append(meta);
   li.append(card);
   return li;
+}
+function addDuration(thumb, seconds) {
+  if (thumb.querySelector('.card__duration')) return;
+  const whole = Math.floor(seconds);
+  const stamp = el('span', 'card__duration', `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`);
+  stamp.setAttribute('aria-label', `时长 ${seconds.toFixed(1)} 秒`);
+  thumb.append(stamp);
 }
 function buildThumbFallback(kind, text) {
   const box = el('div', 'card__thumb-fallback');
@@ -398,6 +423,7 @@ async function loadAssets(projectId) {
   assetsAbort = new AbortController();
   state.assets = [];                    // 换期即清：数量与版本下拉不留上一期的残留
   state.assetsStatus = 'loading';
+  updateOverview();
   state.selectedId = null;
   renderVersionOptions();
   renderGrid();
@@ -407,19 +433,21 @@ async function loadAssets(projectId) {
     if (token !== assetsToken) return;              // 快速切换：旧响应不落地
     state.assets = Array.isArray(data.assets) ? data.assets : [];
     state.assetsStatus = 'ready';
+    updateOverview();
     renderVersionOptions();
     renderGrid();
     announce(`${state.assets.length} 个素材已加载`);
   } catch (err) {
     if (err.name === 'AbortError' || token !== assetsToken) return;
     state.assetsStatus = 'error';
+    updateOverview();
     state.assetsError = err.message;
     renderGrid();
     announce(`素材加载失败：${err.message}`);
   }
 }
 
-function selectProject(id, { initial = false } = {}) {
+function selectProject(id, { initial = false, deepLink = false } = {}) {
   if (state.projectId === id) {
     if (!mqNarrow.matches) return;
     body.dataset.view = 'assets';
@@ -429,12 +457,21 @@ function selectProject(id, { initial = false } = {}) {
   const project = state.projects.find((p) => p.id === id);
   if (!project) return;
   state.projectId = id;
+  clearTimeout(searchTimer);
+  state.q = $('#search').value = '';
+  setKind('all');
   state.version = 'all';
+  const url = new URL(location.href);
+  url.searchParams.set('project', id);
+  state.mediaView = initial && url.searchParams.get('view') === 'outputs' ? 'outputs' : 'library';
+  if (state.mediaView === 'library') url.searchParams.delete('view');
+  history.replaceState(null, '', url);
+  syncMediaTabs();
   renderProjects();
   $('#current-project').textContent = project.name;
   updateStoryboardLink();
   closePreview({ immediate: true, skipFocus: true });
-  if (mqNarrow.matches && !initial) {
+  if (mqNarrow.matches && (!initial || deepLink)) {
     body.dataset.view = 'assets';
     placeSegmentedIndicator(false);
   }
@@ -453,7 +490,61 @@ function updateStoryboardLink() {
   }
   if (!state.projectId) { link.hidden = true; return; }
   link.hidden = false;
-  link.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}`;
+  const q = `?project=${encodeURIComponent(state.projectId)}`;
+  link.href = `/storyboard.html${q}`;
+  $('#project-edit').href = `/storyboard.html${q}#timeline`;
+  $('#project-tasks').href = `/tasks.html${q}`;
+}
+
+function isOutput(asset) {
+  return asset.kind === 'video' && (asset.path.startsWith('制作/renders/') || asset.path.startsWith('发布/'));
+}
+
+function syncMediaTabs() {
+  $('#asset-tabs').hidden = false;
+  $('#kind-filter').hidden = state.mediaView === 'outputs';
+  for (const button of $('#asset-tabs').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(state.mediaView === button.dataset.view));
+  }
+}
+
+function setMediaView(view) {
+  if (state.mediaView === view) return;
+  state.mediaView = view;
+  const url = new URL(location.href);
+  if (view === 'outputs') url.searchParams.set('view', 'outputs');
+  else url.searchParams.delete('view');
+  history.replaceState(null, '', url);
+  syncMediaTabs();
+  clearTimeout(searchTimer);
+  renderVersionOptions();
+  clearFilters();
+}
+$('#asset-tabs').addEventListener('click', e => {
+  const button = e.target.closest('button[data-view]');
+  if (button) setMediaView(button.dataset.view);
+});
+
+function updateOverview() {
+  $('#project-overview').hidden = !state.projectId;
+  const cover = $('#project-cover');
+  cover.replaceChildren(icon('storyboard'));
+  const stage = $('#project-stage'), next = $('#project-next');
+  if (state.assetsStatus !== 'ready') {
+    stage.textContent = '项目概览';
+    next.textContent = state.assetsStatus === 'error' ? '素材暂不可用，可在下方重试。' : '正在读取媒体目录…';
+    return;
+  }
+  const assets = state.assets;
+  const coverAsset = assets.find(asset => asset.kind === 'image');
+  if (coverAsset) {
+    const img = el('img'); img.alt = ''; img.src = coverAsset.url;
+    img.addEventListener('error', () => img.remove(), { once: true }); cover.append(img);
+  }
+  const outputs = assets.filter(isOutput).length;
+  stage.textContent = outputs ? '已有输出' : assets.length ? '已收录素材' : '准备素材';
+  next.textContent = outputs ? `${outputs} 个输出视频 · 可切到「成片」审看。`
+    : assets.length ? '进入分镜整理镜头，或打开时间轴检查衔接。' : '先准备原始素材，再进入分镜编排镜头。';
 }
 
 function selectAsset(id, opener) {
@@ -511,7 +602,7 @@ function renderPreview() {
       const tasks = el('dd', 'asset-tasks');
       for (const id of asset.taskIds) {
         const link = el('a', 'asset-task-link ui-press', id);
-        link.href = `/tasks.html?task=${encodeURIComponent(id)}`;
+        link.href = `/tasks.html?task=${encodeURIComponent(id)}&project=${encodeURIComponent(state.projectId)}`;
         link.title = `在任务中心查看任务 ${id}`;
         tasks.append(link);
       }
@@ -552,6 +643,12 @@ function buildMediaStage(asset) {
     const audio = el('audio');
     audio.src = asset.url;
     audio.controls = true;
+    audio.addEventListener('loadedmetadata', () => {
+      if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      asset.duration = audio.duration;
+      const thumb = $('#stage').querySelector(`.card[data-id="${CSS.escape(asset.id)}"] .card__thumb`);
+      if (thumb) addDuration(thumb, asset.duration);
+    }, { once: true });
     watchMediaError(audio, stage, asset, () => audio.load());
     wrap.append(glyph, audio);
     stage.append(wrap);

@@ -138,7 +138,7 @@ const state = {
   rereadHinted: false,
   // 缺号/重号等 createSession 拒绝：降级为只读展示会话（4A1 口径保留镜头与告警）
   readonly: false,
-  assets: new Map(), assetsReady: false,
+  assets: new Map(), assetsReady: false,candidates:[],
   saving: false,
   busyLabel: null,
 };
@@ -149,7 +149,10 @@ if (MODE === 'sim') {
   try {
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'timeline.css'; document.head.append(link);
     const { createTimeline } = await import('./timeline.mjs');
-    timeline = createTimeline($('timeline'), {select: async key => { await selectShot(key); return state.selectedKey === key; }});
+    timeline = createTimeline($('timeline'), {onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
+      if (!canExportNow()) throw new Error('请先保存当前修改，再导出。');
+      return await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/export`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRevision:state.disk.revision})});
+    },select: async key => { await selectShot(key); return state.selectedKey === key; }});
 
   } catch (err) {
     console.error('时间轴模块加载失败：', err);
@@ -228,6 +231,7 @@ function endBusy() {
   syncEditingEnabled();
   updateFormState();
   renderStatus();
+  if(state.session) {updateTimelineView(); const shot=currentShot(); if(shot) renderVersions(shot);}
 }
 // 行键：正常模式即镜头 id（唯一、排序后按 id 跟随同一镜头）；缺号/重号只读展示时，
 // 重复或空 id 的后续行按出现序次追加序号区分；列表中任一真实 id 含「#」时所有行
@@ -267,9 +271,10 @@ function unsavedDiffCount() {
   if (MODE !== 'real' || !state.session) return 0;
   if (!state.disk.doc) {
     if (state.disk.revision !== 0) return 0;
+    if(state.session.doc.timeline) return 1;
     return sameFingerprint(shotsFingerprint(state.originalDoc.shots), shotsFingerprint(state.session.doc.shots)) ? 0 : 1;
   }
-  return diffShots(state.disk.doc.shots, state.session.doc.shots).length;
+  return diffShots(state.disk.doc.shots, state.session.doc.shots).length + Number(!sameFingerprint(state.disk.doc.timeline,state.session.doc.timeline));
 }
 function needPersist() {
   if (MODE !== 'real' || !state.session) return false;
@@ -278,7 +283,7 @@ function needPersist() {
 }
 // 显式路径映射：工程文件的 source 相对「制作/」目录，素材接口的 path 相对当期目录，
 // 因此仅当 path 恰为「制作/」+ source 时才算已收录，不做任何名称猜测。
-const assetOf = shot => (shot.source ? state.assets.get(`制作/${shot.source}`) ?? null : null);
+const assetOf = shot => state.assets.get(`制作/${shot.adoptedCandidate?.source ?? shot.source}`) ?? null;
 
 // 样例画面：无来源镜头返回 null（缺失态）。
 function shotArt(shot) {
@@ -357,6 +362,7 @@ function init() {
 // 404+version null=草稿损坏或路径不安全（只读展示，可写性由 writable 说明）。
 function applyDraftResponse(body) {
   const storyboard = body?.storyboard;
+  state.candidates=Array.isArray(storyboard?.candidates)?storyboard.candidates:[];
   if (!storyboard || !Array.isArray(storyboard.shots)) {
     throw new Error(body?.error ?? '服务响应缺少分镜快照。');
   }
@@ -365,7 +371,7 @@ function applyDraftResponse(body) {
     // 有草稿时编辑基于草稿内容（含锁定与已保存修改）；无草稿时基于服务端重建快照。
     // 告警一律用服务端按当前来源重建的口径，反映最新来源状态。
     const shots = body.draft ? body.draft.shots : storyboard.shots;
-    session = createSession({ projectId: storyboard.projectId, shots, warnings: [...(storyboard.warnings ?? [])] });
+    session = createSession({ ...(body.draft?.timeline ? {timeline:body.draft.timeline} : {}), projectId: storyboard.projectId, shots, warnings: [...(storyboard.warnings ?? [])] });
     state.readonly = false;
   } catch (err) {
     // 缺号/重号等：按 4A1 口径仍只读展示镜头与告警，禁写（writable.reason=storyboard_readonly），
@@ -394,7 +400,7 @@ function applyDraftResponse(body) {
 function applyModeChrome() {
   $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
   $('sim-block').hidden = true;
-  $('memory-note').textContent = '修改保存到当期制作目录的独立草稿 workbench-draft.json；draft.json、project.json、production.json、媒体与发布文件不会被写入。有未落盘修改时，浏览器会在离开前询问确认。';
+  $('memory-note').textContent = '保存只更新本期 workbench-draft.json 草稿，原稿与媒体不变。';
   $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
 }
 
@@ -434,7 +440,7 @@ async function initReal() {
     ? `已载入落盘版本 ${state.disk.revision}。`
     : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
   $('timeline-open').hidden = !timeline.close;
-  if (!$('timeline-open').hidden && matchMedia('(min-width: 1000px) and (min-height: 700px)').matches) timeline.open(false);
+  if (!$('timeline-open').hidden && (location.hash === '#timeline' || matchMedia('(min-width: 1000px) and (min-height: 700px)').matches)) timeline.open(false);
   const ticket = resetTimelineData();
   void loadAssets(ticket);
   void loadTimeline(ticket);
@@ -557,7 +563,7 @@ function refreshMedia() {
   const shot = currentShot();
   if (shot) {
     renderMedia(shot);
-    renderMeta(shot);
+    renderMeta(shot); renderVersions(shot); $('pick-ref').disabled=!state.assetsReady||state.saving||readOnlyNow()||shot.locked;
   }
 }
 
@@ -608,6 +614,11 @@ function bind() {
   $('move-up').addEventListener('click', () => onMove(-1));
   $('move-down').addEventListener('click', () => onMove(1));
   $('ref-add').addEventListener('click', onAddRef);
+  $('pick-ref').addEventListener('click',()=>{ $('ref-search').value=''; renderPicker(); $('ref-dialog').showModal(); $('ref-search').focus(); });
+  $('ref-search').addEventListener('input',renderPicker);
+  $('ref-close').addEventListener('click',()=>$('ref-dialog').close());
+  $('versions').addEventListener('toggle',()=>{if ($('versions').open && currentShot()) renderVersions(currentShot());});
+
   $('refs-list').addEventListener('click', onRefsClick);
   $('ref-links-list').addEventListener('click', event => {
     const button = event.target.closest('button[data-row-key]');
@@ -1033,6 +1044,58 @@ function undoBlocker() {
 }
 
 // ── 渲染 ──────────────────────────────────────────────────
+function canExportNow() {return MODE==='real' && !!state.disk.revision && !state.saving && !readOnlyNow() && !state.lastConflict && !needPersist() && !formDirty();}
+function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow() || b.dataset.timelineBlocked==='true';}
+function updateTimelineView() {
+  const shots=state.session.doc.shots.map((shot,i)=>({...shot,key:rowKeyOf(shot,i)}));
+  timeline.update(shots,state.selectedKey,{edits:state.session.doc.timeline,editable:!state.saving && !readOnlyNow() && !state.lastConflict, canExport:canExportNow()});
+}
+function editDraft(command,note) {
+  if(!state.session || state.saving || readOnlyNow() || state.lastConflict || state.formRevision!==state.session.revision) {announce('当前草稿不可修改，请先核对或重读。',true);return false;}
+  // 采用/剪辑是独立命令，不能让正在输入的旁白、时长或引用被重绘抹掉。
+  try {const out=applyCommand(state.session,{...command,baseRevision:state.session.revision});state.session=out.session;state.formRevision=out.session.revision;
+    renderExceptForm(); refreshMedia(); announce(note); return true;
+  } catch(e) {handleCommandError(e);return false;}
+}
+function renderPicker() {
+  const grid=$('ref-grid');grid.replaceChildren();const search=$('ref-search').value.trim().toLocaleLowerCase();
+  const found=[...state.assets.values()].filter(a=>a.path.toLocaleLowerCase().includes(search));
+  for(const a of found.slice(0,48)){
+    const b=el('button','sb-asset-choice'); b.type='button'; b.title=a.path;
+    const id=a.path; b.disabled=state.refs.includes(id);
+    if(a.kind==='image'){const img=el('img');img.alt='';img.loading='lazy';img.src=a.url;b.append(img);}
+    else b.append(el('span','sb-asset-type',a.kind==='video'?'▶ 视频':'♫ 音频'));
+    b.append(el('strong',null,a.name),el('small',null,b.disabled?'已引用':a.path));
+    b.onclick=()=>{if(state.saving||readOnlyNow()||currentShot()?.locked||state.refs.includes(id))return;state.refs.push(id);renderRefs();updateFormState();$('ref-dialog').close();};
+    grid.append(b);
+  }
+  $('picker-count').textContent=found.length>48?`共 ${found.length} 项，先显示 48 项；输入文件名可筛选。`:found.length?`${found.length} 项素材`:'没有匹配的项目素材';
+}
+function candidateIdsFor(shot) {
+  return [...new Set([...shot.candidateIds,...state.candidates.filter(c=>c.shotId===shot.id).map(c=>c.id), ...(shot.adoptedCandidate?[shot.adoptedCandidate.id]:[])])];
+}
+function renderVersions(shot) {
+  const box=$('versions');box.hidden=MODE!=='real';if(box.hidden)return;
+  const ids=candidateIdsFor(shot);
+  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${shot.adoptedCandidate.id}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
+  const host=$('version-grid');host.replaceChildren();if(!box.open)return;
+  const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
+  for(const c of entries){
+    const current=(shot.adoptedCandidate?.id ?? null)===c.id, asset=state.assets.get(`制作/${c.source}`);
+    const card=el('div','sb-version');card.classList.toggle('chosen',current);
+    card.append(el('strong',null,c.id ?? '原始素材'));
+    const media=el('div','sb-version__media');card.append(media);
+    if(asset && ['image','video'].includes(asset.kind)){
+      const node=el(asset.kind==='image'?'img':'video'); if(asset.kind==='video'){node.controls=true;node.playsInline=true;node.preload='metadata';}else node.alt=c.id??'原稿';
+      node.src=asset.url;media.append(node);
+      node.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
+    }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
+    const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
+    btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
+    btn.onclick=()=>editDraft({type:'adopt',shotId:shot.id,candidate:c.id?{id:c.id,source:c.source}:null},'版本选择已带入草稿，保存后生效；不会改写原媒体。');
+    card.append(btn);host.append(card);
+  }
+}
 function renderAll() {
   if (!state.session) return;
   renderBanner();
@@ -1041,7 +1104,7 @@ function renderAll() {
   renderDiff();
   renderLog();
   renderStatus();
-  timeline.update(state.session.doc.shots.map((shot, i) => ({...shot, key: rowKeyOf(shot, i)})), state.selectedKey);
+  updateTimelineView();
 }
 // 冲突提示等需要保留表单的重绘：列表、差异、版本与徽标刷新，表单不动；控件可用性
 // 仍按最新状态同步（如 403 降级只读后编辑入口立即禁用）。
@@ -1054,7 +1117,7 @@ function renderExceptForm() {
   renderStatus();
   syncEditingEnabled();
   updateFormState();
-  timeline.update(state.session.doc.shots.map((shot, i) => ({...shot, key: rowKeyOf(shot, i)})), state.selectedKey);
+  updateTimelineView();
 }
 
 // 真实模式状态横幅：冲突指引 → 只读原因 → 首存基线说明，互斥取最要紧的一条。
@@ -1105,12 +1168,13 @@ function renderDetail() {
   $('detail-title').textContent = shot.id || '（缺编号）';
   editorTitle.textContent = `编辑 ${shot.id || '（缺编号）'}`;
   renderMedia(shot);
-  renderMeta(shot);
+  renderMeta(shot); renderVersions(shot);
   renderForm(shot);
 }
 
 // 空列表详情：清掉旧媒体/元信息/表单值，只留空态说明与恢复入口（重读/返回素材库）。
 function renderEmptyDetail() {
+  $('versions').hidden=true;
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
@@ -1165,7 +1229,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', shot.id || '（缺编号）'),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${shot.candidateIds.length ? shot.candidateIds.join('、') : shot.source?.split('/').pop() || '无来源'}`),
+        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || '无来源'}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
@@ -1181,7 +1245,8 @@ function shotBadges(shot) {
   if (shot.duration === 0) badges.push(['warn', '#i-alert', '未知时长']);
   const hint = sourceHint(shot);
   if (hint) badges.push(['danger', '#i-alert', hint]);
-  if (!shot.candidateIds.length) badges.push(['orange', '#i-alert', '无候选']);
+  if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用 '+shot.adoptedCandidate.id]);
+  if (!candidateIdsFor(shot).length) badges.push(['orange', '#i-alert', '无候选']);
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;
@@ -1200,7 +1265,7 @@ function mediaDecodeFail(media) {
 
 // 真实模式预览：按显式 source 路径映射已收录素材；未收录/解码失败如实展示原因。
 function renderMediaReal(shot, media) {
-  if (shot.source === null) {
+  if (!shot.adoptedCandidate && shot.source === null) {
     media.classList.add('sb-media--missing');
     media.append(icon('#i-image-off'), el('span', undefined, `${sourceHint(shot) ?? '来源缺失'}：没有可预览的来源文件`));
     return;
@@ -1274,15 +1339,16 @@ function renderMeta(shot) {
   addMeta('目标时长', textNode(shot.duration === 0 ? '未知（0 占位）' : `${shot.duration} 秒`));
   const hint = sourceHint(shot);
   if (shot.source) {
-    const asset = assetOf(shot);
+    const asset = state.assets.get(`制作/${shot.source}`);
     const nodes = [code(shot.source)];
     if (!asset) nodes.push(badge(['orange', '#i-alert', state.assetsReady ? '未收录' : '素材列表不可用']));
     addMeta('来源', ...nodes);
   } else {
     addMeta('来源', badge(['danger', '#i-alert', hint ?? '来源缺失']));
   }
-  addMeta('候选', shot.candidateIds.length
-    ? textNode(shot.candidateIds.join('、'))
+  const ids=candidateIdsFor(shot);
+  addMeta('候选', ids.length
+    ? textNode(ids.join('、'))
     : badge(['orange', '#i-alert', '无候选']));
   addMeta('字幕', textNode(shot.captionTexts.length ? shot.captionTexts.join('；') : '—'));
 }
@@ -1338,6 +1404,8 @@ function syncEditingEnabled() {
   const locked = shot.locked;
   const frozen = state.saving || readOnlyNow();
   $('fields').disabled = locked || frozen;
+  $('pick-ref').hidden = MODE !== 'real';
+  $('pick-ref').disabled = !state.assetsReady || locked || frozen;
   $('save').disabled = MODE === 'sim' ? (locked || readOnlyNow()) : frozen;
   $('toggle-lock').disabled = frozen;
   const index = currentIndex();
@@ -1376,6 +1444,7 @@ function updateFormState() {
       : `表单基于版本 ${state.formRevision}`;
   $('form-base').classList.toggle('sb-pill--stale', stale && !state.readonly && !empty);
   $('form-dirty').hidden = !formDirty();
+  timelineExportAvailability();
   // 缺号/重号、草稿损坏与空列表是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
   const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable' || empty;
   $('reread').hidden = MODE === 'real'
@@ -1386,6 +1455,7 @@ function updateFormState() {
 
 function renderDiff() {
   const changes = diffShots(baselineShots(), state.session.doc.shots);
+  if (!sameFingerprint(state.disk.doc?.timeline,state.session.doc.timeline)) changes.push('时间轴编排已调整');
   const list = $('diff-list');
   list.textContent = '';
   if (state.readonly) {
