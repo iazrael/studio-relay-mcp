@@ -1,5 +1,5 @@
 // Local authoring only. The HTTP router owns origin, write switch and project whitelist.
-import { mkdir, lstat, realpath, open, unlink, link, rmdir } from 'node:fs/promises';
+import { mkdir, readdir, lstat, realpath, open, unlink, link, rmdir } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -37,19 +37,34 @@ async function json(req) {
   for await(const c of req.iterator({destroyOnReturn:false})){bytes+=c.length;if(bytes>8192)fail(413,'项目请求过大。');chunks.push(c);}
   try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{fail(400,'项目请求格式无效。');}
 }
-export async function createProject(req, rootReal) {
+const styles={science:{size:86,bgm_db:-18,effects_db:-17},travel:{size:72,bgm_db:-14,effects_db:-9},tutorial:{size:80,bgm_db:-22,effects_db:-24}};
+async function reserveIssue(root,n){
+  const path=join(root,'.new-episode-'+n);
+  try{await mkdir(path,{mode:0o700});}catch(e){if(e.code==='EEXIST')fail(409,'本期正在创建，请刷新核对。');throw e;}
+  try{
+    const taken=(await readdir(root,{withFileTypes:true})).some(e=>e.isDirectory()&&Number(/^第(\d+)期-/.exec(e.name)?.[1])===n);
+    if(taken)fail(409,'本工作区已存在该期号，不覆盖。');
+  }catch(e){await rmdir(path);throw e;}
+  return ()=>rmdir(path);
+}
+export async function createProject(req, rootReal, workspace) {
   const data=await json(req);
   if(!data||typeof data!=='object'||Object.keys(data).sort().join(',')!=='name,number'
     || !Number.isSafeInteger(data.number)||data.number<1||data.number>9999||!safeName(data.name,80))fail(400,'请填写 1–9999 的期号和合法项目名称。');
-  const id='第'+String(data.number).padStart(2,'0')+'期-'+data.name;
+  const id='第' +String(data.number).padStart(2,'0')+'期-'+data.name;
   const path=join(rootReal,id),sub=join(path,'制作');
   await safeDir(rootReal);
+  const release=workspace?await reserveIssue(rootReal,data.number):async()=>{};
+  try{
   try{await mkdir(path,{mode:0o700});}catch(err){if(err.code==='EEXIST')fail(409,'项目已存在，不覆盖。');throw err;}
   const project=await safeDir(path),created=[];
   try{
     await mkdir(sub,{mode:0o700});created.push(sub);await safeDir(sub);
     const dir=join(sub,'assets');await mkdir(dir,{mode:0o700});created.push(dir);
-    for(const [file,value] of [['draft.json',{shots:[],captions:[]}],['project.json',{shots:[],captions:[]}],['production.json',{videos:[]}]]) {
+    const style=styles[workspace?.defaults?.style??'science'];
+    const projectDoc=workspace?{shots:[],captions:[],...style,exportPreset:workspace.defaults?.exportPreset??'standard'}:{shots:[],captions:[]};
+    const production=workspace?{episode:workspace.id+'_ep'+String(data.number).padStart(2,'0'),steps:[]}:{videos:[]};
+    for(const [file,value] of [['draft.json',{shots:[],captions:[]}],['project.json',projectDoc],['production.json',production]]) {
       await assertSameDir(path,project);await safeDir(sub);
       const target=join(sub,file),f=await open(target,'wx',0o600);created.push(target);
       try{await f.writeFile(JSON.stringify(value,null,2)+'\n');await f.sync();}finally{await f.close();}
@@ -62,6 +77,7 @@ export async function createProject(req, rootReal) {
     }await rmdir(path);}catch{/* preserve any unexpected external contents */}
     throw error;
   }
+  }finally{await release();}
 }
 export async function importAsset(req,rootReal,projectId,filename) {
   if(typeof filename==='string'&&/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(filename))fail(400,'此文件名保留给可信首帧生成回执，请使用其他名称。');

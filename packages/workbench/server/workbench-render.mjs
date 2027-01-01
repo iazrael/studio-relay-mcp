@@ -17,7 +17,7 @@ const allowedImage=/^\.(png|jpe?g|webp)$/i;
 const LOCAL_FORMATS='mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg';
 const allowedMedia=/^\.(png|jpe?g|webp|mp4|m4v|mov|webm|mkv|mp3|wav|m4a|aac|flac|ogg|opus)$/i;
 const fail=m=>{throw Object.assign(Error(m),{code:'LOCAL_RENDER_INVALID'});};
-export const RENDER_PRESETS=Object.freeze({preview:{width:720,height:1280,fps:24},standard:{width:1080,height:1920,fps:30}});
+export const RENDER_PRESETS=Object.freeze({preview:{width:720,height:1280,fps:24},standard:{width:1080,height:1920,fps:30},enhanced:{width:1080,height:1920,fps:60}});
 const errorUnavailable=()=>Object.assign(Error('本地 Python 或 FFmpeg/ffprobe 不可用'),{code:'LOCAL_RENDER_UNAVAILABLE'});
 const checkAbort=signal=>signal?.throwIfAborted();
 const stage=async (onStage,name,signal)=>{checkAbort(signal);await onStage?.(name);checkAbort(signal);};

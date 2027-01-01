@@ -47,7 +47,7 @@ export function createDemo({autoFinish=true}={}) {
     return ai.handle(req, res);
   };
   const dir = mkdtempSync(join(tmpdir(), 'workbench-ai-demo-'));
-  const workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: dir, mcp: {call:async()=>{throw new McpOffline();}} });
+  const workbench = createWorkbench({singleRootFixture:true, port: 0, aiDemo, projectsRoot: dir, mcp: {call:async()=>{throw new McpOffline();}} });
   return { ...workbench, shot, upstream, async close() { await workbench.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
