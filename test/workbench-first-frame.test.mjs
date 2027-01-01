@@ -1,0 +1,93 @@
+// Actual HTTP + durable draft/store and local PNG; fake queue is the only upstream seam.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,realpath,readFile,writeFile,rm,symlink,readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {PNG} from 'pngjs';
+import {config} from './fixture.mjs';
+import {resolveJobPlan} from '../src/config.mjs';
+import {createWorkbench} from '../tools/workbench.mjs';
+import {sha} from '../tools/workbench-generation-ledger.mjs';
+
+const shotId=id=>'shot-new-00000000-0000-4000-8000-00000000000'+id;
+const pic=(r=100)=>{const p=new PNG({width:64,height:96});for(let i=0;i<p.data.length;i+=4)p.data.set([r,30,70,255],i);return PNG.sync.write(p);};
+async function fixture(t){
+ const root=await realpath(await mkdtemp(join(tmpdir(),'first-frame-http-'))),projectId='第01期-首帧',dir=join(root,projectId,'制作'),studio=join(root,'studio'),rows=new Map(),calls=[];
+ await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
+ for(const name of ['draft','project','production'])await writeFile(join(dir,name+'.json'),JSON.stringify({shots:[],captions:[]}));
+ await writeFile(join(dir,'assets/reference.png'),pic());
+ const queue={config,studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),submit(kind,args){calls.push({kind,args});rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(config,kind,args))});}};
+ let wb,origin,api;
+ const start=async()=>{const old=process.env.STUDIO_WORKBENCH_WRITE;try{process.env.STUDIO_WORKBENCH_WRITE='1';wb=createWorkbench({projectsRoot:root,port:0,executor:()=>f.queue,dbPath:join(root,'absent.sqlite')});}finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;api=origin+'/api/projects/'+encodeURIComponent(projectId);};
+ const f={root,dir,studio,projectId,rows,calls,queue,start,close:()=>wb.close(),request:(path,body,method='POST')=>fetch(api+path,{method:body===undefined?'GET':method,headers:{origin,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})};
+ t.after(async()=>{await wb?.close();await rm(root,{recursive:true,force:true});});
+ await start();const snap=await (await f.request('/storyboard-draft')).json();
+ const doc={projectId,warnings:snap.storyboard.warnings,shots:['a','b'].map(id=>({id:shotId(id),draftAdded:true,source:null,start:0,end:0,duration:3,narration:'',prompt:'镜头运动',referenceIds:[],candidateIds:[],captionTexts:[],locked:false}))};
+ const saved=await f.request('/storyboard-draft',{baseRevision:0,sources:snap.sources,doc},'PUT');assert.equal(saved.status,200,await saved.text());
+ const path=id=>'/shots/'+shotId(id)+'/first-frame';
+ f.get=async(id='a')=>{const r=await f.request(path(id));assert.equal(r.status,200);return r.json();};
+ f.post=(body,id='a')=>f.request(path(id),body);
+ f.draft=async()=> (await f.request('/storyboard-draft')).json();
+ f.save=async fn=>{const d=await f.draft();fn(d.draft);return f.request('/storyboard-draft',{baseRevision:d.version,doc:d.draft},'PUT');};
+ f.complete=async id=>{const bytes=pic(140),path=join(studio,'outputs',id+'.png');await writeFile(path,bytes);Object.assign(rows.get(id),{state:'complete',result:JSON.stringify({path,format:'png',bytes:bytes.length,sha256:sha(bytes),browserResult:{imageKey:sha(bytes)}})});return {bytes,path};};
+ return f;
+}
+test('预览不消费独立首帧提示词，确认一次；重启只读、可信图收录及原镜绑定',async t=>{
+ const f=await fixture(t),s=await f.get();assert.equal(s.preview.prompt,'镜头运动');assert.equal(f.calls.length,0);
+ const ref=s.referenceOptions.find(a=>a.name==='reference.png');
+ const settings={prompt:'静态视觉首帧',referenceIds:[ref.id]};
+ const pv=await f.post({action:'preview',settings});assert.equal(pv.status,200);const {preview}=await pv.json();
+ assert.equal(preview.prompt,settings.prompt);assert.equal(preview.references.length,1);assert.equal(f.calls.length,0);
+ assert.equal((await f.post({action:'preview',settings:{prompt:'外部',referenceIds:['../outside.png']}})).status,200);
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:preview.digest,settings:{...settings,prompt:'غير'}})).status,409);
+ const submit={action:'submit',confirmed:true,digest:preview.digest,settings};
+ assert.deepEqual((await Promise.all([f.post(submit),f.post(submit)])).map(r=>r.status),[200,200]);assert.equal(f.calls.length,1);
+ assert.equal(f.calls[0].kind,'draw');assert.equal(f.calls[0].args.prompt,settings.prompt);assert.match(f.calls[0].args.references[0],/^[a-f0-9]{64}\.png$/);
+ assert.equal((await f.draft()).draft.shots[0].source,null);assert.equal((await f.draft()).draft.shots[0].prompt,'镜头运动');
+ const {bytes,path}=await f.complete(preview.requestId);
+ await f.close();await f.start();
+ assert.equal((await f.get()).records[0].collect,true);assert.equal(f.calls.length,1);
+ const collect={action:'collect',confirmed:true,requestId:preview.requestId};
+ assert.equal((await f.post(collect,'b')).status,409);
+ const corrupted=Buffer.from(bytes);corrupted[corrupted.length-1]^=1;await writeFile(path,corrupted);assert.equal((await f.post(collect)).status,409);await writeFile(path,bytes);
+ const resp=await f.post(collect);assert.equal(resp.status,200,await resp.text());const {asset}=await (await f.post(collect)).json();assert.equal(asset.sha256,sha(bytes));assert.equal(asset.width,64);assert.equal(asset.height,96);
+ assert.equal((await f.draft()).draft.shots[0].source,null);
+ assert.equal((await f.save(d=>d.shots[1].source=asset.source)).status,400);
+ assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,200);
+ await writeFile(join(f.dir,asset.source),corrupted);assert.equal((await f.get()).records[0].asset,null);
+ assert.equal((await f.save(d=>d.shots[0].narration='编辑')).status,400);
+ assert.equal((await f.draft()).draft.shots[0].source,asset.source);assert.equal(f.calls.length,1);
+});
+test('无队列只读、确认边界不明/原号核对与锁；不自动重发',async t=>{
+ const f=await fixture(t),q=f.queue;f.queue=null;assert.equal((await f.get()).preview,null);f.queue=q;
+ const {preview}=await f.get(),submit={action:'submit',confirmed:true,digest:preview.digest};
+ q.submit=()=>{f.calls.push('unknown');throw Error('lost ack');};
+ assert.equal((await f.post(submit)).status,409);
+ await f.close();await f.start();
+ const r=await f.post(submit);assert.equal(r.status,200);assert.equal((await r.json()).record.state,'unverified');assert.equal(f.calls.length,1);
+ const next={prompt:'新描述',referenceIds:[]},n=await f.post({action:'preview',settings:next});const p=await n.json();
+ if(p.preview)assert.equal((await f.post({action:'submit',confirmed:true,digest:p.preview.digest,settings:next})).status,409);
+ assert.equal(f.calls.length,1);
+ assert.equal((await f.post({action:'abandon',confirmed:true,requestId:preview.requestId})).status,200);
+ assert.equal((await f.get()).records[0].state,'abandoned');assert.equal(f.calls.length,1);
+ assert.equal((await f.save(d=>d.shots[0].locked=true)).status,200);assert.equal((await f.get()).preview,null);
+});
+test('连续帧、尾帧及原视频描述均保留，只有显式绑定改来源',async t=>{
+ const f=await fixture(t),previous='assets/continuous.png',tail='assets/tail.png';
+ await writeFile(join(f.dir,previous),pic(20));await writeFile(join(f.dir,tail),pic(25));
+ assert.equal((await f.save(doc=>{doc.shots[0].source=previous;doc.shots[0].referenceIds=[tail];})).status,200);
+ const baseline=(await f.draft()).draft.shots[0],view=await f.get();
+ assert.deepEqual(view.preview.references,[]); // no accidental tail upload
+ const settings={prompt:'新的静态首帧',referenceIds:[view.referenceOptions.find(a=>a.name==='continuous.png').id]};
+ const result=await f.post({action:'preview',settings}),{preview}=await result.json();
+ const submit={action:'submit',confirmed:true,digest:preview.digest,settings};
+ assert.equal((await f.post(submit)).status,200);assert.equal(f.calls[0].args.references.length,1);
+ assert.deepEqual((await f.draft()).draft.shots[0],baseline);
+ await f.complete(preview.requestId);
+ const c=await f.post({action:'collect',confirmed:true,requestId:preview.requestId});const {asset}=await c.json();assert.equal(c.status,200);
+ assert.deepEqual((await f.draft()).draft.shots[0],baseline);
+ assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,200);
+ const updated=(await f.draft()).draft.shots[0];assert.deepEqual(updated,{...baseline,source:asset.source});
+ assert.deepEqual(await readFile(join(f.dir,previous)),pic(20));assert.deepEqual(await readFile(join(f.dir,tail)),pic(25));
+});

@@ -14,7 +14,7 @@ import { inspectNative } from './flow-native.mjs';
 import { flowKinds, flowRecipe, runFlow } from './flow.mjs';
 import { restoreCdpDownloads, withCdpDownload } from './cdp-download.mjs';
 import { requireTransparentPng } from './png-alpha.mjs';
-import { artifactLimit, publishArtifact } from './artifact.mjs';
+import { artifactLimit, artifactFingerprint, publishArtifact } from './artifact.mjs';
 
 const TIME = 7000;
 const READY_TIME = 45000;
@@ -600,7 +600,7 @@ async function imageViewer(page,result,r,action) {
   }
 }
 
-async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false,flowArtifact,pinAudio=false) {
+async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false,flowArtifact,pinOutput=false) {
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
@@ -641,7 +641,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
     else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > artifactLimit) throw new Error('下载超过 80 MB。');
-    let format, audioSha;
+    let format, outputSha;
     if (audio) {
       const data=await readFile(tmp);
       // Studio 曾把 24 kHz 单声道 PCM16 的字节率写成双声道值。仅修正此签名，仍校验全部块。
@@ -651,7 +651,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         data.readUInt16LE(32)===2 && data.readUInt16LE(34)===16;
       if (repair) data.writeUInt32LE(48000,28);
       format=audioFormat(data);
-      if (pinAudio) audioSha=createHash('sha256').update(data).digest('hex');
+      if (pinOutput) outputSha=createHash('sha256').update(data).digest('hex');
       if (repair) await writeFile(tmp,data);
     } else {
       const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
@@ -666,6 +666,11 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
       }
       finally { closeSync(fd); }
     }
+    if (!audio && pinOutput) {
+      const pin=await artifactFingerprint(tmp,{image:true});
+      if(!pin||pin.bytes!==bytes)throw new Error('下载的图片不完整，未收录。');
+      outputSha=pin.sha256;
+    }
     if (transparent) await requireTransparentPng(await readFile(tmp));
     await afterSave?.();
     const path=join(dir,id+'.'+format);
@@ -679,7 +684,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         throw new Error('产物路径已存在且内容不同，未覆盖原文件。');
       }
     }
-    return {path,bytes,format,...(audioSha?{sha256:audioSha}:{})};
+    return {path,bytes,format,...(outputSha?{sha256:outputSha}:{})};
   } finally { await cleanup(); }
 }
 
@@ -906,7 +911,7 @@ export class Studio {
   async saveArtifact(job,plan,r,context,page,result,audioKey) {
     const audio=isAudio(job.kind);
     const transparent=job.kind==='draw' && String(plan.options?.background).trim().toLowerCase()==='transparent';
-    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context,false,undefined,job.kind==='tts' && /^wb-tts-[a-f0-9]{64}$/.test(job.id));
+    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context,false,undefined,(job.kind==='tts' && /^wb-tts-[a-f0-9]{64}$/.test(job.id)) || (job.kind==='draw' && /^wb-draw-[a-f0-9]{64}$/.test(job.id)));
     if (audio) {
       const verify=async includeData=>{
         const media=await audioProof(result,includeData);
@@ -1095,6 +1100,7 @@ export class Studio {
     let files=[];
     if (job.kind==='draw') {
       files=await uploadFiles(this.root,args.references ?? []);
+      if(/^wb-draw-[a-f0-9]{64}$/.test(job.id)&&files.some(f=>!matchesSha256Filename(f)))throw new Error('首帧参考图与已确认内容指纹不符。');
       for (const id of args.reference_jobs ?? []) {
         const ref=db.get(id);
         const result=ref?.kind==='draw' && ref.state==='complete' && JSON.parse(ref.result);

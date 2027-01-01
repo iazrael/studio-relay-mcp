@@ -11,7 +11,7 @@ const workbench=[
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
  'workbench-timeline-ui','workbench-ui',
 ];
-const media=['workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'];
+const media=['workbench-first-frame','workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'];
 const flow=['flow-browser','tab-cdp','e2e','tab-slots','prompt-markdown'];
 const video=['video'];
 // Everything else is a deterministic contract or mock test. The explicit inventory

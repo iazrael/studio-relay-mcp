@@ -29,6 +29,10 @@ export async function scanAssets(rootReal, issue, {sourceAudioOnly=false}={}) {
       if (entry.isDirectory()) { await walk(childAbs, childRel); continue; }
       if (!entry.isFile()) continue;
       const media = MEDIA_TYPES.get(extname(entry.name).toLowerCase());
+      if(/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(entry.name)){
+        const {firstFramePin}=await import('./workbench-first-frame.mjs');
+        if(!childRel.startsWith('制作/assets/')||!await firstFramePin(join(rootReal,issue,'制作'),issue,childRel.slice('制作/'.length)))continue;
+      }
       if (!media || (sourceAudioOnly && media[0]!=='audio')) continue;
       let bytes;
       try { bytes = (await stat(childAbs)).size; }
