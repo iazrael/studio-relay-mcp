@@ -6,61 +6,37 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const jobs = Object.freeze({
-  'mcp-unit':'mcp', 'flow-browser':'flow', integration:'integration',
-  'workbench-unit':'workbench', 'workbench-browser':'workbench', 'workbench-media':'workbench',
-  'workbench-phase4':'workbench', 'workbench-phase5':'workbench', 'workbench-phase6':'workbench',
-  'video-release':'native',
+  'mcp-unit':'mcp', 'mcp-browser':'mcp_browser', integration:'integration',
+  'workbench-unit':'workbench', 'workbench-browser':'workbench',
+  'workbench-media':'workbench', 'workbench-native':'workbench',
+  'workbench-acceptance':'workbench',
 });
 const scopes = [...new Set(Object.values(jobs))];
 const all = () => Object.fromEntries(scopes.map(key=>[key,true]));
-// Public contracts currently re-export MCP types/plan helpers with transitive
-// dependencies on these files. Their behavior is also consumed by workbench.
-const commonSource = /^packages\/mcp\/(?:(?:contracts|workbench-port)\.mjs|src\/(?:schemas|model-catalog|queue-actions|config|options|flow|flow-native|artifact|audio|errors|store)\.mjs)$/;
-const prose = path => /^(?:README(?:\.[A-Za-z-]+)?\.md|DESIGN\.md|LICENSE)$/.test(path) || /^docs\/.+\.md$/.test(path) || /^packages\/(?:mcp|workbench)\/README\.md$/.test(path);
+const prose=path=>/^(?:README(?:\.[A-Za-z-]+)?\.md|DESIGN\.md|LICENSE)$/.test(path)
+  || /^docs\/.+\.md$/.test(path) || /^packages\/(?:mcp|workbench)\/README\.md$/.test(path);
 
-export function classify(paths) {
-  const impact=Object.fromEntries(scopes.map(key=>[key,false]));
-  for(const path of paths) {
-    if(prose(path)) continue;
-    if(commonSource.test(path)) return all();
-    if(/^packages\/[^/]+\/(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json)$/.test(path)) return all();
-    if(/^packages\/mcp\/tools\/.+\.py$/.test(path) || /^tools\/(?:videokit|overlay_cards|sfx_synth|release)\.py$/.test(path)) {
-      // These tools serve both production CLI and timeline export, not the provider browser.
-      impact.native=impact.mcp=impact.workbench=impact.integration=true;
-    } else if(/^packages\/mcp\/test\/.+_test\.py$/.test(path) || path==='test/integration/video.test.mjs') {
-      impact.native=true;
-    } else if(/^packages\/mcp\/test\/(?:double|fixture|start|suite-profile)\.mjs$/.test(path)) {
-      // These fixtures are shared by integration and workbench suites.
-      return all();
-    } else if(path.startsWith('packages/mcp/')) {
-      impact.mcp=impact.integration=true;
-      // CLI-only tooling never loads Google browser tests; src and test
-      // changes may affect the local fixture provider contract.
-      if(!path.startsWith('packages/mcp/tools/')) impact.flow=true;
-      // Native video accepts media through flow-batch and its flow-job helper.
-      if(/^packages\/mcp\/tools\/flow-(?:batch|job)\.mjs$/.test(path)) impact.native=true;
-      // Workbench shot review imports production.syncVideoIds. production
-      // imports flow-batch, which in turn imports flow-job.
-      if(/^packages\/mcp\/tools\/(?:production|flow-batch|flow-job)\.mjs$/.test(path)) impact.workbench=true;
-      // The owner is injected through the public runtime port. Its actual
-      // semantics aren't discoverable in static imports of that port.
-      if(/^packages\/mcp\/src\/(?:queue|studio|tab-slots|cdp-download|png-alpha)\.mjs$/.test(path))
-        impact.workbench=true;
-    } else if(path.startsWith('packages/workbench/web/')) {
-      impact.workbench=true;
-    } else if(path.startsWith('packages/workbench/')) {
-      impact.workbench=impact.integration=true;
-    } else if(path.startsWith('tools/acceptance/')) {
-      impact.workbench=true;
-    } else if(path.startsWith('test/integration/')) {
-      impact.integration=true;
-    } else {
-      // Root entry shims, shared fixtures, examples, lockfile, workflow
-      // definitions, legacy directories (including renames), unknown files.
-      return all();
-    }
+export function classify(paths){
+ const impact=Object.fromEntries(scopes.map(key=>[key,false]));
+ for(const path of paths){
+  if(prose(path))continue;
+  // Wire contract changes can invalidate both client and server.
+  if(/^packages\/mcp\/src\/(?:schemas|server|transport|http|mcp-http|workbench-tools|workbench-api|workbench-contract)\.mjs$/.test(path))return all();
+  if(/^packages\/[^/]+\/(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json)$/.test(path))return all();
+  if(path.startsWith('packages/mcp/')){
+   impact.mcp=impact.mcp_browser=true;
+   if(!path.startsWith('packages/mcp/test/'))impact.integration=true;
+  }else if(path.startsWith('packages/workbench/')){
+   impact.workbench=true;
+   if(!path.startsWith('packages/workbench/test/'))impact.integration=true;
+  }else if(path.startsWith('test/integration/'))impact.integration=true;
+  else {
+   // Root lock, infrastructure, shared examples/config, legacy deletions,
+   // new or unclassified paths always expand verification.
+   return all();
   }
-  return impact;
+ }
+ return impact;
 }
 const oid=value=>typeof value==='string' && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
 

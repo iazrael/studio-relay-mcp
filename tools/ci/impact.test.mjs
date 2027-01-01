@@ -11,20 +11,20 @@ const full=enabled(classify(['unknown']));
 test('business suites follow ownership and real shared dependencies',()=>{
   for(const [paths,expected] of [
     [['docs/设计/方案.md','README.md'], []],
-    [['packages/workbench/web/style.css'],['workbench']],
+    [['packages/workbench/web/style.css'],['integration','workbench']],
     [['packages/workbench/server/workbench.mjs'],['integration','workbench']],
-    [['packages/mcp/tools/production.mjs'],['integration','mcp','workbench']],
-    [['packages/mcp/tools/flow-batch.mjs'],['integration','mcp','native','workbench']],
-    [['packages/mcp/tools/flow-job.mjs'],['integration','mcp','native','workbench']],
-    [['packages/mcp/tools/videokit.py'],['integration','mcp','native','workbench']],
-    [['packages/mcp/test/release_test.py'],['native']],
-    [['packages/workbench/web/style.css','packages/mcp/src/studio.mjs'],['flow','integration','mcp','workbench']],
-    [['packages/mcp/src/queue.mjs'],['flow','integration','mcp','workbench']],
-    [['packages/mcp/contracts.mjs'],full],
-    [['packages/mcp/src/config.mjs'],full],
-    [['packages/mcp/src/flow-native.mjs'],full],
+    [['packages/workbench/tools/production.mjs'],['integration','workbench']],
+    [['packages/workbench/tools/videokit.py'],['integration','workbench']],
+    [['packages/workbench/test/release_test.py'],['workbench']],
+    [['packages/workbench/test/acceptance/workbench-phase6.mjs'],['workbench']],
+    [['packages/mcp/test/fixture.mjs'],['mcp','mcp_browser']],
+    [['packages/mcp/src/studio.mjs'],['integration','mcp','mcp_browser']],
+    [['packages/mcp/src/queue.mjs'],['integration','mcp','mcp_browser']],
+    [['packages/mcp/src/schemas.mjs'],full],
+    [['packages/mcp/src/server.mjs'],full],
     [['packages/workbench/package.json'],full],
     [['package-lock.json'],full],
+    [['test/integration/workbench-mcp.test.mjs'],['integration']],
     [['tools/test-suites.mjs'],full],
     [['test/fixture.mjs'],full],
     [['new-root/runner.js'],full],
@@ -45,10 +45,10 @@ test('real PR merge-base vs push range, cross-package rename, delete, unseen bas
   mkdirSync(dirname(join(cwd,to)),{recursive:true});renameSync(join(cwd,from),join(cwd,to));const head=commit('moved');
   git('switch','-q','main');put('package-lock.json','{}');const diverged=commit('base moves on');
   const pr=(base,head)=>enabled(eventImpact('pull_request',{pull_request:{base:{sha:base},head:{sha:head}}},cwd).impact);
-  assert.deepEqual(pr(diverged,head),['integration','mcp','workbench'],'rename checks both ends; base-only lockfile not part of PR');
+  assert.deepEqual(pr(diverged,head),['integration','mcp','mcp_browser','workbench'],'rename checks both ends; base-only lockfile not part of PR');
   assert.deepEqual(enabled(eventImpact('push',{before:diverged,after:head},cwd).impact),full,'push uses direct diff');
   git('switch','-q','head');rmSync(join(cwd,to));const after=commit('deleted');
-  assert.deepEqual(enabled(eventImpact('push',{before:head,after},cwd).impact),['workbench']);
+  assert.deepEqual(enabled(eventImpact('push',{before:head,after},cwd).impact),['integration','workbench']);
   assert.deepEqual(pr('1'.repeat(40),head),full);
   assert.deepEqual(enabled(eventImpact('push',{before:'0'.repeat(40),after:base},cwd).impact),full);
   assert.deepEqual(enabled(eventImpact('workflow_dispatch',{},cwd).impact),full);

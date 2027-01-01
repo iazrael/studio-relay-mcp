@@ -1,84 +1,82 @@
-// Lightweight architecture guard, not a security sandbox. The VM only parses
-// module declarations; it never links/evaluates user code or starts either service.
+// Architecture guard only: parse module declarations without linking/evaluating
+// their code. Neither service, CLI nor its test fixtures may use sibling code.
 import {readFileSync,readdirSync} from 'node:fs';
 import {dirname,extname,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {SourceTextModule} from 'node:vm';
-import {classify} from './impact.mjs';
 
-const publicForWorkbench=new Set(['@studio-relay/mcp/contracts','@studio-relay/mcp/videokit']);
-function* sourceFiles(dir, base=dir) {
+function* sourceFiles(dir){
   for(const entry of readdirSync(dir,{withFileTypes:true})){
     const path=resolve(dir,entry.name);
     if(entry.isDirectory()){
-      if(entry.name==='node_modules'||entry.name==='dist'||entry.name==='coverage'||(dir===base && entry.name==='test')) continue;
-      yield* sourceFiles(path,base);
-    } else if(entry.isFile() && ['.js','.mjs','.cjs'].includes(extname(entry.name))) yield path;
+      if(['node_modules','dist','coverage','__pycache__'].includes(entry.name))continue;
+      yield* sourceFiles(path);
+    } else if(entry.isFile() && ['.js','.mjs','.cjs','.py'].includes(extname(entry.name)))yield path;
+    else if(entry.isSymbolicLink())throw Error(path+': source symlink cannot hide another package');
   }
 }
-const inside=(parent,file)=>{const p=relative(parent,file);return !p.startsWith('..'+sep)&&p!=='..'&&!p.startsWith(sep);};
-function imports(source,file) {
+const inside=(parent,file)=>{const p=relative(parent,file);return p!=='..'&&!p.startsWith('..'+sep)&&!p.startsWith(sep);};
+function imports(source,file,isTest){
+  if(extname(file)==='.py')return [];
   const parsed=new SourceTextModule(source,{identifier:file});
-  const requests=parsed.moduleRequests?.map(r=>r.specifier) ?? [...parsed.dependencySpecifiers];
-  // All lazy imports and resource resolutions here use plain string literals.
-  // Fail on computed ones so they cannot hide a new cross-workspace dependency.
+  const requests=parsed.moduleRequests?.map(r=>r.specifier)??[...parsed.dependencySpecifiers];
   for(const m of source.matchAll(/(?<![\w$.])(?:import(?:\s*\.\s*meta\s*\.\s*resolve)?|require)\s*\(\s*/g)){
     const arg=/^(['"])([^'"\\\r\n]+)\1\s*[,)]/.exec(source.slice(m.index+m[0].length));
-    if(!arg)throw Error(file+': computed/non-literal module import: use a literal or extend the architecture guard');
+    if(!arg){
+      // Tests also emit helper scripts/worker source as template strings.
+      // Their literal paths are inspected below; production computed imports
+      // remain prohibited because their target cannot be statically checked.
+      if(!isTest)throw Error(file+': computed/non-literal module import');
+      continue;
+    }
     requests.push(arg[2]);
   }
   return requests;
 }
-function manifestDependencies(pkg) {
-  return Object.keys({...pkg.dependencies,...pkg.optionalDependencies,...pkg.peerDependencies});
+function manifestDependencies(pkg){
+  return Object.keys({...pkg.dependencies,...pkg.devDependencies,...pkg.optionalDependencies,...pkg.peerDependencies,
+    ...Object.fromEntries((pkg.bundleDependencies??pkg.bundledDependencies??[]).map(x=>[x,true]))});
 }
-export function auditBoundaries(root) {
+export function auditBoundaries(root){
   const owners=['mcp','workbench'];
-  const roots=Object.fromEntries(owners.map(owner=>[owner,resolve(root,'packages',owner)]));
-  const manifest=Object.fromEntries(owners.map(owner=>[owner,JSON.parse(readFileSync(resolve(roots[owner],'package.json'),'utf8'))]));
-  const mcp=manifest.mcp;
-  if(manifestDependencies(mcp).includes(manifest.workbench.name)) throw Error('MCP declares a reverse dependency on workbench');
-  const deps=new Map();
-  for(const owner of owners) {
-    const dir=roots[owner];
-    for(const file of sourceFiles(dir)) {
-      const local=[];
-      for(const spec of imports(readFileSync(file,'utf8'),file)){
+  const roots=Object.fromEntries(owners.map(o=>[o,resolve(root,'packages',o)]));
+  const manifest=Object.fromEntries(owners.map(o=>[o,JSON.parse(readFileSync(resolve(roots[o],'package.json'),'utf8'))]));
+  let modules=0;
+  for(const owner of owners){
+    const other=owner==='mcp'?'workbench':'mcp',dir=roots[owner],sibling=roots[other],name=manifest[other].name;
+    if(manifestDependencies(manifest[owner]).some(dep=>dep===name||dep.startsWith(name+'/')))
+      throw Error(owner+' declares a dependency on '+other);
+    const dependencyValues=Object.values({...manifest[owner].dependencies,...manifest[owner].devDependencies,...manifest[owner].optionalDependencies,...manifest[owner].peerDependencies});
+    if(dependencyValues.some(value=>typeof value==='string' && /^(?:file:|link:|workspace:)/.test(value)))
+      throw Error(owner+': local package dependency may bypass service boundary');
+    for(const file of sourceFiles(dir)){
+      modules++;
+      const source=readFileSync(file,'utf8'),isTest=inside(resolve(dir,'test'),file);
+      // Import declarations and literal dynamic imports (including require
+      // calls). Browser tests may import an HTTP-root-relative static module.
+      for(const spec of imports(source,file,isTest)){
+        if(spec===name||spec.startsWith(name+'/'))throw Error(file+': imports sibling package '+spec);
         if(spec.startsWith('.')){
           const target=resolve(dirname(file),spec);
-          if(!inside(dir,target)) throw Error(file+': relative import crosses package boundary: '+spec);
-          local.push(target);continue;
-        }
-        if(spec.startsWith('file:')||spec.startsWith('/')||spec.startsWith('#'))
-          throw Error(file+': absolute/alias import bypasses package boundary: '+spec);
-        if(owner==='mcp' && (spec===manifest.workbench.name||spec.startsWith(manifest.workbench.name+'/')))
-          throw Error(file+': MCP cannot import workbench: '+spec);
-        if(owner==='workbench' && (spec===mcp.name||spec.startsWith(mcp.name+'/'))){
-          if(!publicForWorkbench.has(spec)||!Object.hasOwn(mcp.exports,'.'+spec.slice(mcp.name.length)))
-            throw Error(file+': workbench must use a public data/media contract: '+spec);
-        }
+          if(!inside(dir,target))throw Error(file+': relative import leaves package '+spec);
+        }else if(spec.startsWith('file:')||spec.startsWith('#')||(spec.startsWith('/')&&!isTest))
+          throw Error(file+': absolute/alias import bypasses package boundary '+spec);
       }
-      deps.set(file,local);
+      // Catch direct paths to sibling code even when passed to new URL,
+      // spawn, execFile, readFile or a Python module rather than imported.
+      const direct=new RegExp('(?:^|[/\\\\])(?:packages[/\\\\])?'+other+'[/\\\\]');
+      for(const match of source.matchAll(/(['"`])([^'"`\r\n]+)\1/g)){
+        const value=match[2];
+        if(value===name||value.startsWith(name+'/')||(!/^[a-z]+:\/\//i.test(value)&&direct.test(value)))
+          throw Error(file+': references sibling package path '+value);
+        if(value.startsWith('.')&&inside(sibling,resolve(dirname(file),value)))
+          throw Error(file+': references sibling relative path '+value);
+      }
     }
   }
-  // Shared entrypoints and their internal helpers affect both sides. Catch
-  // future transitive helper additions instead of silently under-testing them.
-  const visited=new Set();
-  const visit=p=>{
-    if(visited.has(p)) return;
-    visited.add(p);
-    const key=relative(root,p).split(sep).join('/');
-    const scope=classify([key]);
-    if(!scope.mcp || !scope.workbench || !scope.integration)throw Error(key+': shared dependency is missing from CI impact rules');
-    for(const d of deps.get(p)??[])visit(d);
-  };
-  for(const pub of ['./contracts','./workbench-port']) {
-    if(typeof mcp.exports?.[pub]!=='string')throw Error('Missing MCP public entrypoint '+pub);
-    visit(resolve(roots.mcp,mcp.exports[pub]));
-  }
-  return {modules:deps.size,sharedModules:visited.size};
+  return {modules};
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {modules,sharedModules}=auditBoundaries(resolve(dirname(fileURLToPath(import.meta.url)),'../..'));
-  console.log('Package boundaries verified: '+modules+' modules; '+sharedModules+' shared inputs checked against CI.');
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const {modules}=auditBoundaries(resolve(dirname(fileURLToPath(import.meta.url)),'../..'));
+  console.log('Independent package boundaries verified: '+modules+' source and test files.');
 }
