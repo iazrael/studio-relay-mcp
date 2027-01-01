@@ -2,7 +2,7 @@
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const judgment=r=>r.status==='approved'?'通过':'需修改';
 const displayTime=n=>Number(n).toFixed(2)+' 秒';
-export function createShotReview(host,{projectId,api,getContext}){
+export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}}){
   const url='/api/projects/'+encodeURIComponent(projectId)+'/reviews';
   let context=null,epoch=0,view=null,pending=false,closed=false,cleanup=()=>{},repaint=()=>{};
   let aId=null,bId=null,reviewSide='A';
@@ -153,6 +153,8 @@ export function createShotReview(host,{projectId,api,getContext}){
       catch(err){if(seq===epoch)message.textContent=err.message;return;}
       finally{pending=false;repaint();}
       if(seq===epoch)await refresh();
+      // A committed review invalidates project readiness even when the draft revision is unchanged.
+      try{await onChanged();}catch{/* downstream read refresh must not misreport a committed review */}
     }
     approved.onclick=()=>submit('approved');changes.onclick=()=>submit('changes');
     actions.append(approved,changes);form.append(targetLabel,note,markLabel,actions,message);content.append(form);

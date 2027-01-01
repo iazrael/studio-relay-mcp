@@ -74,7 +74,8 @@ ui('mobile Chromium compares real clips at one time and records review without a
     const host=document.createElement('section');host.id='qa-review';document.body.replaceChildren(host);
     const context={shotId:'s1',revision:1,canWrite:true};
     const api=async(url,opts)=>{const r=await fetch(url,opts),b=await r.json();if(!r.ok)throw Error(b.error);return b;};
-    createShotReview(host,{projectId:project,api,getContext:()=>context}).update(context);
+    window.reviewChanged=0;
+    createShotReview(host,{projectId:project,api,getContext:()=>context,onChanged:()=>{window.reviewChanged++;}}).update(context);
   },project);
   await page.locator('#qa-review summary').first().click();
   await page.getByLabel('A 候选',{exact:true}).waitFor();
@@ -107,6 +108,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.getByRole('button',{name:'需修改',exact:true}).click();
   assert.match(await page.locator('.sb-review__message').innerText(),/请填写/);
   assert.equal((await get('/reviews')).history.length,0);
+  assert.equal(await page.evaluate(()=>window.reviewChanged),0);
   await page.getByLabel('审片备注').fill('左边太暗');
   await page.getByLabel('记录当前时间点').check();
   await slider.evaluate(n=>{n.value='1.4';n.dispatchEvent(new Event('input'));});
@@ -133,6 +135,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.match(await page.locator('.sb-review__entry').innerText(),/左边太暗/);
   const record=(await get('/reviews')).history[0];
   assert.equal(record.candidateId,'B');assert.equal(record.time,.8);
+  await page.waitForFunction(()=>window.reviewChanged===1);
   assert.equal((await get('/storyboard-draft')).draft.shots[0].adoptedCandidate,undefined);
   // Another tab saved a different shot input while this panel was open.
   doc.shots[0].prompt='另一个页面更改';
@@ -142,5 +145,6 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.locator('.sb-review__message').filter({hasText:'草稿版本或来源已改变'}).waitFor();
   assert.equal(await page.getByLabel('审片备注').inputValue(),'旧页面尚有备注');
   assert.equal((await get('/reviews')).history.length,1);
+  assert.equal(await page.evaluate(()=>window.reviewChanged),1);
 
 });
