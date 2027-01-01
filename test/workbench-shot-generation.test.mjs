@@ -12,7 +12,7 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   const temp=await realpath(await mkdtemp(join(tmpdir(),'relay-generation-')));t.after(()=>rm(temp,{recursive:true,force:true}));
   const root=join(temp,'projects'),studio=join(temp,'studio'),project='第11期-本地生成',dir=join(root,project,'制作');
   await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
-  const shot={id:'s1',source:'assets/frame.jpg',start:0,end:4,flow:{prompt:'自然光下江南院落',model:'Veo 3.1 - Lite',aspect_ratio:'9:16',duration_seconds:4,start_frame:'assets/frame.jpg'}};
+  const shot={id:'s1',source:'assets/frame.jpg',start:0,end:4,flow:{prompt:'自然光下江南院落',model:' Veo 3.1 - Lite ',aspect_ratio:'9:16',duration_seconds:4,start_frame:'assets/frame.jpg'}};
   const jpg=await readFile(new URL('../examples/demo/jiangnan-portrait.jpg',import.meta.url));await writeFile(join(dir,'assets/frame.jpg'),jpg);
   const original=Buffer.from(JSON.stringify({shots:[shot]}));await writeFile(join(dir,'project.json'),original);await writeFile(join(dir,'draft.json'),original);
   const rows=new Map();let submits=0,attached=true;
@@ -22,7 +22,7 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   const get=async url=>await(await fetch(url)).json(),post=(body,originHeader=origin)=>fetch(generation,{method:'POST',headers:{origin:originHeader,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const before=await get(draft);assert.equal((await get(generation)).preview,null);
   assert.equal((await fetch(draft,{method:'PUT',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({baseRevision:0,sources:before.sources,doc:{projectId:project,shots:before.storyboard.shots,warnings:[]}})})).status,200);
-  const preview=(await get(generation)).preview;assert.ok(preview);assert.equal(preview.frames.start_frame.sha256,hash(jpg));
+  const preview=(await get(generation)).preview;assert.ok(preview);assert.equal(preview.model,'Veo 3.1 - Lite');assert.equal(preview.frames.start_frame.sha256,hash(jpg));
   assert.equal((await post({action:'submit',confirmed:false,digest:preview.digest})).status,400);assert.equal((await post({action:'submit',confirmed:true,digest:'a'.repeat(64)})).status,409);assert.equal(submits,0);
   attached=false;assert.equal((await post({action:'submit',confirmed:true,digest:preview.digest})).status,503);attached=true;
   const browser=await chromium.launch(process.env.STUDIO_CHROMIUM?{executablePath:process.env.STUDIO_CHROMIUM}:{});t.after(()=>browser.close());

@@ -45,11 +45,12 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings}){
   // Do not invent a model, frame role or ratio; take them from the explicit project setup.
   const raw={prompt:shot.prompt,model:flow.model,aspect_ratio:flow.aspect_ratio,duration_seconds:shot.duration,...(flow.resolution?{resolution:flow.resolution}:{}),...Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,v.name])),track_result:true};
   if(!live(queue))throw new GenerationError('执行服务未连接，当前只能查看。');
-  const plan=flowPlan(queue.config,'flow_video',raw);
+  const {request_id:_,...normalized}=flowInput.parse({request_id:'validation',...raw});
+  const plan=flowPlan(queue.config,'flow_video',normalized);
   if(plan.flowUi!=='google-flow')throw new GenerationError('只支持已校准的原生 Flow 视频。');
-  const inputs={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,args:raw,frames:Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,{source:v.source,sha256:v.sha256}])),flowProject:plan.newUrl};
+  const inputs={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,args:normalized,frames:Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,{source:v.source,sha256:v.sha256}])),flowProject:plan.newUrl};
   const inputDigest=digest(inputs),confirmation=digest({rootReal,inputDigest});
-  const args=flowInput.parse({request_id:'wb-flow-'+confirmation,...raw});
+  const args=flowInput.parse({request_id:'wb-flow-'+confirmation,...normalized});
   return {inputs,args,frames,digest:confirmation,inputDigest,revision:snapshot.version,settings};
 }
 function jobFor(queue,record){
