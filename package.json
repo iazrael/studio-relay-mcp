@@ -31,5 +31,14 @@
   },
   "workspaces": [
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "playwright": "1.57.0",
+    "pngjs": "7.0.0"
+  },
+  "dependencies": {
+    "@studio-relay/mcp": "0.2.0",
+    "@studio-relay/workbench": "0.2.0"
+  }
 }
