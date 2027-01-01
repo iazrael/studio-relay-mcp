@@ -109,6 +109,7 @@ async function matrix(label,container){
    const v=visualViewport;
    return {expected:{width,height},root:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,inner:[innerWidth,innerHeight],visual:[v.width,v.height,v.scale],bounds:rect(e).toJSON(),controls};
   },{width,height});
+  assert.ok(validation.bounds.left>=-1&&validation.bounds.right<=width+1&&validation.bounds.top>=-1&&validation.bounds.bottom<=height+1,JSON.stringify(validation));
   assert.ok(Math.abs(validation.inner[0]-width)<=1&&Math.abs(validation.inner[1]-height)<=1&&validation.scroll<=validation.root+1&&Math.abs(validation.visual[2]-1)<.005,JSON.stringify(validation));
   if(width<1000){assert.ok(validation.controls.every(c=>c.name&&c.width>=43.5&&c.height>=43.5),JSON.stringify(validation));}
   report.visual.push({label,...validation});await snap(label+'-'+width);
@@ -131,7 +132,9 @@ async function renderProof(){
 async function firstPanel(shot,viaPrepare=false){
  if(viaPrepare){await back();await tap('准备画面');await page.locator('#bind-source-dialog').waitFor();}
  else {await select(shot);await page.locator('#bind-source').tap();}
- const dialog=page.locator('#bind-source-dialog');await tap('生成首帧',dialog);
+ const dialog=page.locator('#bind-source-dialog');
+ assert.equal(await page.evaluate(()=>document.body.dataset.view),'detail');assert.equal(await page.locator('.sb-list').isVisible(),false,'mobile detail must not also render list');
+ await tap('生成首帧',dialog);
  const panel=dialog.locator('.first-frame-panel');await panel.waitFor();await page.waitForFunction(()=>document.querySelector('.first-frame-panel')?.getAttribute('aria-busy')==='false');return {panel,dialog};
 }
 async function freeze(panel,prompt,ref){
@@ -228,6 +231,14 @@ try{
   const flow=await get(flowPath(shots[2])+'?'+new URLSearchParams({model:'Veo 3.1 - Lite',aspectRatio:'9:16',startFrame:asset.source}));
   assert.ok(flow.body.preview,JSON.stringify(flow));assert.equal(flowCalls().length,0);
   await snap('first-frame-bound');
+  // The already-bound verified picture remains a visible current source,
+  // but another shot cannot adopt that receipt through the generic picker.
+  await select(shots[2]);await page.locator('#bind-source').tap();let picker=page.locator('#bind-source-dialog');
+  await picker.getByRole('button',{name:asset.name,exact:true}).waitFor();await closeBinding();
+  await select(shots[0]);await page.locator('#bind-source').tap();picker=page.locator('#bind-source-dialog');
+  await picker.getByRole('button',{name:basename(media.blue),exact:true}).waitFor();
+  assert.equal(await picker.getByRole('button',{name:asset.name,exact:true}).count(),0,'another shot cannot adopt first-frame receipt');
+  await closeBinding();
  });
  await step('Old connected picture remains; original Flow identity/parameters and pending protection',async()=>{
   const disk=await readDraft(),path=flowPath(shots[1]),settings={model:'Veo 3.1 - Lite',aspectRatio:'9:16',startFrame:oldFrame.source,endFrame:'assets/'+basename(independentTail)};
@@ -267,6 +278,8 @@ try{
   const {asset,card}=await collectUI(panel,path,next.body.preview.requestId,drawB);
   assert.equal((await readDraft()).draft.shots[1].source,oldFrame.source);assert.deepEqual((await readDraft()).draft.shots[1],old.draft.shots[1]);
   await panel.locator('.first-frame-current img').waitFor();
+  assert.equal(await panel.locator('.first-frame-record').first().getAttribute('data-request-id'),next.body.preview.requestId,'newest usable image must precede blocked history');
+
   assert.ok(await panel.locator('.first-frame-result img').count()>0);
   await snap('old-source-and-new-jpeg');
   await tap('用作首帧',card);await dialog.waitFor({state:'hidden'});
@@ -288,7 +301,12 @@ try{
   const before=await readDraft();await select(shots[0]);await page.locator('#f-narration').fill('视频旁白新版本');const saved=await save();assert.equal(saved.shots[0].source,before.draft.shots[0].source);
   completeDraw(pv.preview.requestId,drawA);const {panel,dialog}=await firstPanel(shots[0]);const {asset,card}=await collectUI(panel,path,pv.preview.requestId,drawA);
   assert.ok(asset);await card.locator('.first-frame-history').waitFor();assert.equal(await card.getByRole('button',{name:/用作首帧|使用历史首帧/}).count(),0);assert.ok(await card.getByRole('button',{name:'历史候选 · 不可绑定',exact:true}).isDisabled());
-  assert.equal((await readDraft()).draft.shots[0].source,before.draft.shots[0].source);await closeBinding();
+  assert.equal((await readDraft()).draft.shots[0].source,before.draft.shots[0].source);
+  // History is not an ordinary binding choice either; selecting an existing
+  // image must not bypass the generated-frame/current-revision boundary.
+  await tap('选择素材',dialog);
+  assert.equal(await dialog.getByRole('button',{name:asset.name,exact:true}).count(),0);
+  await closeBinding();
  });
  await step('Uncertain submit persists across process restart and never auto-retries; explicit abandonment only',async()=>{
   const path=firstPath(shots[0]),settings={prompt:'模拟原号返回不明',referenceIds:[]},p=await pausedPreview(path,settings);assert.ok(p.preview);
