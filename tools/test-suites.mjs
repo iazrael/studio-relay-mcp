@@ -22,7 +22,7 @@ const unit=[
  'submit-interval','tab-mcp','tab-slots','workbench-actions','workbench-ai-context','workbench-ai-storyboard',
  'workbench-ai','workbench-cloudcli-check','workbench-cloudcli','workbench-draft-concurrency',
  'workbench-draft','workbench-events','workbench-export-http','workbench-mcp','workbench-render-edits',
- 'workbench-shot-review','workbench-storyboard-edit','workbench-storyboard-integration',
+ 'workbench-shot-generation-memory','workbench-shot-review','workbench-storyboard-edit','workbench-storyboard-integration',
  'workbench-storyboard','workbench-tasks','workbench-timeline','workbench',
 ];
 const suites={unit,workbench,media,flow,video};
