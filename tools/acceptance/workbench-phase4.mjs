@@ -154,8 +154,25 @@ async function cleanRead(){
  assert.deepEqual(tree(projectDir),before,'GET must not create or mutate a project record');assert.equal(submitCalls,spent);return {readiness:a.body,reviews:b.body};
 }
 async function backToShots(){
- const close=page.locator('.timeline-close');if(await close.isVisible())await close.click();
- if(await page.locator('#back-to-list').isVisible())await page.locator('#back-to-list').click();
+ // The initial HTML contains a return button before the responsive stylesheet
+ // or project snapshot is loaded. Wait for the rendered list (empty or filled)
+ // before deciding which navigation action a user would actually see.
+ await page.locator('#shot-list > li').first().waitFor({state:'attached'});
+ const timeline=page.locator('#timeline');
+ if(await timeline.isVisible()){
+  await page.locator('.timeline-close').click();
+  await timeline.waitFor({state:'hidden'});
+ }
+ const {compact,view}=await page.evaluate(()=>({compact:matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)').matches,view:document.body.dataset.view}));
+ if(compact){
+  assert.ok(view==='list'||view==='detail','unexpected mobile workspace state: '+view);
+  if(view==='detail'){
+   await page.locator('#back-to-list').click();
+   await page.waitForFunction(()=>document.body.dataset.view==='list');
+  }
+  assert.equal(await page.locator('.sb-detail').isVisible(),false,'mobile return must hide the detail');
+ }
+ await page.locator('.sb-list').waitFor({state:'visible'});
 }
 async function selectShot(shot){await backToShots();await page.locator('#shot-list button[data-id="'+shot+'"]').click();}
 async function preparePlan(){
@@ -233,7 +250,11 @@ try{
   await page.goto(origin+'/');await page.getByRole('button',{name:id,exact:true}).click();
   const chooser=page.waitForEvent('filechooser');await page.locator('#import-assets').click();await(await chooser).setFiles([media.red,media.blue,media.green]);
   for(const p of [media.red,media.blue,media.green]){const n='assets/'+basename(p);await page.locator('.card').filter({hasText:basename(p)}).waitFor();originals.set(n,fileSha(join(projectDir,n)));assert.equal(originals.get(n),fileSha(p));}
-  await page.locator('#storyboard-link').click();await bind(shots[0],basename(media.red),true);await bind(shots[2],basename(media.green));let d=await save();
+  await page.locator('#storyboard-link').click();
+  await page.locator('#shot-list button[data-id]').first().waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-view'),'list','fresh project navigation starts on the shot list');
+  assert.equal(await page.locator('#back-to-list').isVisible(),false,'fresh project list needs no return action');
+  await bind(shots[0],basename(media.red),true);await bind(shots[2],basename(media.green));let d=await save();
   assert.equal(d.shots[1].source,null);assert.equal(d.shots[2].source,'assets/'+basename(media.green));
   await openTimeline();assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'12');
   for(const path of ['/renders/preflight','/renders','/export']){const r=await request(apiBase+path,{baseRevision:revision,preset:'standard'});assert.ok(r.status>=400,'missing source accepted: '+path);}
