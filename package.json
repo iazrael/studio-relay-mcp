@@ -10,8 +10,13 @@
   "scripts": {
     "start": "node src/server.mjs",
     "setup": "node src/setup.mjs",
-    "test": "node --test test/*.test.mjs",
-    "test:workbench-acceptance": "node tools/acceptance/workbench.mjs"
+    "test": "node tools/test-suites.mjs unit",
+    "test:workbench-acceptance": "node tools/test-suites.mjs acceptance",
+    "test:workbench": "node tools/test-suites.mjs workbench",
+    "test:workbench-media": "node tools/test-suites.mjs media",
+    "test:flow-browser": "node tools/test-suites.mjs flow",
+    "test:video": "node tools/test-suites.mjs video",
+    "test:all": "node tools/test-suites.mjs all"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",

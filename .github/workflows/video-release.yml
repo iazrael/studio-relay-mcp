@@ -1,0 +1,45 @@
+name: Native video and release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/videokit.py'
+      - 'tools/*.py'
+      - 'tools/*release*'
+      - 'tools/*delivery*'
+      - 'test/*_test.py'
+      - 'test/video.test.mjs'
+      - 'tools/test-suites.mjs'
+      - 'package*.json'
+      - '.github/workflows/video-release.yml'
+  pull_request:
+    paths:
+      - 'tools/videokit.py'
+      - 'tools/*.py'
+      - 'tools/*release*'
+      - 'tools/*delivery*'
+      - 'test/*_test.py'
+      - 'test/video.test.mjs'
+      - 'tools/test-suites.mjs'
+      - 'package*.json'
+      - '.github/workflows/video-release.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  video-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - run: python -m pip install 'Pillow>=10,<14'
+      - run: PYTHONPATH=tools python -m unittest discover -s test -p '*_test.py' -v
+      - run: npm run test:video

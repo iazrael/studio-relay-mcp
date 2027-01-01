@@ -1,4 +1,5 @@
-import {test} from 'node:test';
+import {testFor} from './suite-profile.mjs';
+const test=testFor('unit'), integrationTest=testFor('media');
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {existsSync} from 'node:fs';
@@ -31,7 +32,7 @@ const art=color=>{const img=new PNG({width:108,height:192});for(let p=0;p<img.da
 const ff=process.env.FFMPEG??(existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
 const hasKit=spawnSync('python3',['-V']).status===0 && spawnSync('ffprobe',['-version']).status===0 && (spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'').includes(' ass ');
 const frame=(file,n)=>execFileSync(ff,['-v','error','-i',file,'-vf',`select=eq(n\\,${n}),crop=16:16:100:200,scale=1:1`,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1']);
-test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字幕与最后一帧', {timeout:90000,skip:!hasKit&&'requires python3, ffprobe and FFmpeg with libass'},async t=>{
+integrationTest('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字幕与最后一帧', {timeout:90000,skip:!hasKit&&'requires python3, ffprobe and FFmpeg with libass'},async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-time-edits-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const projectId='第1期-测试',base=join(root,projectId,'制作'),assets=join(base,'assets');
   await mkdir(assets,{recursive:true});
@@ -72,7 +73,7 @@ test('project-only 降级预览/渲染复用同一段源时间；旧整镜字幕
   assert.match(preview.notes[0],/绝对时间/);
 });
 
-test('视频裁剪实际读取源入点；延后的配音保持音高、前后静音', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
+integrationTest('视频裁剪实际读取源入点；延后的配音保持音高、前后静音', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-cut-clock-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const projectId='第2期-声画时钟',base=join(root,projectId,'制作'),assets=join(base,'assets');
   await mkdir(assets,{recursive:true});

@@ -1,4 +1,5 @@
-import {test} from 'node:test';
+import {testFor} from './suite-profile.mjs';
+const test=testFor('unit'), integrationTest=testFor('workbench');
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,writeFile,symlink,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -61,7 +62,7 @@ test('candidate adoption requires unique same-shot binding and local media; lock
   assert.equal((await put({doc:disk.doc,baseRevision:0,sources:snap.sources})).status,409);
   assert.equal((await get()).version,1);
 });
-test('editor adopts real candidate with an unsaved duration, restores original, picks project reference and persists safely',async t=>{
+integrationTest('editor adopts real candidate with an unsaved duration, restores original, picks project reference and persists safely',async t=>{
   const {origin,url,get,dir,files}=await fixture(t);
   const browser=await chromium.launch(process.env.STUDIO_CHROMIUM?{executablePath:process.env.STUDIO_CHROMIUM}:{});t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:1200,height:670}});page.setDefaultTimeout(6000);
@@ -124,7 +125,7 @@ test('v1 migration preserves exact older user draft and refuses differing or sym
   await writeFile(path,await readFile(backup));const restored=await get();
   assert.equal(restored.version,1);assert.equal(restored.draft.shots[0].narration,'保留这一版的手写旁白');assert.equal(restored.draft.shots[2].adoptedCandidate,undefined);
 });
-test('official sync-video-ids snapshot + actual receipt digests expose both attempts to an existing v1 draft',async t=>{
+integrationTest('official sync-video-ids snapshot + actual receipt digests expose both attempts to an existing v1 draft',async t=>{
   const {createHash}=await import('node:crypto'),{syncVideoIds}=await import('../tools/production.mjs');
   const {execFileSync}=await import('node:child_process');
   const {get,put,dir,origin,url}=await fixture(t), old='ep01-video-s3-a01', next='ep01-video-s3-a02';

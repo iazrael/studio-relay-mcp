@@ -186,6 +186,8 @@ export async function launchFixture(root) {
     ...(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{})
   });
   await context.exposeBinding('recordClick',(_source,data)=>appendFile(join(root,'clicks.jsonl'),JSON.stringify(data)+'\n'));
+  // No fallback to the internet if a local HTML fixture navigates off-origin.
+  await context.route('**/*',route=>route.abort());
   await context.route(origin+'/**',async route=>{
     const url=new URL(route.request().url());
     if (!route.request().isNavigationRequest()) return route.abort();

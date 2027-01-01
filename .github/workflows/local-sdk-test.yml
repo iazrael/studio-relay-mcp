@@ -1,10 +1,13 @@
-name: Local MCP SDK tests
-on: [push]
+name: Deterministic MCP and workbench contracts
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
-    # Use the same distro supported by the pinned Playwright version.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -12,19 +15,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - run: python -m pip install 'Pillow>=10,<14'
+      # No Chromium, FFmpeg, production accounts or remote generation.
       - run: npm test
-      - run: npm run test:workbench-acceptance
-  flow-browser:
-    # Match the Ubuntu release supported by the pinned Playwright version.
+  workbench-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,28 +28,32 @@ jobs:
           node-version: '24'
       - run: npm install --ignore-scripts
       - run: npx playwright install --with-deps chromium
-      - run: node --test test/flow-browser.test.mjs
-        env:
-          FLOW_BROWSER_TEST: '1'
-      - run: node --test test/tab-cdp.test.mjs
-        env:
-          STUDIO_SLOT_CDP_TEST: '1'
-      - run: node --test --test-name-pattern='^Neon High' test/e2e.test.mjs
-        env:
-          TEST_BROWSER: '1'
-  video-release:
+      # Candidate receipt test generates short local MP4 files.
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm run test:workbench
+  workbench-media:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: npm install --ignore-scripts
+      - run: npx playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
       - run: python -m pip install 'Pillow>=10,<14'
-      - run: PYTHONPATH=tools python -m unittest discover -s test -p '*_test.py' -v
-      - run: node --test test/video.test.mjs
+      - run: npm run test:workbench-media
+      - run: mkdir -p "$RUNNER_TEMP/workbench-evidence"
+      - run: npm run test:workbench-acceptance
+        env:
+          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workbench-acceptance
+          path: ${{ runner.temp }}/workbench-evidence
+          if-no-files-found: ignore
