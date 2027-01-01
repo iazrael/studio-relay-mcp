@@ -156,18 +156,23 @@ integrationTest('真实保存与解码：字幕切点/样式、同源多轨增�
   const result=res.result??res,file=join(root,id,result.file),dir=join(root,id,result.directory);
   const receipt=JSON.parse(await readFile(join(dir,'edit.json'),'utf8'));
   assert.deepEqual(receipt.inputs.filter(x=>x.track).map(x=>x.clip_id),['v','b','e']);
-  const pcm=execFileSync(ff,['-v','error','-i',file,'-vn','-ac','1','-ar','8000','-f','s16le','pipe:1']);
-  function amp(t,hz){let a=0,b=0;const N=320;for(let i=0;i<N;i++){const x=pcm.readInt16LE((Math.round(t*8000)+i)*2),angle=2*Math.PI*i*hz/8000;a+=x*Math.cos(angle);b+=x*Math.sin(angle);}return 2*Math.hypot(a,b)/N;}
-  const full=amp(.55,500),quiet=amp(2.15,500),db=20*Math.log10(quiet/full);
-  t.diagnostic('预览 3 s / 72 帧；500Hz 实测增益 '+db.toFixed(2)+' dB；淡入 / 稳态 / 淡出振幅 '+[.24,.36,.55,.95,1.12].map(t=>Math.round(amp(t,500))).join(' / '));
-  assert.ok(full>500&&Math.abs(db+6)<1,'实测设定 -6dB = '+db);
-  assert.ok(amp(.24,500)<amp(.36,500)&&amp(.36,500)<full&&amp(.95,500)>amp(1.12,500),'淡入/淡出没有变成硬切');
-  assert.ok(amp(.8,500)>500&&amp(.8,1000)>500,'跨角色的不同源窗同时可闻');
-  assert.ok(amp(.1,500)<20&&amp(1.83,1000)<20&&amp(2.15,1000)<20,'区间外或错位源窗不得有声');
-  const pixels=execFileSync(ff,['-v','error','-i',file,'-vf','scale=180:320,format=rgb24','-an','-f','rawvideo','pipe:1'],{maxBuffer:20e6});
-  const count=(frame,y1,y2)=>{let n=0;for(let y=y1;y<y2;y++)for(let x=45;x<135;x++){const off=(frame*180*320+y*180+x)*3;if(pixels[off]>160&&pixels[off+1]>130)n++;}return n;};
-  assert.ok(count(11,36,67)<3&&count(12,36,67)>8&&count(23,36,67)>8&&count(24,36,67)<3,'上位字幕按半开时间切换');
-  assert.ok(count(23,240,279)<3&&count(24,240,279)>5&&count(36,240,279)<3,'下位字幕恰在相邻切点出现、消失');
+  // Standard and preview should differ only in encoding resolution and frame cadence.
+  const standard=await exportTimeline(root,id,{revision:1,preset:'standard',doc:reload.draft,sources:reload.sources,audioHashes:reload.audioHashes});
+  for(const [preset,fps,film] of [['preview',24,file],['standard',30,join(root,id,standard.file)]]){
+    const pcm=execFileSync(ff,['-v','error','-i',film,'-vn','-ac','1','-ar','8000','-f','s16le','pipe:1']);
+    function amp(t,hz){let a=0,b=0;const N=320;for(let i=0;i<N;i++){const x=pcm.readInt16LE((Math.round(t*8000)+i)*2),angle=2*Math.PI*i*hz/8000;a+=x*Math.cos(angle);b+=x*Math.sin(angle);}return 2*Math.hypot(a,b)/N;}
+    const full=amp(.55,500),quiet=amp(2.15,500),db=20*Math.log10(quiet/full);
+    t.diagnostic(preset+' 3 s / '+(3*fps)+' 帧；500Hz 实测增益 '+db.toFixed(2)+' dB；淡入 / 稳态 / 淡出振幅 '+[.24,.36,.55,.95,1.12].map(t=>Math.round(amp(t,500))).join(' / '));
+    assert.ok(full>500&&Math.abs(db+6)<1,'实测设定 -6dB = '+db);
+    assert.ok(amp(.24,500)<amp(.36,500)&&amp(.36,500)<full&&amp(.95,500)>amp(1.12,500),'淡入/淡出没有变成硬切');
+    assert.ok(amp(.8,500)>500&&amp(.8,1000)>500,'跨角色的不同源窗同时可闻');
+    assert.ok(amp(.1,500)<20&&amp(1.83,1000)<20&&amp(2.15,1000)<20,'区间外或错位源窗不得有声');
+    const pixels=execFileSync(ff,['-v','error','-i',film,'-vf','scale=180:320,format=rgb24','-an','-f','rawvideo','pipe:1'],{maxBuffer:20e6});
+    const count=(frame,y1,y2)=>{let n=0;for(let y=y1;y<y2;y++)for(let x=45;x<135;x++){const off=(frame*180*320+y*180+x)*3;if(pixels[off]>160&&pixels[off+1]>130)n++;}return n;};
+    assert.equal(pixels.length,3*fps*180*320*3);
+    assert.ok(count(fps/2-1,36,67)<3&&count(fps/2,36,67)>8&&count(fps-1,36,67)>8&&count(fps,36,67)<3,'上位字幕按半开时间切换');
+    assert.ok(count(fps-1,240,279)<3&&count(fps,240,279)>5&&count(fps*1.5,240,279)<3,'下位字幕恰在相邻切点出现、消失');
+  }
   assert.equal(await readFile(join(base,'draft.json'),'utf8'),source);
   const originalOutput=await readFile(file);
   await writeFile(tone,'changed');
