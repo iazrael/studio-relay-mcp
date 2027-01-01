@@ -20,7 +20,7 @@ async function readPrivateConfig(path) {
   }
 }
 
-// 独立工作台只取这三个开关，不将密钥或其他字段导入进程环境。
+// 独立工作台只取工作台配置，不将密钥或其他字段导入进程环境。
 export async function workbenchSettings(path = config, env = process.env) {
   let local = {};
   try {
@@ -34,6 +34,7 @@ export async function workbenchSettings(path = config, env = process.env) {
   return {
     write: (local.STUDIO_WORKBENCH_WRITE ?? env.STUDIO_WORKBENCH_WRITE) === '1',
     cloudCLI: (local.STUDIO_WORKBENCH_CLOUDCLI ?? env.STUDIO_WORKBENCH_CLOUDCLI) === '1',
+    ...(local.STUDIO_WORKBENCH_IOS_ID ? {iosId: local.STUDIO_WORKBENCH_IOS_ID} : {}),
     lanAddress: local.STUDIO_WORKBENCH_LAN ?? env.STUDIO_WORKBENCH_LAN ?? '',
   };
 }

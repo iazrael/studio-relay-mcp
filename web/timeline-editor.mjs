@@ -1,3 +1,4 @@
+import {lightPreview,previewUrl} from './browser.mjs';
 import {ownGesture} from './timeline-authoring.mjs';
 // Native labelled controls remain accessible without a precise drag gesture.
 export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,notice=''}){
@@ -152,7 +153,13 @@ export function openRenderJobs(api,canExport){
             // Reuse the authenticated, immutable video URL. Load metadata only;
             // no autoplay, and no bandwidth spent on every historic version.
             const stage=node('div',undefined,'timeline-render-preview');
-            const video=node('video');video.muted=true;video.playsInline=true;video.preload='metadata';video.src=r.mediaUrl+'#t=0.1';video.setAttribute('aria-hidden','true');stage.append(video,link);card.append(stage);
+            const media=node(lightPreview()?'img':'video');
+            if(media.tagName==='IMG'){
+              media.alt='';media.src=previewUrl(r.mediaUrl,'thumb');
+            }else{
+              media.muted=true;media.playsInline=true;media.preload='metadata';media.src=r.mediaUrl+'#t=0.1';
+            }
+            media.setAttribute('aria-hidden','true');stage.append(media,link);card.append(stage);
           }else card.append(link);
         }
         if(r.report){const detail=node('details');detail.open=expanded.has(job.id);detail.append(node('summary','质检报告'),node('p',`${r.frames} 帧 / ${r.fps} fps · 完整解码 · ${r.report.reviewFrames} 个审片帧 · 响度 ${r.report.loudness} LUFS · 峰值 ${r.report.peak} dBFS`));

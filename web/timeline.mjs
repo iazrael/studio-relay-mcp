@@ -1,3 +1,4 @@
+import {previewUrl,lightPreview} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -487,7 +488,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         }
         const asset = kind === 'picture' && item.source ? assets.get(`制作/${item.source}`) : null;
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
-        if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
+        if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(lightPreview() || asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = previewUrl(asset.url,'thumb'); if (media.tagName === 'IMG') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
         clip.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && item.draftAdded && !item.source)clip.classList.add('timeline-clip--planned');
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
@@ -745,7 +746,7 @@ function createPlayer({onBlocked} = {}) {
       view.root.classList.add('timeline-preview--error');
     });
     node.hidden = true;
-    node.src = url;
+    node.src = previewUrl(url);
     return node;
   }
 

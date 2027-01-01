@@ -6,6 +6,9 @@
 
 'use strict';
 
+const lightPreview = !!document.querySelector('meta[name="light-preview"]');
+const previewUrl = (url, mode = 'proxy') => lightPreview ? url + '?preview=' + mode : url;
+
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -357,15 +360,15 @@ function buildCard(asset) {
   card.addEventListener('click', () => selectAsset(asset.id, card));
 
   const thumb = el('div', 'card__thumb');
-  if (asset.kind === 'image') {
+  if (asset.kind === 'image' || (lightPreview && asset.kind === 'video')) {
     const img = el('img');
-    img.src = asset.url;
+    img.src = previewUrl(asset.url, 'thumb');
     img.alt = '';
     img.loading = 'lazy';
     img.decoding = 'async';
     img.addEventListener('load', () => img.classList.add('is-loaded'));
     img.addEventListener('error', () => {
-      img.replaceWith(buildThumbFallback('image', '无法预览'));
+      img.replaceWith(buildThumbFallback(asset.kind, '无法预览'));
     });
     thumb.append(img);
   } else if (asset.kind === 'video') {
@@ -562,7 +565,7 @@ function updateOverview() {
   const assets = state.assets;
   const coverAsset = assets.find(asset => asset.kind === 'image');
   if (coverAsset) {
-    const img = el('img'); img.alt = ''; img.src = coverAsset.url;
+    const img = el('img'); img.alt = ''; img.src = previewUrl(coverAsset.url, 'thumb');
     img.addEventListener('error', () => img.remove(), { once: true }); cover.append(img);
   }
   const outputs = assets.filter(isOutput).length;
@@ -605,7 +608,25 @@ function renderPreview() {
   } else {
     const title = el('h2', 'preview__title');
     title.append(icon(KIND_ICON[asset.kind]), el('span', null, asset.name));
-    scroll.append(title, buildMediaStage(asset));
+    const stage = buildMediaStage(asset);
+    scroll.append(title, stage);
+    if (lightPreview && asset.kind !== 'audio') {
+      const toggle = el('button', 'btn compact-action', '查看原画');
+      toggle.type = 'button';
+      let original = false;
+      toggle.onclick = () => {
+        const media = stage.querySelector('img,video');
+        const time = media.currentTime;
+        original = !original;
+        stage.querySelector('.media-error')?.remove();
+        const actions = scroll.querySelector('.preview__actions') ?? bar.querySelector('.preview__actions');
+        if (actions) actions.hidden = false;
+        media.onloadedmetadata = time ? () => { media.currentTime = time; } : null;
+        media.src = original ? asset.url : previewUrl(asset.url);
+        toggle.textContent = original ? '切回轻量预览' : '查看原画';
+      };
+      scroll.append(toggle);
+    }
 
     if (asset.kind === 'image') {
       const actions = el('div', 'preview__actions');
@@ -651,13 +672,13 @@ function buildMediaStage(asset) {
   const stage = el('div', 'media-stage');
   if (asset.kind === 'image') {
     const img = el('img');
-    img.src = asset.url;
+    img.src = previewUrl(asset.url);
     img.alt = asset.name;
-    watchMediaError(img, stage, asset, () => { img.src = asset.url; });
+    watchMediaError(img, stage, asset, () => { img.src = img.src; });
     stage.append(img);
   } else if (asset.kind === 'video') {
     const video = el('video');
-    video.src = asset.url;
+    video.src = previewUrl(asset.url);
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;

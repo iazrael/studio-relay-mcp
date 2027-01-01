@@ -291,3 +291,27 @@ test('横屏触控用宽度排工具栏，旋转后放大入口不丢失',async(
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   }finally{await page.close();}
 });
+
+test('手机轻量预览用图片缩略图，代理失败仍可切回原画并放大', async t => {
+  const page = await browser.newPage({viewport:{width:393,height:852}});
+  t.after(()=>page.close());
+  page.setDefaultTimeout(6000);
+  await page.route(origin+'/',async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:(await response.text()).replace('<head>','<head><meta name="light-preview">')});
+  });
+  await page.route('**/media/*?preview=thumb', route=>route.fulfill({contentType:'image/png',body:PNG_1PX}));
+  await page.route('**/media/*?preview=proxy', route=>route.fulfill({status:503,body:'预览失败'}));
+  await page.goto(origin);
+  await page.locator('#project-list .project-item',{hasText:ISSUE_A}).click();
+  const thumb=page.locator('#stage .card',{hasText:'clip.mp4'}).locator('img');
+  assert.match(await thumb.getAttribute('src'),/preview=thumb$/);
+  await page.getByRole('button',{name:'pic.png'}).click();
+  await page.locator('.media-error').waitFor();
+  await page.getByRole('button',{name:'查看原画'}).click();
+  const image=page.locator('.media-stage img');
+  assert.doesNotMatch(await image.getAttribute('src'),/preview/);
+  await page.getByRole('button',{name:'放大查看'}).waitFor();
+  await page.getByRole('button',{name:'切回轻量预览'}).click();
+  await page.locator('.media-error').waitFor();
+});

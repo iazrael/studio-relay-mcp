@@ -350,3 +350,60 @@ test('局域网入口只接受同源请求，本机入口仍独立校验 Host', 
     assert.equal(status,403);
   }
 });
+
+test('Tailscale 只接受绑定的同账号 iOS 设备，地址或设备变化即拒绝', async () => {
+  const {tailnetPair,allowTailnet} = await import('../tools/workbench-tailnet.mjs');
+  const phone = {ID:'phone',OS:'iOS',UserID:1,TailscaleIPs:['100.64.0.2']};
+  const status = {BackendState:'Running',Self:{UserID:1,TailscaleIPs:['100.64.0.1']},Peer:{phone}};
+  const pair = {...tailnetPair(status, 'phone'),deviceId:'phone'};
+  const socket = {localAddress:pair.local,remoteAddress:pair.remote};
+  assert.equal(await allowTailnet(socket,pair,async()=>status),true);
+  assert.equal(await allowTailnet({...socket,remoteAddress:'100.64.0.3'},pair,async()=>status),false);
+  for (const change of [{UserID:2},{OS:'linux'},{Expired:true},{ID:'other'},{TailscaleIPs:['192.168.1.1']}]) {
+    assert.throws(()=>tailnetPair({...status,Peer:{phone:{...phone,...change}}},'phone'));
+  }
+  phone.TailscaleIPs=['100.64.0.4'];
+  assert.equal(await allowTailnet(socket,pair,async()=>status),false);
+});
+
+test('独立 Tailscale 入口验证设备、同源、只读与远程页面标记',async t=>{
+  const {Server}=await import('node:http');
+  const local='100.64.0.1', remote='100.64.0.2';
+  const status={BackendState:'Running',Self:{UserID:1,TailscaleIPs:[local]},
+    Peer:{phone:{ID:'phone',OS:'iOS',UserID:1,TailscaleIPs:[remote]}}};
+  let listener, peer=remote;
+  const listen=Server.prototype.listen;
+  // Route only the synthetic interface to a second ephemeral loopback listener.
+  t.mock.method(Server.prototype,'listen',function(port,address,callback){
+    if(address!==local)return listen.call(this,port,address,callback);
+    listener=this;
+    this.prependListener('connection',socket=>Object.defineProperties(socket,{
+      localAddress:{value:local},remoteAddress:{value:peer},
+    }));
+    return listen.call(this,0,'127.0.0.1',callback);
+  });
+  const saved=process.env.STUDIO_WORKBENCH_WRITE;
+  process.env.STUDIO_WORKBENCH_WRITE='0';
+  const wb=createWorkbench({port:0,iosId:'phone',tailnetStatus:async()=>status});
+  if(saved===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;
+  else process.env.STUDIO_WORKBENCH_WRITE=saved;
+  await wb.start();
+  t.after(()=>wb.close());
+  const port=listener.address().port, host=local+':'+port;
+  const get=(headers={},method='GET',path='/')=>new Promise((resolve,reject)=>{
+    request({host:'127.0.0.1',port,method,path,agent:false,headers:{host,...headers}},res=>{
+      let data='';
+      res.on('data',chunk=>data+=chunk);
+      res.on('end',()=>resolve({status:res.statusCode,data}));
+    }).on('error',reject).end();
+  });
+  assert.match((await get()).data,/light-preview/);
+  assert.doesNotMatch(await (await fetch('http://127.0.0.1:'+wb.server.address().port)).text(),/light-preview/);
+  assert.equal((await get({host:'localhost:'+port})).status,403);
+  assert.equal((await get({origin:'http://localhost:'+port})).status,403);
+  const denied=await get({origin:'http://'+host},'POST','/api/projects');
+  assert.equal(denied.status,403);
+  assert.match(denied.data,/只读/);
+  peer='100.64.0.3';
+  assert.equal((await get()).status,403);
+});

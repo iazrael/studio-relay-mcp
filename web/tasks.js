@@ -858,12 +858,14 @@ function buildMediaItem(item) {
   if (Number.isFinite(item.bytes)) head.append(el('span', 'media-item__bytes', formatBytes(item.bytes)));
   li.append(head);
   const body = el('div', 'media-item__body');
+  const light = document.querySelector('meta[name="light-preview"]') && ['image','video'].includes(item.kind);
+  const source = light ? item.url + '?preview=proxy' : item.url;
   if (item.kind === 'image') {
     const zoom = el('button', 'media-item__zoom');
     zoom.type = 'button';
     zoom.setAttribute('aria-label', `放大查看 ${item.name ?? '图片'}`);
     const img = el('img');
-    img.src = item.url;
+    img.src = source;
     img.alt = item.name ?? '';
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -872,7 +874,7 @@ function buildMediaItem(item) {
     body.append(zoom);
   } else if (item.kind === 'video') {
     const video = el('video');
-    video.src = item.url;
+    video.src = source;
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
@@ -889,6 +891,13 @@ function buildMediaItem(item) {
   }
   watchMediaError(body, item);
   li.append(body);
+  if (light) {
+    const link = el('a', 'btn compact-action', '查看原画');
+    link.href = item.url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    li.append(link);
+  }
   return li;
 }
 

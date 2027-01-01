@@ -1,7 +1,7 @@
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
-import {uid} from './browser.mjs';
+import {uid,lightPreview,previewUrl} from './browser.mjs';
 import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
 // - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
@@ -363,9 +363,9 @@ function markThumbMissing(thumb, label) {
 function shotThumbReal(shot) {
   const asset = assetOf(shot);
   if (!asset) return null;
-  if (asset.kind === 'image') {
+  if (asset.kind === 'image' || (lightPreview() && asset.kind === 'video')) {
     const img = document.createElement('img');
-    img.src = asset.url;
+    img.src = previewUrl(asset.url,'thumb');
     img.alt = '';
     img.loading = 'lazy';
     img.decoding = 'async';
@@ -1152,7 +1152,7 @@ function renderPicker() {
   for(const a of found.slice(0,48)){
     const b=el('button','sb-asset-choice'); b.type='button'; b.title=a.path;
     const id=a.path; b.disabled=state.refs.includes(id);
-    if(a.kind==='image'){const img=el('img');img.alt='';img.loading='lazy';img.src=a.url;b.append(img);}
+    if(a.kind==='image'){const img=el('img');img.alt='';img.loading='lazy';img.src=previewUrl(a.url,'thumb');b.append(img);}
     else b.append(el('span','sb-asset-type',a.kind==='video'?'▶ 视频':'♫ 音频'));
     b.append(el('strong',null,a.name),el('small',null,b.disabled?'已引用':a.path));
     b.onclick=()=>{if(state.saving||readOnlyNow()||currentShot()?.locked||state.refs.includes(id))return;state.refs.push(id);renderRefs();updateFormState();$('ref-dialog').close();};
@@ -1180,7 +1180,7 @@ function renderVersions(shot) {
     const media=el('div','sb-version__media');card.append(media);
     if(asset && ['image','video'].includes(asset.kind)){
       const node=el(asset.kind==='image'?'img':'video'); if(asset.kind==='video'){node.controls=true;node.playsInline=true;node.preload='metadata';}else node.alt=c.id??'原稿';
-      node.src=asset.url;media.append(node);
+      node.src=previewUrl(asset.url);media.append(node);
       node.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
     }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
     const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
@@ -1480,7 +1480,7 @@ function renderMediaReal(shot, media) {
   }
   if (asset.kind === 'image') {
     const img = document.createElement('img');
-    img.src = asset.url;
+    img.src = previewUrl(asset.url);
     img.alt = `分镜 ${shot.id} 的来源画面`;
     img.addEventListener('error', () => mediaDecodeFail(media));
     media.append(img);
@@ -1488,7 +1488,7 @@ function renderMediaReal(shot, media) {
   }
   if (asset.kind === 'video') {
     const video = document.createElement('video');
-    video.src = asset.url;
+    video.src = previewUrl(asset.url);
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;

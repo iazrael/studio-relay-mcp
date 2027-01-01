@@ -1,3 +1,4 @@
+import {lightPreview,previewUrl} from './browser.mjs';
 // Independent review panel. No mutation of draft, adoption, or render.
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const judgment=r=>r.status==='approved'?'通过':'需修改';
@@ -62,7 +63,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       heading.append(select);card.append(heading);
       const media=el('div',undefined,'sb-review__media');
       if(Number.isFinite(m.width)&&Number.isFinite(m.height)&&m.width>0&&m.height>0)media.style.setProperty('--review-aspect',m.width+' / '+m.height);
-      const n=el(m.kind==='image'?'img':'video');n.src=m.url;
+      const n=el(m.kind==='image'?'img':'video');n.src=previewUrl(m.url);
       if(m.kind==='video'){
         n.playsInline=true;n.muted=true;n.preload='metadata';players.push({video:n,m,side});
         n.onloadedmetadata=()=>seek(time);
@@ -86,6 +87,22 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       cards.dataset.visibleSide=visibleSide;content.append(switcher);
     }
     content.append(cards);
+    if(lightPreview()){
+      const quality=el('button','查看原画','btn compact-action');
+      quality.type='button';
+      let original=false;
+      quality.onclick=()=>{
+        pause();
+        original=!original;
+        cards.querySelectorAll('.sb-review__media img,.sb-review__media video').forEach((node,i)=>{
+          const source=sides[i].m.url;
+          node.src=original?source:previewUrl(source);
+        });
+        play.disabled=!players.length;
+        quality.textContent=original?'切回轻量预览':'查看原画';
+      };
+      content.append(quality);
+    }
     slider.max=String(Math.min(...sides.map(({m})=>m.sourceOut-m.sourceIn)));
     slider.value='0';slider.oninput=()=>{pause();seek(+slider.value);};
     function tick(now){

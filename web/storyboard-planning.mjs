@@ -1,4 +1,4 @@
-import {uid} from './browser.mjs';
+import {uid,previewUrl} from './browser.mjs';
 import {createFirstFramePanel} from './storyboard-first-frame.mjs';
 // A transient input surface: all durable content still belongs to doc.shots.
 const element=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
@@ -127,8 +127,8 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const list=element('details','planning-source-list');list.append(element('summary','','列表选择'),label);
   const showPreview=()=>{
     preview.querySelectorAll('video').forEach(v=>v.pause());preview.replaceChildren();const found=assets().find(a=>a.path===picker.value);
-    if(found?.kind==='image'){const img=element('img');img.alt='所选画面';img.src=found.url;preview.append(img);}
-    else if(found?.kind==='video'){const video=element('video');video.src=found.url;video.controls=true;video.playsInline=true;video.preload='metadata';preview.append(video);}
+    if(found?.kind==='image'){const img=element('img');img.alt='所选画面';img.src=previewUrl(found.url);preview.append(img);}
+    else if(found?.kind==='video'){const video=element('video');video.src=previewUrl(found.url);video.controls=true;video.playsInline=true;video.preload='metadata';preview.append(video);}
     else preview.append(element('span','','暂无画面'));
     for(const button of grid.children)if(button.dataset.path!==undefined)button.setAttribute('aria-pressed',String(button.dataset.path===picker.value));
   };
@@ -137,7 +137,7 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
     const term=search.value.trim().toLocaleLowerCase();
     for(const a of [{path:'',name:'待准备',kind:null},...localAssets().filter(a=>a.path.toLocaleLowerCase().includes(term)).slice(0,48)]){
       const b=action('',()=>{picker.value=a.path;showPreview();});b.dataset.path=a.path;b.classList.add('planning-asset-choice');b.setAttribute('aria-label',a.name);b.title=a.path;
-      if(a.kind==='image'){const img=element('img');img.src=a.url;img.loading='lazy';img.alt='';b.append(img);}
+      if(a.kind==='image'){const img=element('img');img.src=previewUrl(a.url,'thumb');img.loading='lazy';img.alt='';b.append(img);}
       else {const badge=element('span','planning-asset-type',a.kind==='video'?'▶':'−');b.append(badge);}
       b.append(element('span','planning-asset-name',a.name));b.setAttribute('aria-pressed',String(a.path===picker.value));grid.append(b);
     }
