@@ -435,3 +435,65 @@ test('videokit 支持声明式三级科普卡片叠层（stat_compare / badge / 
   const px=execFileSync(ff,['-v','error','-ss','0.6','-i',path('out/film.mp4'),'-frames:v','1','-vf','crop=6:6:357:177,scale=1:1','-pix_fmt','rgb24','-f','rawvideo','-']);
   assert.ok(px[0]>160 && px[1]>160,'light 主题卡片区域亮度应显著高于 navy 背景');
 });
+
+test('videokit 支持确定性 sfx 拟音、bgm_drops 配乐急停与动态矢量卡片（progress_compare / number_roll）',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t);
+  kit('init',path('movie'));
+  const bg=path('movie/assets/bg.png'), bgm=path('movie/assets/bgm.wav'), customSfx=path('movie/assets/bell.wav');
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=black:s=360x640,format=rgb24','-frames:v','1',bg]);
+  // Constant 440Hz BGM across 3.0s so we can verify bgm_drops silences 1.0..1.8s
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','sine=f=440:d=3.0','-ac','2',bgm]);
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','sine=f=1760:d=0.12','-ac','2',customSfx]);
+  const project=path('movie/project.json'), base=JSON.parse(readFileSync(project));
+  const shots=[{id:'s1',source:'assets/bg.png',start:0,end:3.0}];
+  const overlays=[
+    {start:0.1,end:1.5,y:200,fade_in:0,fade_out:0,card:{
+      kind:'progress_compare',theme:'dark',anim_seconds:0.7,
+      items:[{label:'顺风',value:'1080',unit:'km/h',accent:'warm',ratio:0.95}],
+    }},
+    {start:1.6,end:2.9,y:200,fade_in:0,fade_out:0,card:{
+      kind:'number_roll',theme:'light',accent:'mint',label:'自转速度',from_value:0,value:1450,unit:'km/h',anim_seconds:0.6,
+    }},
+  ];
+  const sfx=[
+    {at:0.15,preset:'pop',gain_db:-10},
+    {at:2.20,source:'assets/bell.wav',gain_db:-8},
+  ];
+  const bgm_drops=[{start:1.05,end:1.75,gain_db:-96,fade:0.04}];
+  writeFileSync(project,JSON.stringify({
+    ...base,
+    bgm:'assets/bgm.wav',
+    bgm_db:-6,
+    effects_db:-100,
+    shots,
+    overlays,
+    sfx,
+    bgm_drops,
+  }));
+  const info=JSON.parse(kit('render',project,path('out'),'--preset','preview'));
+  assert.ok(Math.abs(info.video-3.0)<=0.1);
+  const edit=JSON.parse(readFileSync(path('out/edit.json'),'utf8'));
+  assert.equal(edit.cards.length,2);
+  assert.equal(edit.cards[0].animated,true);
+  assert.equal(edit.sfx.length,1,'内置 preset sfx 记录在 edit.sfx 中');
+  assert.equal(edit.inputs.filter(i=>i.track==='sfx').length,1,'外部 source sfx 记录在 edit.inputs 中');
+  assert.equal(edit.bgm_drops.length,1);
+
+  // Check BGM drop energy: 0.6s (BGM active) vs 1.4s (inside -96dB drop with no sfx)
+  const rmsAt=(start,dur)=>{
+    const raw=execFileSync(ff,['-v','error','-ss',String(start),'-t',String(dur),'-i',path('out/film.mp4'),'-ac','1','-ar','16000','-f','s16le','-']);
+    let sum=0;
+    for(let i=0;i<raw.length;i+=2){const s=raw.readInt16LE(i)/32768;sum+=s*s;}
+    return Math.sqrt(sum/Math.max(1,raw.length/2));
+  };
+  const rmsActive=rmsAt(0.55,0.25);
+  const rmsDropped=rmsAt(1.30,0.25);
+  assert.ok(rmsActive>0.02 && rmsDropped<rmsActive*0.05,`bgm_drops 应显著压低配乐: active=${rmsActive.toFixed(4)} dropped=${rmsDropped.toFixed(4)}`);
+
+  // Check animated progress bar growth: right side of bar inside card at t=0.14s vs t=1.10s
+  const barRightSum=sec=>{
+    const buf=execFileSync(ff,['-v','error','-ss',String(sec),'-i',path('out/film.mp4'),'-frames:v','1','-vf','crop=60:24:460:160','-pix_fmt','rgb24','-f','rawvideo','-']);
+    let total=0; for(const b of buf) total+=b; return total;
+  };
+  assert.notEqual(barRightSum(0.14),barRightSum(1.10),'动态进度条在动画初段与满态帧像素应有明显增长变化');
+});

@@ -21,14 +21,24 @@ PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
 LOCAL_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg'
 
-def card_layout_bounds(overlay, duration):
-    # Import Pillow only for declarative cards. Both `python tools/videokit.py`
-    # and `import tools.videokit` remain valid for ordinary rendering.
+def _overlay_cards_mod():
     if __package__:
-        from .overlay_cards import card_layout_bounds as layout
+        from . import overlay_cards as mod
     else:
-        from overlay_cards import card_layout_bounds as layout
-    return layout(overlay, duration)
+        import overlay_cards as mod
+    return mod
+
+
+def card_layout_bounds(overlay, duration):
+    return _overlay_cards_mod().card_layout_bounds(overlay, duration)
+
+
+def _sfx_synth_mod():
+    if __package__:
+        from . import sfx_synth as mod
+    else:
+        import sfx_synth as mod
+    return mod
 
 
 def local_input(path):
@@ -88,39 +98,144 @@ def clean(s):
     return ''.join(c for c in unicodedata.normalize('NFKC', s).lower() if c.isalnum())
 
 
-def align(script, words, duration):
+def align(script, words, duration, lead_in=0.0):
     # Blank lines delimit shots. Keep editorial spelling even when ASR is wrong.
+    lead_in = number(lead_in, 0, 0.5)
     groups = [s.splitlines() for s in re.split(r'\n\s*\n', script.strip())]
     lines = [line.strip() for group in groups for line in group]
     require(lines and all(map(clean, lines)), '每条字幕需要可对齐的正文')
-    spoken, times = [], []
+    spoken, times, ends = [], [], []
+    word_spans = []
     for segment in words['segments']:
         for word in segment['words']:
             chars = clean(word['word'])
             t = number(word['start'], 0, duration + .1)
+            w_end = number(word['end'], t, duration + .25) if 'end' in word and word['end'] is not None else None
             require(not times or t >= times[-1], '识别时间倒序')
+            if chars:
+                word_spans.append((t, w_end))
             spoken.extend(chars)
             times.extend([t] * len(chars))
+            ends.extend([w_end] * len(chars))
     target = ''.join(map(clean, lines))
     matcher = difflib.SequenceMatcher(None, target, ''.join(spoken), autojunk=False)
     require(matcher.ratio() >= .65, '原稿和识别结果差异过大，请核实配音')
-    mapping = {a+i: times[b+i] for a, b, n in matcher.get_matching_blocks() for i in range(n)}
+    blocks = matcher.get_matching_blocks()
+    mapping = {a+i: times[b+i] for a, b, n in blocks for i in range(n)}
+    end_mapping = {a+i: ends[b+i] for a, b, n in blocks for i in range(n) if ends[b+i] is not None}
     pos, captions, shots = 0, [], []
+    caption_utt_ends = []
+    shot_first_cap = []
     for index, group in enumerate(groups):
         for j, line in enumerate(group):
             end = pos + len(clean(line))
             anchor = next((k for k in range(pos, end) if k in mapping), None)
             require(anchor is not None, '找不到对应台词 '+line)
+            last_anchor = next((k for k in range(end - 1, pos - 1, -1) if k in end_mapping), None)
             t = mapping[anchor] if captions else 0
             require(t < duration and (not captions or t > captions[-1]['start']), '时间重叠，请合并短句 '+line)
             if j == 0:
                 shots.append(dict(id=f'shot-{index+1:02}', source=f'assets/shot-{index+1:02}.mp4', start=t))
+                shot_first_cap.append(len(captions))
             captions.append(dict(start=t, text=line.strip(), review=anchor != pos))
+            caption_utt_ends.append(end_mapping.get(last_anchor) if last_anchor is not None else None)
             pos = end
     for seq in (shots, captions):
         for i, item in enumerate(seq):
             item['end'] = seq[i+1]['start'] if i+1 < len(seq) else duration
-    return dict(shots=shots, captions=captions, match=round(matcher.ratio(), 3))
+
+    # Detect abnormal >= 1.2s silent gaps when word-end timestamps exist
+    pause_warnings = []
+    for idx in range(len(captions) - 1):
+        u_end = caption_utt_ends[idx]
+        nxt_start = captions[idx + 1]['start']
+        if u_end is not None and nxt_start - u_end >= 1.2:
+            pause_warnings.append(dict(
+                after_caption=idx,
+                text=captions[idx]['text'],
+                start=round(u_end, 3),
+                end=round(nxt_start, 3),
+                gap=round(nxt_start - u_end, 3),
+            ))
+    for w_idx in range(len(word_spans) - 1):
+        _, w_end = word_spans[w_idx]
+        nxt_w_start, _ = word_spans[w_idx + 1]
+        if w_end is not None and nxt_w_start - w_end >= 1.2:
+            if not any(abs(p['start'] - w_end) < 0.05 for p in pause_warnings):
+                pause_warnings.append(dict(
+                    after_word=w_idx,
+                    start=round(w_end, 3),
+                    end=round(nxt_w_start, 3),
+                    gap=round(nxt_w_start - w_end, 3),
+                ))
+
+    # Optional J-cut visual lead-in across natural inter-shot breathing pauses
+    if lead_in > 0:
+        for s_idx in range(1, len(shots)):
+            first_cap_idx = shot_first_cap[s_idx]
+            prev_end = caption_utt_ends[first_cap_idx - 1]
+            cur_start = shots[s_idx]['start']
+            if prev_end is not None and cur_start - prev_end >= 0.20:
+                gap = cur_start - prev_end
+                shift = min(lead_in, gap * 0.5)
+                new_cut = round(cur_start - shift, 3)
+                if new_cut > shots[s_idx - 1]['start'] + 0.20:
+                    shots[s_idx]['start'] = new_cut
+                    shots[s_idx - 1]['end'] = new_cut
+        for c_idx in range(len(captions) - 1):
+            u_end = caption_utt_ends[c_idx]
+            nxt_start = captions[c_idx + 1]['start']
+            if u_end is not None and nxt_start - u_end >= 0.32:
+                captions[c_idx]['end'] = round(max(captions[c_idx]['start'] + 0.20, min(nxt_start, u_end + 0.12)), 3)
+
+    out = dict(shots=shots, captions=captions, match=round(matcher.ratio(), 3))
+    if pause_warnings:
+        out['pause_warnings'] = pause_warnings
+    return out
+
+
+def validate_bgm_drops(drops, duration):
+    require(isinstance(drops, list) and len(drops) <= 64, 'bgm_drops 过多或格式无效')
+    checked = []
+    prev_end = 0.0
+    for idx, d in enumerate(drops):
+        require(isinstance(d, dict) and set(d) <= {'start', 'end', 'gain_db', 'fade'},
+                f'bgm_drops[{idx}] 包含无效字段')
+        require('start' in d and 'end' in d, f'bgm_drops[{idx}] 缺少 start 或 end')
+        s = float(number(d['start'], 0, duration))
+        e = float(number(d['end'], s + 0.04, duration))
+        require(s >= prev_end - 1e-6, f'bgm_drops[{idx}] 时间倒序或与上一段重叠')
+        g_db = float(number(d.get('gain_db', -48), -100, 0))
+        max_fade = max(0.005, (e - s) / 2.0)
+        fade = float(number(d.get('fade', min(0.04, max_fade)), 0.005, min(1.0, max_fade)))
+        checked.append(dict(start=s, end=e, gain_db=g_db, fade=fade))
+        prev_end = e
+    return checked
+
+
+def validate_sfx_list(sfx_list, duration):
+    require(isinstance(sfx_list, list) and len(sfx_list) <= 128, 'sfx 数量过多或格式无效')
+    presets = _sfx_synth_mod().SFX_PRESETS if any(isinstance(x, dict) and 'preset' in x for x in sfx_list) else frozenset()
+    checked = []
+    for idx, item in enumerate(sfx_list):
+        require(isinstance(item, dict) and set(item) <= {'at', 'preset', 'source', 'gain_db', 'duration', 'fade_in', 'fade_out'},
+                f'sfx[{idx}] 包含无效字段')
+        require(('preset' in item) ^ ('source' in item), f'sfx[{idx}] 须且仅能指定 preset 或 source 之一')
+        require('at' in item, f'sfx[{idx}] 缺少时间点 at')
+        at = float(number(item['at'], 0, max(0.0, duration - 0.02)))
+        gain_db = float(number(item.get('gain_db', -12), -60, 12))
+        max_dur = float(number(item['duration'], 0.02, duration - at)) if 'duration' in item else None
+        fade_in = float(number(item.get('fade_in', 0), 0, 5.0))
+        fade_out = float(number(item.get('fade_out', 0), 0, 5.0))
+        if 'preset' in item:
+            p_name = item['preset']
+            require(isinstance(p_name, str) and p_name in presets, f'sfx[{idx}] 未知音效预设 {p_name!r}')
+            checked.append(dict(at=at, preset=p_name, gain_db=gain_db, duration=max_dur, fade_in=fade_in, fade_out=fade_out))
+        else:
+            src = item['source']
+            require(isinstance(src, str) and src.strip() and not Path(src).is_absolute(), f'sfx[{idx}].source 须为非空相对路径')
+            checked.append(dict(at=at, source=src.strip(), gain_db=gain_db, duration=max_dur, fade_in=fade_in, fade_out=fade_out))
+    return checked
 
 
 def stamp(t, srt=False):
@@ -509,7 +624,11 @@ def render(file, out, preset, interpolate, asset_root=None):
     video_label = 'v'
     visual_overlays = [item for item in p.get('overlays', []) if 'source' in item or 'card' in item]
     rendered_cards = []
-    card_stage = Path(tempfile.mkdtemp(prefix='.cards-', dir=out)) if any('card' in item for item in visual_overlays) else None
+    rendered_sfx = []
+    sfx_items = validate_sfx_list(p.get('sfx', []), duration) if 'sfx' in p else []
+    bgm_drops = validate_bgm_drops(p.get('bgm_drops', []), duration) if 'bgm_drops' in p else []
+    needs_stage = any('card' in item for item in visual_overlays) or any('preset' in item for item in sfx_items)
+    card_stage = Path(tempfile.mkdtemp(prefix='.cards-', dir=out)) if needs_stage else None
     try:
         if visual_overlays:
             filters.append(f'[{video_label}]settb=1/{fps},setpts=N[vbase]')
@@ -517,20 +636,28 @@ def render(file, out, preset, interpolate, asset_root=None):
         for k, ov in enumerate(visual_overlays):
             modes = [m for m in ('text', 'source', 'card') if m in ov]
             require(len(modes) == 1, '叠层不能同时指定 text、source 或 card；须且仅能指定其中之一')
+            card_anim_hold = 0.0
             if 'card' in ov:
                 cinfo = card_layout_bounds(ov, duration)
                 ov_start, ov_end = cinfo['start'], cinfo['end']
                 ov_dur = ov_end - ov_start
-                ov_src = card_stage / f'card-{k:02d}-{cinfo["digest"]}.png'
-                cinfo['img'].save(ov_src, format='PNG')
                 target_w = max(2, round(cinfo['ref_w'] * width / 1080))
                 x_expr = str(round(cinfo['img_x1'] * width / 1080))
                 y_expr = str(round(cinfo['img_y1'] * height / 1920))
                 fade_in = number(cinfo['fade_in'], 0, ov_dur)
                 fade_out = number(cinfo['fade_out'], 0, ov_dur)
+                if cinfo.get('animated'):
+                    ov_src = card_stage / f'card-{k:02d}-{cinfo["digest"]}.mov'
+                    ameta = _overlay_cards_mod().write_animated_card_mov(ov, cinfo, ov_src, fps, FF)
+                    card_anim_hold = max(0.0, ov_dur - ameta['anim_seconds']) + 0.25
+                    is_img = False
+                else:
+                    ov_src = card_stage / f'card-{k:02d}-{cinfo["digest"]}.png'
+                    cinfo['img'].save(ov_src, format='PNG')
+                    is_img = True
                 rendered_cards.append(dict(index=k, kind=ov['card']['kind'], start=ov_start, end=ov_end,
+                                           animated=bool(cinfo.get('animated')),
                                            bounds=cinfo['bounds'], digest=cinfo['digest']))
-                is_img = True
             else:
                 ov_start = number(ov['start'], 0, duration)
                 ov_end = number(ov['end'], ov_start + .01, duration)
@@ -554,6 +681,10 @@ def render(file, out, preset, interpolate, asset_root=None):
             if is_img:
                 cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', *local_input(ov_src)]
                 chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
+            elif card_anim_hold > 0:
+                cmd += local_input(ov_src)
+                chain = (f'[{ov_idx}:v]fps={fps},tpad=stop_mode=clone:stop_duration={card_anim_hold:.4f},'
+                         f'trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,scale={target_w}:-1:flags=lanczos,format=rgba')
             else:
                 cmd += local_input(ov_src)
                 chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
@@ -591,8 +722,19 @@ def render(file, out, preset, interpolate, asset_root=None):
             shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
             cmd += local_input(path)
             gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
+            drops_chain = ''
+            if name == 'bgm' and bgm_drops:
+                for d in bgm_drops:
+                    s, e, g_db, fd = d['start'], d['end'], d['gain_db'], d['fade']
+                    r = 0.0 if g_db <= -95 else (10.0 ** (g_db / 20.0))
+                    expr = (
+                        f"if(between(t,{s:.4f},{s+fd:.4f}),1-({1-r:.6f})*(t-{s:.4f})/{fd:.4f},"
+                        f"if(between(t,{s+fd:.4f},{e-fd:.4f}),{r:.6f},"
+                        f"if(between(t,{e-fd:.4f},{e:.4f}),{r:.6f}+({1-r:.6f})*(t-{e-fd:.4f})/{fd:.4f},1)))"
+                    )
+                    drops_chain += f",volume='{expr}':eval=frame"
             fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
-            filters.append(f'[{in_idx}:a]{trim.lstrip(",")}{"," if trim else ""}aresample=48000,aformat=channel_layouts=stereo{shift},volume={gain}dB{fade}[{name}]')
+            filters.append(f'[{in_idx}:a]{trim.lstrip(",")}{"," if trim else ""}aresample=48000,aformat=channel_layouts=stereo{shift},volume={gain}dB{drops_chain}{fade}[{name}]')
             labels += f'[{name}]'
             in_idx += 1
         # Additional author tracks: one independent media window per clip. Trim before
@@ -627,6 +769,47 @@ def render(file, out, preset, interpolate, asset_root=None):
             inputs.append(dict(track=clip['role'], clip_id=clip['id'], source=clip['source'], sha256=sha256_file(path), duration=seconds))
             labels += label
             in_idx += 1
+        synth_cache = {}
+        for m, sfx in enumerate(sfx_items):
+            at = sfx['at']
+            remain = max(0.02, duration - at)
+            if 'preset' in sfx:
+                p_name = sfx['preset']
+                if p_name not in synth_cache:
+                    wav_p = card_stage / f'sfx-{p_name}.wav'
+                    synth_cache[p_name] = _sfx_synth_mod().write_sfx_wav(p_name, wav_p)
+                smeta = synth_cache[p_name]
+                sfx_path = Path(smeta['path'])
+                raw_dur = smeta['duration']
+                rendered_sfx.append(dict(index=m, preset=p_name, at=at, gain_db=sfx['gain_db'], sha256=smeta['sha256']))
+            else:
+                sfx_path = asset(sfx['source'])
+                raw_dur = probe(sfx_path)['audio']
+                require(raw_dur and raw_dur > 0, f"音效素材缺少音频流：{sfx['source']}")
+                inputs.append(dict(track='sfx', source=sfx['source'], at=at, sha256=sha256_file(sfx_path), duration=raw_dur))
+            play_len = min(raw_dur, remain, sfx['duration'] if sfx['duration'] is not None else remain)
+            require(play_len >= 0.02, f'sfx[{m}] 可播放时长过短')
+            fi = min(sfx['fade_in'], play_len * 0.5)
+            fo = min(sfx['fade_out'], play_len - fi)
+            schain = [
+                f'[{in_idx}:a:0]aresample=48000',
+                'asetpts=PTS-STARTPTS',
+                'aformat=channel_layouts=stereo',
+                f'atrim=duration={play_len:.4f}',
+                'asetpts=PTS-STARTPTS',
+                f"volume={sfx['gain_db']}dB",
+            ]
+            if fi > 0:
+                schain.append(f'afade=t=in:st=0:d={fi:.4f}')
+            if fo > 0:
+                schain.append(f'afade=t=out:st={max(0.0, play_len - fo):.4f}:d={fo:.4f}')
+            if at > 0:
+                schain.append(f'adelay={round(at * 48000)}S:all=1')
+            slabel = f'[sfx{m}]'
+            filters.append(','.join(schain) + slabel)
+            cmd += local_input(sfx_path)
+            labels += slabel
+            in_idx += 1
         normalize = ''
         if 'target_lufs' in p:
             target = number(p['target_lufs'], -35, -10)
@@ -636,6 +819,10 @@ def render(file, out, preset, interpolate, asset_root=None):
         edit_record = dict(project=p, inputs=inputs, preset=preset, interpolate=interpolate)
         if rendered_cards:
             edit_record['cards'] = rendered_cards
+        if rendered_sfx:
+            edit_record['sfx'] = rendered_sfx
+        if bgm_drops:
+            edit_record['bgm_drops'] = bgm_drops
         save(out/'edit.json', edit_record)
         run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]',
             '-frames:v', str(target_frames),
@@ -897,6 +1084,7 @@ def main():
         if name == 'align':
             sub.add_argument('--words', type=Path, required=True)
             sub.add_argument('--voice', type=Path, required=True)
+            sub.add_argument('--lead-in', type=float, default=0.0, help='换镜气口画面先导秒数（J-cut，0..0.5）')
     sub = commands.add_parser('watermark')
     sub.add_argument('path', type=Path)
     sub.add_argument('output', type=Path, nargs='?')
@@ -920,7 +1108,7 @@ def main():
             check_voice(info['audio'], args.target_seconds)
         print(json.dumps(info))
     elif args.command == 'align':
-        result = align(args.path.read_text(encoding='utf8'), json.loads(args.words.read_text(encoding='utf8')), probe(args.voice)['audio'])
+        result = align(args.path.read_text(encoding='utf8'), json.loads(args.words.read_text(encoding='utf8')), probe(args.voice)['audio'], lead_in=args.lead_in)
         save(args.output, result)
     else:
         args.output.mkdir(parents=True)

@@ -312,6 +312,54 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '尺寸或帧率'):
             release.verify_render(edit, original, dict(report, fps='24/1'))
 
+    def test_frames_contact_sheet_and_platform_copy_rules(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            work = root / '第12期-测试联系表' / '制作'
+            (work / 'assets').mkdir(parents=True)
+            release.Image.new('RGB', (540, 960), '#203048').save(work / 'assets' / 'ep12-draw-C01-a01.jpg')
+            release.Image.new('RGB', (540, 960), '#304860').save(work / 'assets' / 'ep12-draw-I01-a01.jpg')
+            release.Image.new('RGB', (540, 960), '#507890').save(work / 'assets' / 'ep12-draw-I01_end-a01.jpg')
+            c_sha = release.sha256_file(work / 'assets' / 'ep12-draw-C01-a01.jpg')
+            s_sha = release.sha256_file(work / 'assets' / 'ep12-draw-I01-a01.jpg')
+            e_sha = release.sha256_file(work / 'assets' / 'ep12-draw-I01_end-a01.jpg')
+            plan = dict(
+                episode='ep12',
+                steps=[
+                    dict(tool='draw', shot='C01', role='card', approved_sha256=c_sha, args=dict(prompt='card')),
+                    dict(tool='draw', shot='I01', role='scene', approved_sha256=s_sha, args=dict(prompt='start')),
+                    dict(tool='draw', shot='I01_end', role='scene', approved_sha256=e_sha, args=dict(prompt='end')),
+                ],
+                videos=[dict(shot='V01', start_frame='I01', end_frame='I01_end', attempt=1)],
+            )
+            plan_file = work / 'production.json'
+            plan_file.write_text(json.dumps(plan), encoding='utf8')
+            rep = release.frames_contact_sheet(plan_file)
+            self.assertTrue(Path(rep['contact_sheet']).is_file())
+            self.assertEqual(rep['videos'][0]['mode'], 'dual_lock')
+            self.assertGreater(rep['videos'][0]['pair_delta'], 5.0)
+
+            # Platform copy constraints: xiaohongshu <=20 chars title & <=10 tags, youtube requires landscape
+            pub = root / 'pub'
+            pub.mkdir()
+            release.Image.new('RGB', (1080, 1920)).save(pub / '封面.jpg')
+            release.Image.new('RGB', (1920, 1080)).save(pub / '封面-横屏.jpg')
+            long_copy = pub / '发布文案.md'
+            long_copy.write_text(
+                '封面图：`封面.jpg`\n横屏封面：`封面-横屏.jpg`\n## 封面大字\n两行标题\n不超十二字\n'
+                '## 标题\n这是一个明显超过小红书二十字上限的超长测试视频标题\n## 视频介绍\n正文\n'
+                '## 话题标签\n#一 #二 #三\n## 置顶评论\n评论\n',
+                encoding='utf8'
+            )
+            with self.assertRaisesRegex(ValueError, '小红书标题须不超过 20 字'):
+                release.check_copy(long_copy, platforms=['xiaohongshu'])
+            ok_text = long_copy.read_text(encoding='utf8').replace(
+                '这是一个明显超过小红书二十字上限的超长测试视频标题', '十九字以内的合规短标题测试通过'
+            )
+            long_copy.write_text(ok_text, encoding='utf8')
+            res = release.check_copy(long_copy, platforms=['xiaohongshu', 'youtube'])
+            self.assertEqual(res['landscape_cover'], '封面-横屏.jpg')
+
 
 class WatermarkTest(unittest.TestCase):
     def batch(self, profiles, logos=()):

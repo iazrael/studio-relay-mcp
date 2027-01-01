@@ -11,14 +11,14 @@ import tempfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from videokit import (FF, PRESETS, WATERMARK_CONFIG, is_image, number, probe, require, save, sha256_file, shot_timing,
-                      still_timing, subtitles, validate, watermark_plan)
+                      still_timing, subtitles, validate, validate_bgm_drops, validate_sfx_list, watermark_plan)
 
 EPISODE_DIR_RE = re.compile(r'^第(\d{2,})期-\S')
 ALLOWED_ROOT_ENTRIES = {'策划', '策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
 FORBIDDEN_SCRIPT_EXTS = {'.mjs', '.js', '.py', '.sh'}
 LOOSE_RENDER_RE = re.compile(r'^(?:preview|final|check)-\d+$')
 MASTER_FILES = ('film.mp4', 'film.ass', 'film.srt')
-LANDSCAPE_PLATFORMS = {'bilibili', 'wechat_mp', 'wechat-mp', 'mp'}
+LANDSCAPE_PLATFORMS = {'bilibili', 'youtube', 'wechat_mp', 'wechat-mp', 'mp'}
 
 RECORDS = {
     '制作/制作记录.md': ['制作时间线', '任务编号与产物', '异常与恢复验证', '生产与排障耗时', '额度与资源消耗',
@@ -92,6 +92,13 @@ def preflight(p, edit=None):
     require('target_lufs' in p, '发布工程缺少 target_lufs')
     number(p['target_lufs'], -35, -10)
     require(p['shots'], '缺少镜头')
+    if 'sfx' in p or 'bgm_drops' in p:
+        require('end' in p['shots'][-1], '配置 sfx 或 bgm_drops 时镜头需包含结束时间 end')
+        duration_end = float(p['shots'][-1]['end'])
+        if 'sfx' in p:
+            validate_sfx_list(p['sfx'], duration_end)
+        if 'bgm_drops' in p:
+            validate_bgm_drops(p['bgm_drops'], duration_end)
     if edit is None and (p.get('captions') or p.get('overlays')):
         with tempfile.TemporaryDirectory() as d:
             subtitles(p, Path(d))
@@ -112,13 +119,16 @@ def preflight(p, edit=None):
                 f"{shot['id']} 含图标或占位符，请改为动作描述或后期叠加")
 
 
-def check_copy(file, require_landscape=False):
+def check_copy(file, require_landscape=False, platforms=None):
+    plat_set = {str(x).strip().lower() for x in (platforms or ()) if str(x).strip()}
+    if plat_set & LANDSCAPE_PLATFORMS:
+        require_landscape = True
     text = file.read_text(encoding='utf8')
     match = re.search(r'^封面图[：:]\s*`?([^/`\s]+?\.(?:jpg|jpeg|png))`?(?=。|，|,|；|;|（|\(|\s|$)', text, re.M | re.I)
     require(match and (file.parent/match[1]).is_file(), '封面文件不存在或引用格式错误')
-    with Image.open(file.parent/match[1]) as cover:
-        require(cover.width >= 1080 and cover.width*16 == cover.height*9, '封面须至少 1080×1920 且为 9:16')
-        cover.verify()
+    with Image.open(file.parent/match[1]) as cover_im:
+        require(cover_im.width >= 1080 and cover_im.width*16 == cover_im.height*9, '封面须至少 1080×1920 且为 9:16')
+        cover_im.verify()
     has_landscape = re.search(r'^横屏封面[：:]', text, re.M)
     landscape = re.search(r'^横屏封面[：:]\s*`?([^/`\s]+?\.(?:jpg|jpeg|png))`?(?=。|，|,|；|;|（|\(|\s|$)', text, re.M | re.I)
     if has_landscape or require_landscape:
@@ -130,7 +140,19 @@ def check_copy(file, require_landscape=False):
     fields = dict(zip(sections[1::2], sections[2::2]))
     for key in ('标题', '视频介绍', '置顶评论'):
         require(fields.get(key, fields.get('正文', '') if key == '视频介绍' else '').strip(), '缺少'+key)
-    require(re.search(r'(?m)(?:^|\s)#[^#\s]+', text), '缺少话题标签')
+    if '封面大字' in fields and fields['封面大字'].strip():
+        clines = [ln.strip() for ln in fields['封面大字'].strip().splitlines() if ln.strip()]
+        require(1 <= len(clines) <= 2 and all(len(ln) <= 12 for ln in clines),
+                '封面大字需一至两行，且每行不超过 12 字')
+    tags = re.findall(r'(?m)(?:^|\s)#([^#\s]+)', text)
+    require(bool(tags), '缺少话题标签')
+    if 'xiaohongshu' in plat_set:
+        title_lines = [ln.strip() for ln in fields['标题'].strip().splitlines() if ln.strip()]
+        main_title = title_lines[0] if title_lines else ''
+        require(1 <= len(main_title) <= 20, f'小红书标题须不超过 20 字（当前 {len(main_title)} 字）：{main_title}')
+        tag_scope = fields.get('话题标签', text)
+        xhs_tags = re.findall(r'(?m)(?:^|\s)#([^#\s]+)', tag_scope) or tags
+        require(len(xhs_tags) <= 10, f'小红书话题标签不得超过 10 个（当前 {len(xhs_tags)} 个）')
     require(not re.search(r'待填写|\{\{|\[.*?Icon\]', text, re.I), '文案含占位符')
     return dict(cover=match[1], landscape_cover=landscape[1] if landscape else None)
 
@@ -345,6 +367,218 @@ def check_watermarks(master, preview_dir, videos_dir, config, base=None):
     return result
 
 
+
+def frames_contact_sheet(target, out_dir=None):
+    import numpy as np
+    target = Path(target).resolve()
+    if target.is_dir():
+        if (target / '制作' / 'production.json').is_file():
+            plan_path = target / '制作' / 'production.json'
+        else:
+            plan_path = target / 'production.json'
+    else:
+        plan_path = target
+    require(plan_path.is_file(), f'找不到制作清单 {plan_path}')
+    work_dir = plan_path.parent
+    plan = json.loads(plan_path.read_text(encoding='utf8'))
+    require(isinstance(plan, dict) and isinstance(plan.get('episode'), str) and isinstance(plan.get('steps'), list),
+            'production.json 结构无效')
+    episode_id = plan['episode']
+    assets_dir = work_dir / 'assets'
+    ledger_dir = work_dir / 'jobs' / 'studio'
+    studio_out = Path(os.getenv('STUDIO_HOME', str(Path(__file__).resolve().parents[1] / '.studio'))) / 'outputs'
+
+    if out_dir is None:
+        out_dir = work_dir / 'renders' / 'frames-check'
+    else:
+        out_dir = Path(out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    draws = {}
+    draw_records = []
+    warnings = []
+    for step in plan['steps']:
+        if not isinstance(step, dict) or step.get('tool') != 'draw':
+            continue
+        shot = step['shot']
+        attempt = int(step.get('attempt', 1))
+        req_id = f'{episode_id}-draw-{shot}-a{attempt:02d}'
+        cand_file = None
+        for folder in (assets_dir, studio_out):
+            if folder.is_dir():
+                matches = sorted(folder.glob(req_id + '.*'))
+                if matches:
+                    cand_file = matches[0]
+                    break
+        ledger_path = ledger_dir / f'{req_id}.json'
+        ledger_sha = None
+        if ledger_path.is_file():
+            ledger_sha = json.loads(ledger_path.read_text(encoding='utf8')).get('sha256')
+        approved_sha = step.get('approved_sha256')
+
+        if cand_file is None or not cand_file.is_file():
+            rec = dict(shot=shot, request_id=req_id, role=step.get('role', 'scene'), status='missing')
+            warnings.append(f'{req_id} 缺少本地图片文件')
+            draws[shot] = (rec, None)
+            draw_records.append(rec)
+            continue
+
+        actual_sha = sha256_file(cand_file)
+        if ledger_sha and actual_sha != ledger_sha:
+            raise ValueError(f'{req_id} 本地文件与台账哈希不一致')
+        with Image.open(cand_file) as im:
+            rgb = ImageOps.exif_transpose(im).convert('RGB')
+            w, h = rgb.size
+        is_9_16 = abs((w / h) - (9 / 16)) < 0.015
+        is_16_9 = abs((w / h) - (16 / 9)) < 0.015
+        if not (is_9_16 or is_16_9):
+            warnings.append(f'{req_id} 比例非常规 ({w}x{h})')
+
+        top_clutter = None
+        if is_9_16:
+            fit = np.array(ImageOps.fit(rgb, (270, 480)), dtype=np.float32)
+            # y=150..310 in 1920 -> y=37..78 in 480; central x=80..1000 -> x=20..250
+            band = fit[37:78, 20:250]
+            gx = np.abs(np.diff(band, axis=1)).mean()
+            gy = np.abs(np.diff(band, axis=0)).mean()
+            top_clutter = round(float((gx + gy) / 2.0), 2)
+            if top_clutter > 18.0:
+                warnings.append(f'{shot} ({req_id}) 顶部叠字安全带纹理较密 (clutter={top_clutter})，请核对叠字可读性')
+
+        rec = dict(
+            shot=shot,
+            request_id=req_id,
+            role=step.get('role', 'scene'),
+            path=str(cand_file),
+            width=w,
+            height=h,
+            aspect='16:9' if is_16_9 else ('9:16' if is_9_16 else f'{w}:{h}'),
+            sha256=actual_sha,
+            approved=bool(approved_sha and approved_sha == actual_sha),
+            top_clutter=top_clutter,
+        )
+        draws[shot] = (rec, cand_file)
+        draw_records.append(rec)
+
+    video_pairs = []
+    used_in_videos = set()
+    for v in (plan.get('videos') or []):
+        v_shot = v['shot']
+        sf = v['start_frame']
+        ef = v.get('end_frame')
+        require(sf in draws, f'视频 {v_shot} 引用未知首帧 {sf}')
+        used_in_videos.add(sf)
+        s_rec, s_file = draws[sf]
+        e_rec, e_file = (draws[ef] if ef in draws else (None, None)) if ef else (None, None)
+        if ef:
+            require(ef in draws, f'视频 {v_shot} 引用未知尾帧 {ef}')
+            used_in_videos.add(ef)
+        pair_delta = None
+        if s_file and e_file:
+            if (s_rec['width'], s_rec['height']) != (e_rec['width'], e_rec['height']):
+                raise ValueError(f"{v_shot} 首尾帧尺寸不一致：{sf}={s_rec['width']}x{s_rec['height']} vs {ef}={e_rec['width']}x{e_rec['height']}")
+            with Image.open(s_file) as sa, Image.open(e_file) as ea:
+                a1 = np.array(ImageOps.fit(ImageOps.exif_transpose(sa).convert('RGB'), (180, 320)), dtype=np.float32)
+                a2 = np.array(ImageOps.fit(ImageOps.exif_transpose(ea).convert('RGB'), (180, 320)), dtype=np.float32)
+            pair_delta = round(float(np.abs(a1 - a2).mean()), 2)
+            if pair_delta < 1.2:
+                warnings.append(f'{v_shot} 首尾帧 ({sf} -> {ef}) 画面几乎无差异 (delta={pair_delta})')
+        video_pairs.append(dict(
+            shot=v_shot,
+            mode='dual_lock' if ef else 'single_start',
+            start_frame=sf,
+            end_frame=ef,
+            pair_delta=pair_delta,
+        ))
+
+    # Build visual contact sheet tiles (each tile 520x460: left/center preview + top safe-zone guide + caption)
+    tiles = []
+    font_path = None
+    try:
+        font_path = resolve_cover_font('auto')
+    except ValueError:
+        pass
+    f_lbl = ImageFont.truetype(str(font_path), 20) if font_path else ImageFont.load_default()
+    f_sub = ImageFont.truetype(str(font_path), 16) if font_path else ImageFont.load_default()
+
+    def _thumb_vertical(img_path, tag):
+        box_w, box_h = 216, 384
+        canvas = Image.new('RGB', (box_w, box_h), (24, 34, 52))
+        if img_path and Path(img_path).is_file():
+            with Image.open(img_path) as im:
+                rgb = ImageOps.exif_transpose(im).convert('RGB')
+            if rgb.width > rgb.height:
+                fitted = ImageOps.contain(rgb, (box_w, box_h))
+                canvas.paste(fitted, ((box_w - fitted.width) // 2, (box_h - fitted.height) // 2))
+            else:
+                canvas = ImageOps.fit(rgb, (box_w, box_h))
+                d = ImageDraw.Draw(canvas)
+                # Top pop_text guide band y=150..310 -> 30..62 in 384px height
+                d.rectangle((14, 30, box_w - 14, 62), outline=(255, 216, 68), width=1)
+        d = ImageDraw.Draw(canvas)
+        d.rectangle((0, box_h - 24, box_w, box_h), fill=(12, 20, 34))
+        d.text((8, box_h - 21), tag, font=f_sub, fill=(235, 242, 252))
+        return canvas
+
+    # First: cards & standalone draws not already shown in video_pairs
+    for rec, fpath in draws.values():
+        if rec['shot'] in used_in_videos and rec.get('role') != 'card':
+            continue
+        tile = Image.new('RGB', (520, 456), (15, 24, 40))
+        td = ImageDraw.Draw(tile)
+        th = _thumb_vertical(fpath, f"{rec['shot']} ({rec['aspect']})")
+        tile.paste(th, ((520 - th.width) // 2, 14))
+        status_tag = 'APPROVED' if rec.get('approved') else rec.get('status', 'PENDING').upper()
+        td.text((18, 408), f"[{rec['role']}] {rec['shot']} · {status_tag}", font=f_lbl, fill=(255, 224, 82))
+        clut = f"top_clutter={rec['top_clutter']}" if rec.get('top_clutter') is not None else rec.get('aspect', '')
+        td.text((18, 432), f"{rec['request_id']}  {clut}", font=f_sub, fill=(186, 204, 228))
+        tiles.append(tile)
+
+    # Next: every video shot (single start or start -> end side-by-side)
+    for vp in video_pairs:
+        tile = Image.new('RGB', (520, 456), (15, 24, 40))
+        td = ImageDraw.Draw(tile)
+        _, sf_path = draws[vp['start_frame']]
+        if vp['end_frame']:
+            _, ef_path = draws[vp['end_frame']]
+            t1 = _thumb_vertical(sf_path, f"START: {vp['start_frame']}")
+            t2 = _thumb_vertical(ef_path, f"END: {vp['end_frame']}")
+            tile.paste(t1, (28, 14))
+            tile.paste(t2, (276, 14))
+            td.text((254, 196), '→', font=f_lbl, fill=(255, 218, 68))
+            hdr = f"{vp['shot']} · 双锁 ({vp['start_frame']} → {vp['end_frame']})"
+            sub = f"pair_delta={vp['pair_delta']}  (黄框=顶部跳字净空带)"
+        else:
+            t1 = _thumb_vertical(sf_path, f"START: {vp['start_frame']}")
+            tile.paste(t1, ((520 - t1.width) // 2, 14))
+            hdr = f"{vp['shot']} · 单首帧 ({vp['start_frame']})"
+            s_clut = draws[vp['start_frame']][0].get('top_clutter')
+            sub = f"top_clutter={s_clut}  (黄框=顶部跳字净空带)"
+        td.text((18, 408), hdr, font=f_lbl, fill=(110, 222, 255) if vp['end_frame'] else (245, 248, 255))
+        td.text((18, 432), sub, font=f_sub, fill=(186, 204, 228))
+        tiles.append(tile)
+
+    cols = 2 if len(tiles) > 1 else 1
+    rows_n = max(1, (len(tiles) + cols - 1) // cols)
+    sheet = Image.new('RGB', (cols * 520 + (cols + 1) * 16, rows_n * 456 + (rows_n + 1) * 16), (9, 15, 26))
+    for idx, tile in enumerate(tiles):
+        r_i, c_i = divmod(idx, cols)
+        sheet.paste(tile, (16 + c_i * (520 + 16), 16 + r_i * (456 + 16)))
+    sheet_path = out_dir / 'keyframes.jpg'
+    sheet.save(sheet_path, quality=93)
+
+    report = dict(
+        episode=episode_id,
+        contact_sheet=str(sheet_path),
+        draws=draw_records,
+        videos=video_pairs,
+        warnings=warnings,
+    )
+    json_path = out_dir / 'keyframes.json'
+    json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
+    return report
+
+
 def audit(args):
     episode = args.episode.resolve()
     work = (episode/'制作').resolve()
@@ -375,7 +609,8 @@ def audit(args):
     files = ([src for s in p['shots'] for src in ([s['source'], s['end_source']] if 'end_source' in s else [s['source']])]
              + [ov['source'] for ov in p.get('overlays', []) if 'source' in ov]
              + [p[k] for k in ('voiceover', 'bgm') if k in p]
-             + [clip['source'] for clip in p.get('audio_clips', [])])
+             + [clip['source'] for clip in p.get('audio_clips', [])]
+             + [item['source'] for item in p.get('sfx', []) if 'source' in item])
     for name, record in zip(files, edit['inputs'], strict=True):
         path = (work/name).resolve()
         require(path.is_relative_to(work) and path.is_file(), '素材路径无效 '+name)
@@ -391,8 +626,12 @@ def audit(args):
     documents = records(episode)
     marks = check_watermarks(film, pub/'平台版'/'preview', pub/'平台版'/'videos',
                              getattr(args, 'config', None), base=episode)
-    if any(k.lower() in LANDSCAPE_PLATFORMS for k in marks.get('platforms', {})):
+    wm_platforms = list(marks.get('platforms', {}).keys())
+    if any(k.lower() in LANDSCAPE_PLATFORMS for k in wm_platforms):
         require(covers and covers.get('landscape_cover'), '平台配置含横屏封面平台，发布文案缺少横屏封面')
+    if any(k.lower() == 'xiaohongshu' for k in wm_platforms) and copy_path.is_file():
+        check_copy(copy_path, require_landscape=bool(covers and covers.get('landscape_cover')),
+                   platforms=wm_platforms)
     with tempfile.TemporaryDirectory() as d:
         layout = subtitles(p, Path(d))
         for name in ('film.ass', 'film.srt'):
@@ -627,9 +866,13 @@ if __name__ == '__main__':
     stage_cmd = commands.add_parser('stage')
     stage_cmd.add_argument('episode', type=Path)
     stage_cmd.add_argument('render', type=Path)
+    frames_cmd = commands.add_parser('frames')
+    frames_cmd.add_argument('target', type=Path)
+    frames_cmd.add_argument('--out', type=Path, default=None)
     copy_cmd = commands.add_parser('copy')
     copy_cmd.add_argument('copy', type=Path)
     copy_cmd.add_argument('--require-landscape', action='store_true')
+    copy_cmd.add_argument('--platforms', default='', help='逗号分隔的目标平台键名，如 xiaohongshu,bilibili,wechat')
     art = commands.add_parser('cover')
     for key in ('image', 'font', 'out'):
         art.add_argument(key, type=Path)
@@ -656,8 +899,11 @@ if __name__ == '__main__':
             preflight(json.loads(args.project.read_text(encoding='utf8')))
         elif args.action == 'stage':
             print(json.dumps(stage_master(args.episode, args.render), ensure_ascii=False, indent=2))
+        elif args.action == 'frames':
+            print(json.dumps(frames_contact_sheet(args.target, args.out), ensure_ascii=False, indent=2))
         elif args.action == 'copy':
-            check_copy(args.copy, require_landscape=args.require_landscape)
+            plats = [x.strip() for x in args.platforms.split(',') if x.strip()]
+            check_copy(args.copy, require_landscape=args.require_landscape, platforms=plats)
         elif args.action == 'cover':
             cover(args)
         elif args.action == 'doctor':

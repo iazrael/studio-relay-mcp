@@ -64,7 +64,7 @@ cover 的字体参数可传 `auto`，从内置候选自动选一个可用的中�
 ## 验收
 
 ```sh
-python3 -B tools/release.py copy "$ep/发布/发布文案.md"
+python3 -B tools/release.py copy "$ep/发布/发布文案.md" --platforms xiaohongshu,wechat,bilibili,youtube
 python3 -B tools/release.py audit "$ep" --card "$card"
 python3 -B tools/release.py doctor "$ep" --stage ready
 ```

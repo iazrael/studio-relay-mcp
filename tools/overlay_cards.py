@@ -14,11 +14,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SCALE = 2
 REF_W, REF_H = 1080, 1920
-CARD_KINDS = {'stat_compare', 'badge', 'pop_text', 'corner_note'}
+CARD_KINDS = {'stat_compare', 'badge', 'pop_text', 'corner_note', 'progress_compare', 'number_roll'}
+ANIMATED_CARD_KINDS = frozenset({'progress_compare', 'number_roll'})
 THEMES = {'light', 'dark'}
 ACCENTS = {'warm', 'cool', 'mint', 'neutral'}
 ALIGNS = {'center', 'left', 'right'}
@@ -198,6 +200,25 @@ def _card_surface(inner_w, inner_h, radius, bg, border, shadow_rgba, pad_shadow=
     return base, pad_shadow
 
 
+
+def is_animated_card(card):
+    return isinstance(card, dict) and card.get('kind') in ANIMATED_CARD_KINDS
+
+
+def _parse_value_parts(raw):
+    m = re.match(r'^([^0-9+-]*?)([+-]?\d+(?:\.\d+)?)(.*)$', str(raw).strip())
+    if not m:
+        return None
+    prefix, num_str, suffix = m.groups()
+    decimals = len(num_str.split('.')[1]) if '.' in num_str else 0
+    return prefix, float(num_str), decimals, suffix
+
+
+def _ease_out_cubic(p):
+    p = max(0.0, min(1.0, float(p)))
+    return 1.0 - (1.0 - p) ** 3
+
+
 def validate_card_spec(ov, duration):
     _require(isinstance(ov, dict), '叠层须为对象')
     _require('card' in ov and 'text' not in ov and 'source' not in ov, 'card 叠层不能同时指定 text 或 source')
@@ -251,11 +272,52 @@ def validate_card_spec(ov, duration):
             _require(item_acc in ACCENTS, f'items[{idx}].accent 无效：{item_acc!r}')
         if 'note' in card and card['note'] is not None:
             _clean_text(card['note'], 'stat_compare.note', max_len=38)
+    elif kind == 'progress_compare':
+        _require(set(card) <= {'kind', 'theme', 'accent', 'items', 'note', 'anim_seconds'},
+                 'progress_compare 包含未知字段')
+        anim_s = card.get('anim_seconds', 0.85)
+        _require(type(anim_s) in (int, float) and 0.15 <= anim_s <= 4.0, 'progress_compare.anim_seconds 需在 0.15..4.0 之间')
+        items = card.get('items')
+        _require(isinstance(items, list) and 1 <= len(items) <= 2, 'progress_compare.items 须包含 1 至 2 项')
+        for idx, item in enumerate(items):
+            _require(isinstance(item, dict) and set(item) <= {'label', 'value', 'unit', 'accent', 'ratio', 'numeric_value'},
+                     f'progress_compare.items[{idx}] 字段无效')
+            _clean_text(item.get('label'), f'items[{idx}].label', max_len=20)
+            _clean_text(str(item.get('value', '')), f'items[{idx}].value', max_len=24)
+            if 'unit' in item and item['unit'] is not None:
+                _clean_text(item['unit'], f'items[{idx}].unit', max_len=14, allow_empty=True)
+            if 'ratio' in item and item['ratio'] is not None:
+                _require(type(item['ratio']) in (int, float) and 0.05 <= item['ratio'] <= 1.0,
+                         f'items[{idx}].ratio 需在 0.05..1.0 之间')
+            if 'numeric_value' in item and item['numeric_value'] is not None:
+                _require(type(item['numeric_value']) in (int, float) and item['numeric_value'] >= 0,
+                         f'items[{idx}].numeric_value 需为非负数')
+            item_acc = item.get('accent', accent)
+            _require(item_acc in ACCENTS, f'items[{idx}].accent 无效：{item_acc!r}')
+        if 'note' in card and card['note'] is not None:
+            _clean_text(card['note'], 'progress_compare.note', max_len=38)
+    elif kind == 'number_roll':
+        _require(set(card) <= {'kind', 'theme', 'accent', 'label', 'from_value', 'value', 'decimals', 'prefix', 'unit', 'note', 'anim_seconds'},
+                 'number_roll 包含未知字段')
+        _clean_text(card.get('label'), 'number_roll.label', max_len=24)
+        _require(type(card.get('value')) in (int, float), 'number_roll.value 须为数值')
+        fv = card.get('from_value', 0)
+        _require(type(fv) in (int, float), 'number_roll.from_value 须为数值')
+        dec = card.get('decimals', 0 if (isinstance(fv, int) and isinstance(card.get('value'), int)) else 1)
+        _require(isinstance(dec, int) and 0 <= dec <= 3, 'number_roll.decimals 需为 0..3 的整数')
+        if 'prefix' in card and card['prefix'] is not None:
+            _clean_text(card['prefix'], 'number_roll.prefix', max_len=10, allow_empty=True)
+        if 'unit' in card and card['unit'] is not None:
+            _clean_text(card['unit'], 'number_roll.unit', max_len=14, allow_empty=True)
+        if 'note' in card and card['note'] is not None:
+            _clean_text(card['note'], 'number_roll.note', max_len=38)
+        anim_s = card.get('anim_seconds', 0.85)
+        _require(type(anim_s) in (int, float) and 0.15 <= anim_s <= 4.0, 'number_roll.anim_seconds 需在 0.15..4.0 之间')
     return dict(start=float(start), end=float(end), x=float(x), y=float(y), align=align,
                 fade_in=float(ov.get('fade_in', 0.18)), fade_out=float(ov.get('fade_out', 0.16)))
 
 
-def render_card_image(card):
+def render_card_image(card, progress=1.0):
     kind = card['kind']
     theme = card.get('theme', 'light')
     accent_key = card.get('accent', 'warm')
@@ -389,6 +451,145 @@ def render_card_image(card):
         if subtitle:
             y_sub = y_title + line_h // 2 + 10 * SCALE + sub_px // 2
             d.text((pad + inner_w / 2, y_sub), subtitle, font=f_sub, fill=pal['sub'], anchor='mm')
+        return surf, pad
+
+
+    if kind == 'progress_compare':
+        eased = _ease_out_cubic(progress)
+        items = card['items']
+        note = (card.get('note') or '').strip()
+        f_lbl = _font('medium', 26 * SCALE)
+        f_val = _font('bold', 36 * SCALE)
+        f_unit = _font('medium', 23 * SCALE)
+        f_note = _font('regular', 22 * SCALE)
+
+        # Resolve target ratios across items
+        parsed_nums = []
+        for it in items:
+            if 'numeric_value' in it and it['numeric_value'] is not None:
+                parsed_nums.append(float(it['numeric_value']))
+            else:
+                parts = _parse_value_parts(it['value'])
+                parsed_nums.append(abs(parts[1]) if parts else 1.0)
+        max_num = max(parsed_nums) if parsed_nums and max(parsed_nums) > 0 else 1.0
+        ratios = []
+        for it, num in zip(items, parsed_nums):
+            if 'ratio' in it and it['ratio'] is not None:
+                ratios.append(float(it['ratio']))
+            elif len(items) == 1:
+                ratios.append(0.88)
+            else:
+                ratios.append(max(0.10, min(1.0, num / max_num)))
+
+        pad_x, pad_y = 28 * SCALE, 20 * SCALE
+        inner_w = 680 * SCALE
+        nw = probe.textlength(note, font=f_note) if note else 0
+        inner_w = max(inner_w, round(nw + pad_x * 2))
+        track_w = inner_w - pad_x * 2
+        track_h = 18 * SCALE
+        row_h = 38 * SCALE + 10 * SCALE + track_h
+        row_gap = 18 * SCALE
+        body_h = len(items) * row_h + (len(items) - 1) * row_gap
+        note_block = (16 * SCALE + 22 * SCALE) if note else 0
+        inner_h = round(pad_y * 2 + body_h + note_block)
+        surf, pad = _card_surface(inner_w, inner_h, 28 * SCALE, pal['bg'], pal['border'], pal['shadow'])
+        d = ImageDraw.Draw(surf)
+
+        for idx, (it, target_ratio) in enumerate(zip(items, ratios)):
+            it_acc_fg, it_acc_soft = pal['accents'][it.get('accent', accent_key)]
+            ry = pad + pad_y + idx * (row_h + row_gap)
+            cy_text = ry + 19 * SCALE
+            d.text((pad + pad_x, cy_text), it['label'].strip(), font=f_lbl, fill=pal['text'], anchor='lm')
+
+            raw_val = str(it['value']).strip()
+            parts = _parse_value_parts(raw_val)
+            if parts and eased < 0.999:
+                pref, num, dec, suf = parts
+                disp_val = f'{pref}{num * eased:.{dec}f}{suf}'
+            else:
+                disp_val = raw_val
+            unit = (it.get('unit') or '').strip()
+            uw = probe.textlength(unit, font=f_unit) if unit else 0
+            right_x = pad + inner_w - pad_x
+            if uw:
+                d.text((right_x, cy_text + 2 * SCALE), unit, font=f_unit, fill=pal['sub'], anchor='rm')
+                right_x -= (uw + 8 * SCALE)
+            d.text((right_x, cy_text), disp_val, font=f_val, fill=it_acc_fg, anchor='rm')
+
+            ty = ry + 38 * SCALE + 10 * SCALE
+            tx1, tx2 = pad + pad_x, pad + pad_x + track_w
+            d.rounded_rectangle((tx1, ty, tx2, ty + track_h), radius=track_h // 2, fill=it_acc_soft)
+            cur_ratio = max(0.03, target_ratio * eased)
+            fill_w = max(track_h, round(track_w * cur_ratio))
+            d.rounded_rectangle((tx1, ty, min(tx2, tx1 + fill_w), ty + track_h), radius=track_h // 2, fill=it_acc_fg)
+
+        if note:
+            sep_y = pad + pad_y + body_h + 7 * SCALE
+            d.line((pad + pad_x, sep_y, pad + inner_w - pad_x, sep_y), fill=pal['divider'], width=max(1, SCALE))
+            ny = sep_y + 9 * SCALE + (22 * SCALE) // 2
+            d.text((pad + inner_w / 2, ny), note, font=f_note, fill=pal['note'], anchor='mm')
+        return surf, pad
+
+    if kind == 'number_roll':
+        eased = _ease_out_cubic(progress)
+        label = card['label'].strip()
+        fv = float(card.get('from_value', 0))
+        tv = float(card['value'])
+        dec = card.get('decimals', 0 if (isinstance(card.get('from_value', 0), int) and isinstance(card['value'], int)) else 1)
+        prefix = (card.get('prefix') or '').strip()
+        if prefix and not card['prefix'].endswith(' '):
+            prefix = card['prefix']
+        else:
+            prefix = card.get('prefix') or ''
+        unit = (card.get('unit') or '').strip()
+        note = (card.get('note') or '').strip()
+
+        cur_val = fv + (tv - fv) * eased
+        disp_now = f'{prefix}{cur_val:.{dec}f}'
+        disp_start = f'{prefix}{fv:.{dec}f}'
+        disp_end = f'{prefix}{tv:.{dec}f}'
+
+        f_lbl = _font('medium', 26 * SCALE)
+        f_val = _font('bold', 56 * SCALE)
+        f_unit = _font('medium', 27 * SCALE)
+        f_note = _font('regular', 22 * SCALE)
+
+        max_vw = max(probe.textlength(s, font=f_val) for s in (disp_start, disp_end, disp_now))
+        uw = probe.textlength(unit, font=f_unit) if unit else 0
+        val_total_w = max_vw + (10 * SCALE + uw if uw else 0)
+        lw = probe.textlength(label, font=f_lbl)
+        pill_w = round(lw + 32 * SCALE)
+        pill_h = 38 * SCALE
+        nw = probe.textlength(note, font=f_note) if note else 0
+
+        pad_x, pad_y = 34 * SCALE, 20 * SCALE
+        inner_w = round(max(pill_w, val_total_w, nw) + pad_x * 2)
+        val_h = 62 * SCALE
+        body_h = pill_h + 12 * SCALE + val_h
+        note_block = (14 * SCALE + 22 * SCALE) if note else 0
+        inner_h = round(pad_y * 2 + body_h + note_block)
+        surf, pad = _card_surface(inner_w, inner_h, 30 * SCALE, pal['bg'], pal['border'], pal['shadow'])
+        d = ImageDraw.Draw(surf)
+
+        cx = pad + inner_w / 2
+        py = pad + pad_y + pill_h // 2
+        d.rounded_rectangle((cx - pill_w / 2, py - pill_h // 2, cx + pill_w / 2, py + pill_h // 2),
+                            radius=pill_h // 2, fill=accent_soft)
+        d.text((cx, py), label, font=f_lbl, fill=accent_fg, anchor='mm')
+
+        vy = pad + pad_y + pill_h + 12 * SCALE + val_h // 2
+        now_vw = probe.textlength(disp_now, font=f_val)
+        now_total = now_vw + (10 * SCALE + uw if uw else 0)
+        vx = cx - now_total / 2
+        d.text((vx, vy), disp_now, font=f_val, fill=accent_fg, anchor='lm')
+        if uw:
+            d.text((vx + now_vw + 10 * SCALE, vy + 6 * SCALE), unit, font=f_unit, fill=pal['sub'], anchor='lm')
+
+        if note:
+            sep_y = pad + pad_y + body_h + 6 * SCALE
+            d.line((pad + pad_x, sep_y, pad + inner_w - pad_x, sep_y), fill=pal['divider'], width=max(1, SCALE))
+            ny = sep_y + 8 * SCALE + (22 * SCALE) // 2
+            d.text((cx, ny), note, font=f_note, fill=pal['note'], anchor='mm')
         return surf, pad
 
     # kind == 'stat_compare'
@@ -556,5 +757,38 @@ def card_layout_bounds(ov, duration):
         img_y1=img_y1,
         bounds=[vis_x1, vis_x2, vis_y1, vis_y2],
         digest=digest,
+        animated=is_animated_card(ov['card']),
+        anim_seconds=float(ov['card'].get('anim_seconds', 0.85)) if is_animated_card(ov['card']) else 0.0,
         **meta,
     )
+
+
+def write_animated_card_mov(ov, cinfo, out_mov_path, preset_fps, ffmpeg_bin):
+    ov_dur = cinfo['end'] - cinfo['start']
+    anim_sec = min(float(cinfo.get('anim_seconds', 0.85)), max(0.15, ov_dur))
+    anim_fps = max(12, min(int(preset_fps), 30))
+    n_frames = max(2, round(anim_sec * anim_fps))
+    w, h = cinfo['img'].size
+    cmd = [
+        ffmpeg_bin, '-v', 'error', '-y',
+        '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{w}x{h}', '-r', str(anim_fps),
+        '-i', '-', '-c:v', 'png', str(out_mov_path),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+    try:
+        for idx in range(n_frames):
+            p = idx / (n_frames - 1) if n_frames > 1 else 1.0
+            frame_img, _ = render_card_image(ov['card'], progress=p)
+            if frame_img.size != (w, h):
+                frame_img = frame_img.resize((w, h), Image.Resampling.LANCZOS)
+            proc.stdin.write(frame_img.tobytes())
+        proc.stdin.close()
+    except Exception:
+        proc.kill()
+        raise
+    stderr = proc.stderr.read().decode('utf8', errors='replace') if proc.stderr else ''
+    ret = proc.wait()
+    if ret != 0:
+        raise RuntimeError(f'动态卡片编码失败：{stderr.strip()}')
+    return dict(anim_seconds=anim_sec, anim_fps=anim_fps, frames=n_frames)
