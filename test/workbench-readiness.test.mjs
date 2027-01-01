@@ -79,7 +79,7 @@ test('当前校样必须核对渲染清单、全部输入实际指纹及输出�
 test('已通过候选不冒充采用，已采用但审片过期保持采用证据并列入待复核',async t=>{
   const f=await fixture(t),h=await f.save('assets/new.mp4');
   f.snapshot.storyboard.candidates=[{id:'c1',shotId:'pending',source:'assets/new.mp4',sha256:h}];
-  const reviews={shots:[{shotId:'pending',media:[{candidateId:'c1',source:'assets/new.mp4',sha256:h,currentReview:{status:'approved'}}],effectiveReview:null}],history:[]};
+  const reviews={version:2,shots:[{shotId:'pending',media:[{candidateId:'c1',source:'assets/new.mp4',sha256:h,currentReview:{status:'approved'}}],effectiveReview:null}],history:[]};
   const get=()=>readProjectReadiness({...f,readReviews:async()=>reviews});
   let row=(await get()).shots[1];assert.equal(row.adopted,false);assert.equal(row.review,'passed');assert.equal(row.issues[0].label,'候选通过，待采用');
   f.snapshot.draft.shots[1].adoptedCandidate={id:'c1',source:'assets/new.mp4'};

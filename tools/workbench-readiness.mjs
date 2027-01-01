@@ -59,10 +59,18 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     if(!args&&json(Buffer.from(row.args??''))?.request_id!==id)return null;
     return row;
   }
+  const reviewRows=reviews?.version===version?reviews.shots??[]:[];
   const candidates=new Map();
   for(const c of snapshot?.storyboard?.candidates??[]){
-    if(digest(c.sha256)&&await media(c.source,['video','image'])===c.sha256){
-      const bag=candidates.get(c.shotId)??[];bag.push(c);candidates.set(c.shotId,bag);
+    // Native/generation receipts carry their own pinned hash. A legacy production
+    // candidate can lack that field: only the exact project/shot/candidate/source
+    // association verified by readProjectReviews' local probe can fill this gap.
+    // Never replace a mismatching pinned hash with a newly observed one.
+    const matching=reviewRows.filter(s=>s.shotId===c.shotId).flatMap(s=>s.media??[])
+      .filter(m=>m.candidateId===c.id&&m.source===c.source);
+    const expected=c.sha256===undefined&&matching.length===1?matching[0].sha256:c.sha256;
+    if(digest(expected)&&await media(c.source,['video','image'])===expected){
+      const bag=candidates.get(c.shotId)??[];bag.push({...c,sha256:expected});candidates.set(c.shotId,bag);
     }
   }
   const counts=Object.fromEntries(Object.keys(labels).map(k=>[k,0]));
@@ -78,9 +86,10 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     const pin=selected&&Object.hasOwn(snapshot?.candidateHashes??{},selected.source)?snapshot.candidateHashes[selected.source]:null;
     const adopted=!!fileHash&&valid&&(!selected||(fileHash===pin&&associated.some(c=>c.id===selected.id&&c.source===selected.source&&c.sha256===pin)));
     const source=adopted?'verified':effectiveSource?'unknown':'missing';
-    const reviewRow=reviews?.shots?.find(s=>s.shotId===shot.id);
-    const currentReview=adopted&&reviewRow?reviewStatus(reviewRow.effectiveReview):null;
-    const stale=reviews?.history?.some(r=>r.shotId===shot.id&&r.stale);
+    const reviewRow=reviewRows.find(s=>s.shotId===shot.id);
+    const effectiveReviewMedia=reviewRow?.media?.find(m=>m.candidateId===(selected?.id??null)&&m.source===effectiveSource&&m.sha256===fileHash);
+    const currentReview=adopted&&effectiveReviewMedia?reviewStatus(effectiveReviewMedia.currentReview):null;
+    const stale=reviews?.version===version&&reviews.history?.some(r=>r.shotId===shot.id&&r.stale);
     let review=currentReview??(reviewRow?stale?'stale':'unreviewed':'unknown');
     let generation=ledger===null||!getJob?'unknown':'none';
     const states=[];

@@ -35,3 +35,42 @@ test('手机进度以真实镜头按钮导航；落盘版本与未保存内容�
   await page.getByText('校样 · 历史记录').waitFor();
   assert.equal(requests,2);
 });
+
+test('旧 production 明确关联但无原始SHA的真实图片候选可审；仅采信当前审片媒体身份',async t=>{
+  const {mkdtemp,mkdir,writeFile,rm,realpath}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {PNG}=await import('pngjs');
+  const {readProjectReviews}=await import('../tools/workbench-reviews.mjs');
+  const {readProjectReadiness}=await import('../tools/workbench-readiness.mjs');
+  const rootReal=await realpath(await mkdtemp(join(tmpdir(),'readiness-old-candidate-')));
+  t.after(()=>rm(rootReal,{recursive:true,force:true}));
+  const projectId='第01期-旧候选',dir=join(rootReal,projectId,'制作');
+  await mkdir(join(dir,'assets'),{recursive:true});
+  const art=new PNG({width:16,height:16});art.data.fill(255);
+  const bytes=PNG.sync.write(art);
+  await writeFile(join(dir,'assets','old.png'),bytes);
+  await writeFile(join(dir,'assets','candidate.png'),bytes);
+  const shot={id:'old',source:'assets/old.png',duration:4,start:0,end:4,referenceIds:[],narration:'',prompt:'',locked:false,captionTexts:[],candidateIds:['V01']};
+  const candidate={id:'V01',shotId:'old',source:'assets/candidate.png'};
+  const snapshot={version:1,draft:{projectId,shots:[shot]},storyboard:{candidates:[candidate]}};
+  let review=await readProjectReviews({rootReal,projectId,snapshot});
+  const proof=review.shots[0].media.find(m=>m.candidateId==='V01');
+  assert.ok(proof?.sha256,'原有明确关联候选通过本机媒体探测');
+  const read=()=>readProjectReadiness({rootReal,projectId,snapshot,readReviews:()=>review});
+  // Original and candidate have the same bytes but different explicit identities.
+  let result=await read();assert.equal(result.shots[0].state,'review');
+  // Explicit pinned generation identities cannot be repaired by review metadata.
+  candidate.sha256='0'.repeat(64);
+  result=await read();assert.equal(result.shots[0].state,'adopted');
+  delete candidate.sha256;
+  // A previous draft's successful probe is not current evidence.
+  review.version=0;result=await read();assert.equal(result.shots[0].state,'adopted');
+  review.version=1;
+  shot.adoptedCandidate={id:'V01',source:candidate.source};
+  snapshot.candidateHashes={[candidate.source]:proof.sha256};
+  review=await readProjectReviews({rootReal,projectId,snapshot});
+  result=await read();assert.equal(result.shots[0].state,'adopted');
+  await writeFile(join(dir,'assets','candidate.png'),'new non-image bytes');
+  result=await read();assert.equal(result.shots[0].state,'unknown');
+});
