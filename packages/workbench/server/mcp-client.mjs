@@ -41,13 +41,13 @@ export function createMcpClient({url,token,tokenFile}={}){
   }
   const dispose=entry=>entry.disposed??=entry.ready.then(c=>c.close()).catch(()=>{});
   return {
-    async call(tool,args={}){
+    async call(tool,args={},options){
       if(closed)throw new McpOffline();
       const entry=current??={ready:connect(),users:0};entry.users++;
       let reply;
       try{
-        const options=tool==='job_revision'?{timeout:3000}:undefined;
-        reply=await (await entry.ready).callTool({name:tool,arguments:args},options);
+        const defaults=tool==='job_revision'?{timeout:3000}:tool==='job_media'?{timeout:2000}:undefined;
+        reply=await (await entry.ready).callTool({name:tool,arguments:args},options??defaults);
       }
       catch{if(current===entry)current=null;throw new McpOffline();}
       finally{if(--entry.users===0&&current!==entry)await dispose(entry);}

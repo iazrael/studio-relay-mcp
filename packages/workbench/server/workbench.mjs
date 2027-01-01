@@ -222,7 +222,18 @@ async function digestFile(path, info, cache) {
   return digest;
 }
 
+// Origins are an optional enhancement of local media. Never couple browsing or
+// editing to an unhealthy generation service, including a hung series of batches.
 async function mediaLinks(ctx, rootReal, projects, request_id) {
+  const budget=2000,deadline=performance.now()+budget,controller=new AbortController();
+  let timer;
+  const expired=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(new Map());},budget);});
+  const remaining=()=>Math.floor(deadline-performance.now());
+  const pending=collectMediaLinks(ctx,rootReal,projects,request_id,remaining,controller.signal).catch(()=>new Map());
+  try{return await Promise.race([pending,expired]);}
+  finally{clearTimeout(timer);}
+}
+async function collectMediaLinks(ctx, rootReal, projects, request_id, remaining, signal) {
   const bySize=new Map(),links=new Map();
   for(const project of projects)for(const asset of project.assets){
     if(!bySize.has(asset.bytes))bySize.set(asset.bytes,[]);
@@ -230,10 +241,12 @@ async function mediaLinks(ctx, rootReal, projects, request_id) {
   }
   const sizes=[...bySize.keys()].filter(n=>Number.isSafeInteger(n)&&n>0&&n<=80*1024*1024);
   for(let i=0;i<sizes.length;i+=128){
-    const reply=await ctx.mcp.call('job_media',{...(request_id?{request_id}:{}),sizes:sizes.slice(i,i+128)});
+    const time=remaining();if(time<=0||signal.aborted)return new Map();
+    const reply=await ctx.mcp.call('job_media',{...(request_id?{request_id}:{}),sizes:sizes.slice(i,i+128)},{timeout:time,signal});
     for(const x of reply.links){
       if((request_id&&request_id!==x.request_id)||!['reference','result'].includes(x.role)||!bySize.has(x.bytes))continue;
       for(const {file,asset} of bySize.get(x.bytes)){
+        if(remaining()<=0||signal.aborted)return new Map();
         try{
           const info=await lstat(file);
           if(!info.isFile()||info.size!==x.bytes||await digestFile(file,info,ctx.digests)!==x.sha256)continue;
@@ -847,13 +860,8 @@ async function handle(req, res, ctx) {
       const projects = await listProjects(rootReal);
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       const assets = await scanAssets(rootReal, id.value);
-      try{
-        const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
-        for(const a of assets)a.taskIds=[...new Set(links.get(a.id)?.map(v=>v.id)??[])];
-      }catch(e){
-        if(!(e instanceof McpOffline))throw e;
-        for(const a of assets)a.taskIds=[];
-      }
+      const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
+      for(const a of assets)a.taskIds=[...new Set(links.get(a.id)?.map(v=>v.id)??[])];
       return sendJson(res, 200, { assets });
     }
     if(segments.length===2&&segments[1]==='tasks'){
