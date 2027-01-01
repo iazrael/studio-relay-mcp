@@ -15,6 +15,8 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   let browser;t.after(async()=>{await browser?.close();await wb.close();await rm(dir,{recursive:true,force:true});if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;});
   await wb.start();const origin='http://127.0.0.1:'+wb.server.address().port;
   browser=await chromium.launch();const p=await browser.newPage({viewport:{width:393,height:852},hasTouch:true});p.setDefaultTimeout(5000);
+  // The same browser fallback must work in the newly added LAN HTTP planning flow.
+  await p.addInitScript(()=>Object.defineProperty(crypto,'randomUUID',{value:undefined}));
   await p.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
   const btn=(parent,name)=>parent.getByRole('button',{name,exact:true});
   const snap=async name=>{const out=process.env.WORKBENCH_PLANNING_CAPTURE;if(out){await mkdir(out,{recursive:true});await p.screenshot({path:join(out,name+'.png'),animations:'disabled'});}};

@@ -1,3 +1,4 @@
+import {uid} from './browser.mjs';
 // A transient input surface: all durable content still belongs to doc.shots.
 const element=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 const action=(text,handler,primary=false)=>{const b=element('button','btn ui-press'+(primary?' btn--primary':''),text);b.type='button';b.onclick=handler;return b;};
@@ -85,7 +86,7 @@ export function openPlanning({append,canEdit}){
     busy=true;confirm.disabled=true;goBack.disabled=true;close.disabled=true;
     try{
       // UUID is generated only by the app, not constructed from pasted content.
-      const shots=rows.map(row=>({id:'shot-new-'+crypto.randomUUID(),source:null,start:0,end:0,captionTexts:[],candidateIds:[],referenceIds:[],locked:false,draftAdded:true,...trimmed(row)}));
+      const shots=rows.map(row=>({id:'shot-new-'+uid(),source:null,start:0,end:0,captionTexts:[],candidateIds:[],referenceIds:[],locked:false,draftAdded:true,...trimmed(row)}));
       if(await append(shots))d.close();
     }catch(e){report(e.message);}
     finally{busy=false;confirm.disabled=false;goBack.disabled=false;close.disabled=false;}
