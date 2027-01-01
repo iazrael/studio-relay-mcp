@@ -65,7 +65,7 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 
 ## 系列制作与发布
 
-完整制作先读[系列制作规范](references/series.md)与[项目目录与工程规范](../../../projects/工程规范.md)，建项目时运行 `python3 -B tools/release.py init "$ep"`。执行中只在 `制作/制作记录.md` 手写决策、异常原号、证据和恢复验证；逐单的请求、状态、耗时和用量由 `node tools/production.mjs ledger` 从驱动台账生成到 `制作/任务台账.md`，不手抄。收尾按[发布与验收](references/release.md)通过 `stage` 同步无水印母版，交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、`制作/制作记录.md`、`复盘分析.md` 和 `发布/验收/交付清单.json`，并通过 `release.py doctor "$ep" --stage ready`。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。问题记录写进 `复盘分析.md`，不另建文件。
+完整制作先读[系列制作规范](references/series.md)与[项目目录与工程规范](../../../projects/工程规范.md)，建项目时运行 `python3 -B packages/workbench/tools/release.py init "$ep"`。执行中只在 `制作/制作记录.md` 手写决策、异常原号、证据和恢复验证；逐单的请求、状态、耗时和用量由 `node packages/workbench/tools/production.mjs ledger` 从驱动台账生成到 `制作/任务台账.md`，不手抄。收尾按[发布与验收](references/release.md)通过 `stage` 同步无水印母版，交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、`制作/制作记录.md`、`复盘分析.md` 和 `发布/验收/交付清单.json`，并通过 `release.py doctor "$ep" --stage ready`。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。问题记录写进 `复盘分析.md`，不另建文件。
 
 所有生成工具（含 discuss、draw、tts、lyria 和 Flow）共用以下恢复规则。
 
@@ -88,9 +88,9 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 本机共用 `projects/watermarks.json`（不入 Git，示例模板见 [projects/watermarks.example.json](../../../projects/watermarks.example.json)），也可用 `--config` 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 `logo_position` 选择 `top-right`（默认）、`top-left`、`bottom-right` 或 `bottom-left`。未设 logo 时使用 `name` 作为固定文字。`id` 单独填写平台 ID，保留 `@` 等需要展示的前缀，单层不透明度设为 0 可关闭该层。
 
 ```sh
-python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --all --preview
+python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --all --preview
 # 目视核对全部预览后再导出
-python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/videos" --all --seed "$(cat "$ep/发布/平台版/preview/seed.txt")"
+python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/videos" --all --seed "$(cat "$ep/发布/平台版/preview/seed.txt")"
 ```
 
 `--all` 按启用的移动 ID 和实际 Logo 位置去重。两者都相同时共用配置中首个平台的样式和文件。后续新增单个平台时，对已有目录追加 `--platform <p> --merge` 增量补导，不覆写旧平台。正式验收使用上面的固定目录，禁止在期根另建散装水印目录。预览生成四帧拼图，正式导出保留原音轨。更改署名后仍从无水印母版重做。

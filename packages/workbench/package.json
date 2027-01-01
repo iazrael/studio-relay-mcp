@@ -1,0 +1,27 @@
+{
+  "name": "@studio-relay/workbench",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server/workbench.mjs",
+    "test": "node test/suites.mjs unit",
+    "test:browser": "node test/suites.mjs browser",
+    "test:media": "node test/suites.mjs media",
+    "test:native": "node test/suites.mjs native",
+    "test:acceptance": "node test/suites.mjs acceptance",
+    "test:all": "node test/suites.mjs all"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "pngjs": "7.0.0",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "playwright": "1.57.0"
+  }
+}

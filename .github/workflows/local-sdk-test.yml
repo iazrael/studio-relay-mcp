@@ -1,13 +1,36 @@
-name: Deterministic MCP and workbench contracts
+name: StudioRelay CI
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  test:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mcp: ${{ steps.scope.outputs.mcp }}
+      mcp_browser: ${{ steps.scope.outputs.mcp_browser }}
+      workbench: ${{ steps.scope.outputs.workbench }}
+      integration: ${{ steps.scope.outputs.integration }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-vm-modules --test tools/ci/*.test.mjs
+      - run: node --experimental-vm-modules tools/ci/boundaries.mjs
+      - id: scope
+        run: node tools/ci/impact.mjs
+  mcp-unit:
+    needs: plan
+    if: needs.plan.outputs.mcp == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -15,10 +38,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts
-      # No Chromium, FFmpeg, production accounts or remote generation.
-      - run: npm test
+      - run: npm ci --workspace @studio-relay/mcp --include-workspace-root=false --ignore-scripts
+      - run: npm test --workspace @studio-relay/mcp
+  mcp-browser:
+    needs: plan
+    if: needs.plan.outputs.mcp_browser == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --workspace @studio-relay/mcp --include-workspace-root=false --ignore-scripts
+      - run: npm exec --workspace @studio-relay/mcp -- playwright install --with-deps chromium
+      - run: npm run test:browser --workspace @studio-relay/mcp
+  workbench-unit:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --workspace @studio-relay/workbench --include-workspace-root=false --ignore-scripts
+      - run: npm test --workspace @studio-relay/workbench
   workbench-browser:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -26,14 +75,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
-      # Candidate receipt test generates short local MP4 files.
+      - run: npm ci --workspace @studio-relay/workbench --include-workspace-root=false --ignore-scripts
+      - run: npm exec --workspace @studio-relay/workbench -- playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: npm run test:workbench
+      - run: npm run test:browser --workspace @studio-relay/workbench
   workbench-media:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,29 +92,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
+      - run: npm ci --workspace @studio-relay/workbench --include-workspace-root=false --ignore-scripts
+      - run: npm exec --workspace @studio-relay/workbench -- playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - run: python -m pip install 'Pillow>=10,<14'
-      - run: npm run test:workbench-media
-      - run: mkdir -p "$RUNNER_TEMP/workbench-evidence"
-      - run: npm run test:workbench-acceptance
-        env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
-      - run: npm run test:workbench-phase2
-        env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
-      - run: npm run test:workbench-phase3
-        env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: workbench-acceptance
-          path: ${{ runner.temp }}/workbench-evidence
-          if-no-files-found: ignore
-
-  workbench-phase4:
+      - run: python -m pip install 'Pillow>=10,<14' 'numpy>=2,<3'
+      - run: npm run test:media --workspace @studio-relay/workbench
+  workbench-native:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -75,25 +110,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
+      - run: npm ci --workspace @studio-relay/workbench --include-workspace-root=false --ignore-scripts
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - run: python -m pip install 'Pillow>=10,<14'
-      - run: mkdir -p "$RUNNER_TEMP/workbench-phase4-evidence"
-      - run: npm run test:workbench-phase4
-        env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-phase4-evidence
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: workbench-phase4
-          path: ${{ runner.temp }}/workbench-phase4-evidence
-          if-no-files-found: ignore
-
-
-  workbench-phase5:
+      - run: python -m pip install 'Pillow>=10,<14' 'numpy>=2,<3'
+      - run: npm run test:native --workspace @studio-relay/workbench
+  workbench-acceptance:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -102,46 +127,50 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
+      - run: npm ci --workspace @studio-relay/workbench --include-workspace-root=false --ignore-scripts
+      - run: npm exec --workspace @studio-relay/workbench -- playwright install --with-deps chromium
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - run: python -m pip install 'Pillow>=10,<14'
-      - run: mkdir -p "$RUNNER_TEMP/workbench-phase5-evidence"
-      # Local mock generation, local fixtures, real Chromium and native film only.
-      - run: npm run test:workbench-phase5
+      - run: python -m pip install 'Pillow>=10,<14' 'numpy>=2,<3'
+      - run: mkdir -p "$RUNNER_TEMP/workbench-evidence"
+      - run: npm run test:acceptance --workspace @studio-relay/workbench
         env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-phase5-evidence
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: workbench-phase5
-          path: ${{ runner.temp }}/workbench-phase5-evidence
-          if-no-files-found: ignore
-
-  workbench-phase6:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: npm install --ignore-scripts
-      - run: npx playwright install --with-deps chromium
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
-      - run: python -m pip install 'Pillow>=10,<14'
-      - run: mkdir -p "$RUNNER_TEMP/workbench-phase6-evidence"
-      # Local generated fixtures and deterministic provider doubles only.
-      - run: npm run test:workbench-phase6
-        env:
-          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-phase6-evidence
+          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
           WORKBENCH_TEST_BUILD: ${{ github.sha }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: workbench-phase6
-          path: ${{ runner.temp }}/workbench-phase6-evidence
+          name: workbench-acceptance
+          path: ${{ runner.temp }}/workbench-evidence
           if-no-files-found: warn
+  integration:
+    needs: plan
+    if: needs.plan.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      # Two real local HTTP processes; no production browser/account.
+      # Artifact import and narration receipts use real ffprobe/FFmpeg decoding.
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: ffprobe -version && ffmpeg -version
+      - run: npm run test:integration
+  required:
+    name: StudioRelay CI gate
+    if: always()
+    needs: [plan, mcp-unit, mcp-browser, workbench-unit, workbench-browser, workbench-media, workbench-native, workbench-acceptance, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tools/ci/impact.mjs gate
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}

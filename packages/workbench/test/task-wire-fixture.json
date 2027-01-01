@@ -1,0 +1,454 @@
+{
+  "details": {
+    "t-complete": {
+      "id": "t-complete",
+      "kind": "flow_video",
+      "kindLabel": "视频生成",
+      "state": "complete",
+      "recovery": "done",
+      "recoveryLabel": "已完成",
+      "downloadRetryable": false,
+      "created": "2026-12-30T13:00:00.000Z",
+      "error": null,
+      "recoveryHint": null,
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": 240000,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": null,
+        "options": {
+          "aspect_ratio": "9:16",
+          "duration": "8",
+          "model": "veo-3.1-fast"
+        }
+      },
+      "args": {
+        "request_id": "t-complete",
+        "prompt": "完成视频",
+        "aspect_ratio": "9:16",
+        "duration_seconds": 8,
+        "model": "veo-3.1-fast"
+      },
+      "result": {
+        "clip_id": "clip-1",
+        "bytes": 1234,
+        "timings_ms": {
+          "generate": 5
+        }
+      },
+      "slots": [
+        {
+          "instance": "103bf5b29dd1",
+          "tool": "draw",
+          "slot": 1,
+          "phase": "bound",
+          "active": true,
+          "jobState": "complete",
+          "reason": null
+        }
+      ],
+      "actions": [],
+      "media": []
+    },
+    "t-dl-queued": {
+      "id": "t-dl-queued",
+      "kind": "tts",
+      "kindLabel": "配音",
+      "state": "download_queued",
+      "recovery": "active",
+      "recoveryLabel": "进行中",
+      "downloadRetryable": false,
+      "created": "2026-12-30T10:30:00.000Z",
+      "error": null,
+      "recoveryHint": "补下载已排队，正在执行，无需重复操作。",
+      "plan": {
+        "modelId": "gemini-3.8-flash-tts",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "tts:model:gemini-3.8-flash-tts",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-dl-queued",
+        "text": "补下载中台词"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-download": {
+      "id": "t-download",
+      "kind": "tts",
+      "kindLabel": "配音",
+      "state": "download_held",
+      "recovery": "download",
+      "recoveryLabel": "下载失败",
+      "downloadRetryable": false,
+      "created": "2026-12-30T10:00:00.000Z",
+      "error": "下载产物：标签页容量不足，下载被挂起。",
+      "recoveryHint": "下载因标签页容量不足挂起。请等阻塞任务完成、容量空出，再用 MCP 的 job_retry_download 只补下载，不会重新生成。",
+      "blockingRequestIds": [
+        "cap-secret-xyz"
+      ],
+      "plan": {
+        "modelId": "gemini-3.8-flash-tts",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "tts:model:gemini-3.8-flash-tts",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-download",
+        "text": "下载失败台词"
+      },
+      "result": null,
+      "slots": [
+        {
+          "instance": "11c106d18740",
+          "tool": "tts",
+          "slot": 1,
+          "phase": "unknown",
+          "active": false,
+          "jobState": "download_held",
+          "reason": "上次开页或关闭中断，请人工核对原窗口"
+        }
+      ],
+      "actions": [],
+      "media": []
+    },
+    "t-held-capacity": {
+      "id": "t-held-capacity",
+      "kind": "discuss",
+      "kindLabel": "对话",
+      "state": "held",
+      "recovery": "resume",
+      "recoveryLabel": "已挂起",
+      "downloadRetryable": false,
+      "created": "2026-12-30T09:30:00.000Z",
+      "error": "标签页容量不足：仍有任务占用会话页。",
+      "recoveryHint": "任务因标签页容量不足挂起，服务重启不会自动恢复。请等阻塞任务完成、容量空出后，再用原工具、原编号和相同参数重新提交。",
+      "blockingRequestIds": [
+        "blocker-9",
+        "blocker-8"
+      ],
+      "plan": {
+        "modelId": "gemini-4-neon",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "discuss:named:ep1-plot",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-held-capacity",
+        "prompt": "容量挂起",
+        "session": "ep1-plot"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-held": {
+      "id": "t-held",
+      "kind": "discuss",
+      "kindLabel": "对话",
+      "state": "held",
+      "recovery": "resume",
+      "recoveryLabel": "已挂起",
+      "downloadRetryable": false,
+      "created": "2026-12-30T09:00:00.000Z",
+      "error": "请先恢复同一会话中更早的任务。",
+      "recoveryHint": "任务排队时被挂起，服务重启不会自动恢复。请先处理挂起原因（见下方错误信息，例如先恢复同一会话中更早的任务），再用原工具、原编号和相同参数重新提交。",
+      "plan": {
+        "modelId": "gemini-4-neon",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "discuss:named:ep1-plot",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-held",
+        "prompt": "held 提示词",
+        "session": "ep1-plot"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-blocked": {
+      "id": "t-blocked",
+      "kind": "draw",
+      "kindLabel": "生图",
+      "state": "blocked",
+      "recovery": "resubmit",
+      "recoveryLabel": "待人工确认",
+      "downloadRetryable": false,
+      "created": "2026-12-30T08:00:00.000Z",
+      "error": "校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。校准检查：网页控件未完成，请检查当前页面。（尾部证据）",
+      "recoveryHint": "中断发生在点击提交之前，本单未提交。请人工检查平台与页面状态后，用新的请求编号重新提交。",
+      "plan": {
+        "modelId": "gemini-nano-banana-3",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "draw:named:ep1",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-blocked",
+        "prompt": "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长…（已截断）"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-legacy": {
+      "id": "t-legacy",
+      "kind": "draw",
+      "kindLabel": "生图",
+      "state": "submitted",
+      "recovery": "active",
+      "recoveryLabel": "进行中",
+      "downloadRetryable": false,
+      "created": "2026-12-29T08:00:00.000Z",
+      "error": null,
+      "recoveryHint": null,
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "draw:named:legacy",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-legacy",
+        "prompt": "legacy"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-trim-good": {
+      "id": "t-trim-good",
+      "kind": "flow_trim",
+      "kindLabel": "片段裁剪",
+      "state": "uncertain",
+      "recovery": "review",
+      "recoveryLabel": "待核对",
+      "downloadRetryable": true,
+      "created": "2026-12-02T09:00:00.000Z",
+      "error": null,
+      "recoveryHint": "网页产物已有确认凭证，可用 MCP 的 job_retry_download 只补下载，不要重新生成。",
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": null,
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-trim-good",
+        "clip_id": "c9",
+        "start_seconds": 0,
+        "end_seconds": 3
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-trim-bad": {
+      "id": "t-trim-bad",
+      "kind": "flow_trim",
+      "kindLabel": "片段裁剪",
+      "state": "uncertain",
+      "recovery": "review",
+      "recoveryLabel": "待核对",
+      "downloadRetryable": false,
+      "created": "2026-12-02T08:00:00.000Z",
+      "error": null,
+      "recoveryHint": "结果未知：不要用同一编号重发。请用 MCP 的 job_status 核对原号，或在原网页人工确认后再决定补下载或换新编号重提。",
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": null,
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-trim-bad",
+        "clip_id": "c9",
+        "start_seconds": 0,
+        "end_seconds": 3
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-review-video": {
+      "id": "t-review-video",
+      "kind": "flow_video",
+      "kindLabel": "视频生成",
+      "state": "uncertain",
+      "recovery": "review",
+      "recoveryLabel": "待核对",
+      "downloadRetryable": true,
+      "created": "2026-12-01T13:00:00.000Z",
+      "error": null,
+      "recoveryHint": "网页产物已有确认凭证，可用 MCP 的 job_retry_download 只补下载，不要重新生成。",
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": 240000,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": null,
+        "options": {
+          "aspect_ratio": "9:16",
+          "duration": "8"
+        }
+      },
+      "args": {
+        "request_id": "t-review-video",
+        "prompt": "凭证缺 clip_id",
+        "aspect_ratio": "9:16",
+        "duration_seconds": 8
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-review-proof": {
+      "id": "t-review-proof",
+      "kind": "draw",
+      "kindLabel": "生图",
+      "state": "uncertain",
+      "recovery": "review",
+      "recoveryLabel": "待核对",
+      "downloadRetryable": true,
+      "created": "2026-12-01T12:00:00.000Z",
+      "error": "准备提交：点击后结果未确认。",
+      "recoveryHint": "网页产物已有确认凭证，可用 MCP 的 job_retry_download 只补下载，不要重新生成。",
+      "plan": {
+        "modelId": "gemini-nano-banana-3",
+        "thinkingLevel": null,
+        "timeoutMs": null,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": "draw:named:ep1",
+        "options": {}
+      },
+      "args": {
+        "request_id": "t-review-proof",
+        "prompt": "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长…（已截断）"
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    },
+    "t-review-noproof": {
+      "id": "t-review-noproof",
+      "kind": "flow_video",
+      "kindLabel": "视频生成",
+      "state": "uncertain",
+      "recovery": "review",
+      "recoveryLabel": "待核对",
+      "downloadRetryable": false,
+      "created": "2026-12-01T11:00:00.000Z",
+      "error": "等待生成：中断后结果未知。",
+      "recoveryHint": "结果未知：不要用同一编号重发。请用 MCP 的 job_status 核对原号，或在原网页人工确认后再决定补下载或换新编号重提。",
+      "plan": {
+        "modelId": null,
+        "thinkingLevel": null,
+        "timeoutMs": 240000,
+        "downloadTimeoutMs": null,
+        "temporaryChat": false,
+        "sessionKey": null,
+        "options": {
+          "aspect_ratio": "9:16",
+          "duration": "8"
+        }
+      },
+      "args": {
+        "request_id": "t-review-noproof",
+        "prompt": "无凭证视频",
+        "aspect_ratio": "9:16",
+        "duration_seconds": 8
+      },
+      "result": null,
+      "slots": [],
+      "actions": [],
+      "media": []
+    }
+  },
+  "slots": [
+    {
+      "instance": "11c106d18740",
+      "tool": "tts",
+      "slot": 1,
+      "phase": "unknown",
+      "active": false,
+      "jobId": "t-download",
+      "jobState": "download_held",
+      "reason": "上次开页或关闭中断，请人工核对原窗口"
+    },
+    {
+      "instance": "103bf5b29dd1",
+      "tool": "draw",
+      "slot": 1,
+      "phase": "bound",
+      "active": true,
+      "jobId": "t-complete",
+      "jobState": "complete",
+      "reason": "仍有依赖此页的任务：t-review-proof"
+    }
+  ],
+  "legacy": [
+    {
+      "request_id": "t-legacy",
+      "tool": "draw",
+      "reason": "升级前未决任务，请在原独立 Chrome 人工核对"
+    }
+  ],
+  "counts": {
+    "complete": 1,
+    "download_queued": 1,
+    "download_held": 1,
+    "held": 2,
+    "blocked": 2011,
+    "submitted": 1,
+    "uncertain": 5
+  },
+  "classCounts": {
+    "done": 1,
+    "active": 2,
+    "download": 1,
+    "resume": 2,
+    "resubmit": 2011,
+    "review": 5
+  }
+}

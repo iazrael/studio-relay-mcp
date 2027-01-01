@@ -4,9 +4,9 @@
 
 ## 开工和回查
 
-建好期目录后立即运行 `python3 -B tools/release.py init "$ep"`，校验 `第NN期-标题` 命名并创建标准骨架（`制作/assets/`、`制作/renders/`、`发布/封面素材/`）以及缺失的 `制作/制作记录.md`、`复盘分析.md` 和 `发布/发布记录.md` 表头。按生成的二级标题逐项填写，保留旧记录，修改版追加版本和时间。无异常时说明核对范围，未知项写明证据缺口及后续验证方式。
+建好期目录后立即运行 `python3 -B packages/workbench/tools/release.py init "$ep"`，校验 `第NN期-标题` 命名并创建标准骨架（`制作/assets/`、`制作/renders/`、`发布/封面素材/`）以及缺失的 `制作/制作记录.md`、`复盘分析.md` 和 `发布/发布记录.md` 表头。按生成的二级标题逐项填写，保留旧记录，修改版追加版本和时间。无异常时说明核对范围，未知项写明证据缺口及后续验证方式。
 
-逐单的请求、状态、生成耗时和用量不手写：收尾和需要回查时运行 `node tools/production.mjs ledger "$ep/制作/production.json" > "$ep/制作/任务台账.md"`，由驱动台账生成。`制作/制作记录.md` 只手写三类内容：决策及理由、异常（错误原文、已核实原因或推断、采取的操作与同路径验证）、排障耗时。保留额度证据，不要写入登录信息。问题记录并入 `复盘分析.md`，不另建文件：对照上期列出重复问题、改进措施、遗留问题和下期可验证的目标。
+逐单的请求、状态、生成耗时和用量不手写：收尾和需要回查时运行 `node packages/workbench/tools/production.mjs ledger "$ep/制作/production.json" > "$ep/制作/任务台账.md"`，由驱动台账生成。`制作/制作记录.md` 只手写三类内容：决策及理由、异常（错误原文、已核实原因或推断、采取的操作与同路径验证）、排障耗时。保留额度证据，不要写入登录信息。问题记录并入 `复盘分析.md`，不另建文件：对照上期列出重复问题、改进措施、遗留问题和下期可验证的目标。
 
 ## 封面
 
@@ -15,8 +15,8 @@
 发布含 B站或公众号视频等横屏封面平台时，不得直接裁切竖图，须单独生成 16:9 无字横屏底图（附当期角色卡或竖屏底图保持人物、道具与画风一致）。构图时把人物与核心道具收在中央 4:3 安全区（1440×1080，左右各留 240px 场景延展），顶部留出标题空间。先审无字原图，再用 `--ratio 16:9` 排版，文字默认约束在 4:3 安全区内。同时检查 `封面-横屏.jpg`（16:9 全幅，B站个人空间 / 公众号视频）、`缩略图-横屏.jpg` 与 `裁切-4x3.jpg`（B站首页推荐），确认不截断标题、关键表情或核心道具。实际平台预览另验。
 
 ```sh
-python3 -B tools/release.py cover "$ep/发布/封面素材/竖屏底图.jpg" "$font" "$ep/发布/封面素材/竖屏预览" "$line1" "$line2"
-python3 -B tools/release.py cover "$ep/发布/封面素材/横屏底图.jpg" "$font" "$ep/发布/封面素材/横屏预览" "$line1" "$line2" --ratio 16:9
+python3 -B packages/workbench/tools/release.py cover "$ep/发布/封面素材/竖屏底图.jpg" "$font" "$ep/发布/封面素材/竖屏预览" "$line1" "$line2"
+python3 -B packages/workbench/tools/release.py cover "$ep/发布/封面素材/横屏底图.jpg" "$font" "$ep/发布/封面素材/横屏预览" "$line1" "$line2" --ratio 16:9
 ```
 
 cover 的字体参数可传 `auto`，从内置候选自动选一个可用的中文粗体字体，一个都没找到时报错，此时显式传字体路径。输出目录已存在时 cover 直接报错；调整 `--y` 或构图重跑须加 `--force` 复用该目录并覆盖其中的同名产物。
@@ -44,9 +44,9 @@ cover 的字体参数可传 `auto`，从内置候选自动选一个可用的中�
 
 ## 字幕、母版定稿和平台版
 
-首帧定稿前运行 `python3 -B tools/release.py preflight "$ep/制作/project.json"`。以实际字体、关键词、描边和阴影测量安全区。按 1080×1920 坐标左右各留 80px，底边固定，最多两行。仍过长时按字符比例拆分显示时段，每段至少一秒，不能合理拆分则调整台词或时间轴。复核断句、同步、叠字和主体遮挡。SRT 保留原句。
+首帧定稿前运行 `python3 -B packages/workbench/tools/release.py preflight "$ep/制作/project.json"`。以实际字体、关键词、描边和阴影测量安全区。按 1080×1920 坐标左右各留 80px，底边固定，最多两行。仍过长时按字符比例拆分显示时段，每段至少一秒，不能合理拆分则调整台词或时间轴。复核断句、同步、叠字和主体遮挡。SRT 保留原句。
 
-默认在用户确认预览片之后才走到母版和平台版：中间版本只渲染 `$ep/制作/renders/preview-N/` 交付，不同步母版，也不导出平台版。若用户已明确授权直接完成整期本地交付，完成 `preview-N` 的技术检查与视觉抽帧核对后，可继续渲染 `$ep/制作/renders/final-N/`、同步母版并导出本地平台版，但必须在交付记录中注明“主观试听与 1 倍速全片带声播放未验”，且不执行在线发布。成片渲染输出到 `$ep/制作/renders/final-N/` 后，运行 `python3 -B tools/release.py stage "$ep" "$ep/制作/renders/final-N"` 将 `film.mp4`、`film.ass`、`film.srt` 原子同步至 `$ep/发布/母版/` 并写 `source.json`（严禁手工复制母版；更换母版前先把旧 `发布/母版/` 移入 `归档/`）。
+默认在用户确认预览片之后才走到母版和平台版：中间版本只渲染 `$ep/制作/renders/preview-N/` 交付，不同步母版，也不导出平台版。若用户已明确授权直接完成整期本地交付，完成 `preview-N` 的技术检查与视觉抽帧核对后，可继续渲染 `$ep/制作/renders/final-N/`、同步母版并导出本地平台版，但必须在交付记录中注明“主观试听与 1 倍速全片带声播放未验”，且不执行在线发布。成片渲染输出到 `$ep/制作/renders/final-N/` 后，运行 `python3 -B packages/workbench/tools/release.py stage "$ep" "$ep/制作/renders/final-N"` 将 `film.mp4`、`film.ass`、`film.srt` 原子同步至 `$ep/发布/母版/` 并写 `source.json`（严禁手工复制母版；更换母版前先把旧 `发布/母版/` 移入 `归档/`）。
 
 配置平台后，基于 `$ep/发布/母版/film.mp4` 按技能中的命令生成 `$ep/发布/平台版/preview` 和 `$ep/发布/平台版/videos` 两个目录，目视核对预览后使用同一种子。每期只导出一次；用户看完定稿又要求修改时，先把旧 `发布/母版/` 与 `发布/平台版/` 移入 `归档/` 再重做。不能用预览代替正式 MP4。自定义配置时两次导出和 audit 均传相同的 `--config`。相同水印可共用成片，平台映射见交付清单。
 
@@ -64,9 +64,9 @@ cover 的字体参数可传 `auto`，从内置候选自动选一个可用的中�
 ## 验收
 
 ```sh
-python3 -B tools/release.py copy "$ep/发布/发布文案.md" --platforms xiaohongshu,wechat,bilibili,youtube
-python3 -B tools/release.py audit "$ep" --card "$card"
-python3 -B tools/release.py doctor "$ep" --stage ready
+python3 -B packages/workbench/tools/release.py copy "$ep/发布/发布文案.md" --platforms xiaohongshu,wechat,bilibili,youtube
+python3 -B packages/workbench/tools/release.py audit "$ep" --card "$card"
+python3 -B packages/workbench/tools/release.py doctor "$ep" --stage ready
 ```
 
 `audit` 自动以 `$ep/发布/母版/source.json` 定位源渲染目录（必要时可用 `--render` 显式校验），以 `$ep/制作/` 为工程根校验输入素材指纹，检查 `制作/制作记录.md` 与 `复盘分析.md` 的必填章节、字幕排版、`$ep/发布/平台版/` 的来源、种子、轨迹与指纹，成功后输出至 `$ep/发布/验收/` 并生成全相对路径的 `交付清单.json`。重新验收前须先把旧 `$ep/发布/验收/` 移入 `归档/`。发布文案写了 `横屏封面：` 时校验文件存在且为 ≥1920×1080 的 16:9，并将其指纹写入 `交付清单.json`；平台配置含 `bilibili`、`wechat_mp`、`wechat-mp` 或 `mp`（不区分大小写）时自动强制要求横屏封面，其余平台键名可传 `--require-landscape` 强制校验。缺件或检查失败不能标为完成。自动检查只验证记录完整性，人工审核结论以 `制作/制作记录.md` 为准。检查以 `edit.json` 的渲染快照为准，核对输入和成片指纹、预设尺寸与帧率、时长、技术报告、响度（允许偏差 1 LU）和峰值（允许上浮 0.1 dB）。旧渲染没有成片指纹时只报告基础检查，不能确认文件身份。旧文案接受“正文”和正文内的标签。自动检查仅覆盖核心字段，逐项人工核对完整模板。

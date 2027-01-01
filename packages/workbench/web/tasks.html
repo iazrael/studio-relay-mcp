@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<title>任务中心 · 制作工作台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="tasks.css">
+</head>
+<body data-detail="closed">
+
+<!-- 单一图标集：24 栅格，1.6 描边，跟随 currentColor -->
+<svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 20 20"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.8 3.6v4h-4"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.5 21 19H3z"/><path d="M12 10.2v3.6"/><path d="M12 16.4v.2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.6 4.5L19 7.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.5v10.2"/><path d="M7.8 10.8 12 15l4.2-4.2"/><path d="M5 19.5h14"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 8v4.2l2.8 1.8"/></symbol>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <h1 class="topbar__title">任务中心</h1>
+  <span class="topbar__note" id="topbar-note">本机 · 只读 · 不触发生成</span>
+  <nav class="topbar__actions" aria-label="页面切换">
+    <a id="return-to-project" class="btn ui-press btn--ghost topbar__link compact-action" href="/" aria-label="素材浏览"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg><span>素材浏览</span></a>
+  </nav>
+  <button type="button" class="btn btn--icon btn--ghost ui-press compact-action" id="refresh" aria-label="刷新任务与槽位">
+    <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
+  </button>
+  <button type="button" id="task-filter-toggle" class="native-icon-action" aria-label="任务筛选" title="任务筛选" aria-haspopup="dialog" aria-controls="task-filter-dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="native-filter-badge" aria-hidden="true" hidden></span></button>
+  <button type="button" id="task-more-toggle" class="native-icon-action" aria-label="更多任务操作" title="更多任务操作" aria-haspopup="dialog" aria-controls="task-more-dialog" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></button>
+</header>
+
+<main class="layout">
+  <section class="board" aria-label="任务列表">
+    <div class="task-context">
+      <span class="task-context__scope">全工作台</span>
+      <button type="button" id="task-service-state" class="task-service-state" aria-haspopup="dialog" aria-controls="task-more-dialog" hidden></button>
+      <strong>制作队列</strong>
+      <span class="task-context__origin" id="task-origin"></span>
+    </div>
+    <div class="task-meta-group">
+    <div class="metabar">
+      <p class="metabar__text" id="meta-text">正在读取生成任务…</p>
+      <span class="sse-chip" id="sse-status" hidden></span>
+      <button type="button" class="btn btn--ghost btn--sm ui-press compact-action" id="slots-toggle" aria-expanded="false" aria-controls="slots-panel">
+        执行槽位
+      </button>
+    </div>
+    <details class="task-diagnostics"><summary aria-label="服务信息" title="服务信息"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 11v5m0-8v.1"/></svg><span>服务信息</span></summary><p id="service-diagnostics"></p></details>
+    </div>
+
+    <div class="recovery" id="recovery-strip" hidden aria-label="需要处理的任务"></div>
+    <section class="slots" id="slots-panel" hidden aria-label="执行槽位"></section>
+
+    <form class="toolbar" id="toolbar">
+      <div class="field field--search">
+        <label class="visually-hidden" for="task-search">按任务编号搜索</label>
+        <svg class="icon field__icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="task-search" placeholder="搜索任务编号" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="segmented" role="group" aria-label="按状态筛选" id="state-filter">
+        <button type="button" aria-pressed="true" data-class="all">全部</button>
+        <button type="button" aria-pressed="false" data-class="review">待核对</button>
+        <button type="button" aria-pressed="false" data-class="download">下载失败</button>
+        <button type="button" aria-pressed="false" data-class="resubmit">待人工确认</button>
+        <button type="button" aria-pressed="false" data-class="resume">已挂起</button>
+        <button type="button" aria-pressed="false" data-class="active">进行中</button>
+        <button type="button" aria-pressed="false" data-class="done">完成</button>
+        <span class="segmented__indicator" aria-hidden="true"></span>
+      </div>
+
+      <p class="toolbar__count" id="task-count" aria-live="polite"></p>
+    </form>
+
+    <div class="stage" id="stage"></div>
+  </section>
+
+  <!-- 详情：桌面为右栏；窄屏与中屏经 CSS 转为浮层（body[data-detail] 控制） -->
+  <aside class="detail" id="detail" aria-label="任务详情"></aside>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<!-- 操作确认：普通动作确认后果；studio_reconcile 第二步人工核对摘要与指纹 -->
+<dialog class="native-panel" id="task-filter-dialog" aria-labelledby="task-filter-title">
+  <header class="native-panel__head"><h2 id="task-filter-title">任务筛选</h2><button type="button" class="modal-close" id="task-filter-done" aria-label="完成筛选" title="完成筛选" data-glyph="close"></button></header>
+  <div id="task-filter-content" class="native-panel__body"></div>
+  <button type="button" class="native-panel__reset" id="task-filter-clear">清除筛选</button>
+</dialog>
+<dialog class="native-panel" id="task-more-dialog" aria-labelledby="task-more-title">
+  <header class="native-panel__head"><h2 id="task-more-title">任务与服务</h2><button type="button" class="modal-close" id="task-more-close" aria-label="关闭更多任务操作" title="关闭更多任务操作" data-glyph="close"></button></header>
+  <div id="task-more-content" class="native-panel__body"></div>
+</dialog>
+
+<dialog class="confirm" id="action-dialog" aria-labelledby="action-dialog-title">
+  <div class="confirm__body">
+    <h2 class="confirm__title" id="action-dialog-title"></h2>
+    <p class="confirm__text" id="action-dialog-text" hidden></p>
+    <pre class="confirm__summary" id="action-dialog-summary" hidden></pre>
+    <p class="confirm__fingerprint" id="action-dialog-fingerprint" hidden></p>
+    <p class="confirm__warning" id="action-dialog-warning" hidden>恢复会继续提交生成，可能消耗平台额度。</p>
+  </div>
+  <div class="confirm__actions">
+    <button type="button" class="btn ui-press" id="action-dialog-cancel">取消</button>
+    <button type="button" class="btn btn--primary ui-press" id="action-dialog-confirm">确认执行</button>
+  </div>
+</dialog>
+
+<!-- 任务详情媒体放大（复用 style.css 的 lightbox 结构） -->
+<dialog class="lightbox" id="media-lightbox" aria-labelledby="media-lightbox-title">
+  <div class="lightbox__bar">
+    <p class="lightbox__title" id="media-lightbox-title"></p>
+    <button type="button" class="modal-close" id="media-lightbox-close" aria-label="关闭放大图" title="关闭放大图" data-glyph="close"></button>
+  </div>
+  <div class="lightbox__body"><img id="media-lightbox-img" alt=""></div>
+</dialog>
+
+<p class="visually-hidden" role="status" id="live"></p>
+
+<script src="tasks.js"></script>
+</body>
+</html>
