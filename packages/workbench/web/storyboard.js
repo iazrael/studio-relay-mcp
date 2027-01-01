@@ -454,7 +454,6 @@ function applyDraftResponse(body) {
 }
 
 function applyModeChrome() {
-  $('back-to-library').href = workspaceUrl(`/index.html?project=${encodeURIComponent(PROJECT_ID)}`);
   $('sim-block').hidden = true;
   $('memory-note').textContent = '保存只更新本期 workbench-draft.json 草稿，原稿与媒体不变。';
   $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
@@ -477,6 +476,10 @@ function hideLoadError() {
 }
 
 async function initReal() {
+  // Both the loading header and the error state must return to this project,
+  // even when the draft response is slow or unavailable.
+  const library=workspaceUrl(`/index.html?project=${encodeURIComponent(PROJECT_ID)}`);
+  $('back-to-library').href=library;$('load-back').href=library;
   hideLoadError();
   announce('正在载入分镜…');
   let body;

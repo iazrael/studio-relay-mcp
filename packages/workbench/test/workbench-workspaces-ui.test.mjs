@@ -62,6 +62,21 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
       await page.locator('#back-to-library').click();
       await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
       await page.reload();await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
+      if(w===393){
+        let release;const pending=new Promise(resolve=>{release=resolve;});
+        const failDraft=async route=>{await pending;await route.fulfill({status:503,json:{error:'临时读取失败'}});};
+        await page.route('**/storyboard-draft?workspace=science',failDraft);
+        try{
+          await page.locator('#storyboard-link').click();
+          await page.locator('#back-to-library').waitFor();
+          const header=new URL(await page.locator('#back-to-library').getAttribute('href'),base);
+          assert.equal(header.searchParams.get('project'),project,'读取期间返回须保留工程');
+          release();
+          await page.locator('#load-back').click();
+          assert.equal(new URL(page.url()).searchParams.get('project'),project,'读取失败返回须保留工程');
+          await page.locator('#stage').getByText('science.jpg',{exact:true}).first().waitFor();
+        }finally{release();await page.unroute('**/storyboard-draft?workspace=science',failDraft);}
+      }
       const requests=[];page.on('request',r=>requests.push(new URL(r.url())));
       const slowTasks=async route=>{await new Promise(resolve=>setTimeout(resolve,800));await route.continue();};
       await page.route('**/tasks.js',slowTasks);
