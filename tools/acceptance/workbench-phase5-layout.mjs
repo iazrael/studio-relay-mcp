@@ -42,7 +42,7 @@ const states={
  timeline:{chrome:['.topbar','.sb-monitor__head','.sb-transport','.timeline-bar','.timeline-inspector','.sb-statusbar','.timeline-note'],content:['.sb-media','.timeline-preview','.timeline-preview video','.timeline-preview img','.timeline-tracks','.timeline-picture','.timeline-captions']}
 };
 async function shot(p,state,width,mode='light'){
- await p.waitForTimeout(180);const m=await p.evaluate(({state,spec})=>{
+ await p.waitForTimeout(180);const expectedViewport=p.viewportSize();const m=await p.evaluate(({state,spec})=>{
   const H=innerHeight,W=innerWidth;
   const usable=e=>{const r=e.getBoundingClientRect();const s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden'};
   function rect(e){if(!e||!usable(e))return null;const r=e.getBoundingClientRect();let t=Math.max(0,r.top),b=Math.min(H,r.bottom),l=Math.max(0,r.left),rr=Math.min(W,r.right);for(let n=e.parentElement;n&&n!==document.body;n=n.parentElement){const s=getComputedStyle(n),nr=n.getBoundingClientRect();if(['auto','scroll','hidden','clip'].includes(s.overflowY)){t=Math.max(t,nr.top);b=Math.min(b,nr.bottom);}if(['auto','scroll','hidden','clip'].includes(s.overflowX)){l=Math.max(l,nr.left);rr=Math.min(rr,nr.right);}}return {y:+r.y.toFixed(1),height:+r.height.toFixed(1),visibleHeight:+Math.max(0,b-t).toFixed(1),width:+r.width.toFixed(1),top:t,bottom:b,left:l,right:rr};}
@@ -64,10 +64,18 @@ async function shot(p,state,width,mode='light'){
     return {label:e.getAttribute('aria-label')||e.innerText||e.title||'',selector:e.id?'#'+e.id:e.className,width:r.width,height:r.height,visible:r.visibleHeight,fully,samples,center};
   }).filter(Boolean);
   const tracks=[...document.querySelectorAll('.timeline-tracks .timeline-row')].map(rect).filter(q=>q&&q.visibleHeight>=43.5);
-  return {state,width:W,height:H,scrollY,scrollWidth:document.documentElement.scrollWidth,chrome,chromeUnion:sumUnion(Object.values(chrome).flat()),content,controlBands,controls,targets,visibleTracks:tracks.length};
+  return {state,width:W,height:H,scrollY,scrollWidth:document.documentElement.scrollWidth,rootWidth:document.documentElement.clientWidth,rootHeight:document.documentElement.clientHeight,visualViewport:window.visualViewport?{width:visualViewport.width,height:visualViewport.height,scale:visualViewport.scale,offsetLeft:visualViewport.offsetLeft,offsetTop:visualViewport.offsetTop}:null,chrome,chromeUnion:sumUnion(Object.values(chrome).flat()),content,controlBands,controls,targets,visibleTracks:tracks.length};
  },{state,spec:states[state]});
  if((width<=430||width===852)&&['library','tasks'].includes(state)&&m.chromeUnion>96)issues.push({state,width,kind:'two-row top chrome exceeds 96px',actual:m.chromeUnion});
- if(m.scrollWidth>m.width+1)issues.push({state,width,kind:'page overflow',actual:m.scrollWidth});
+ m.expectedViewport=expectedViewport;
+ // Mobile Chromium expands its layout viewport and reduces the visual
+ // scale if the document overflows. Comparing scrollWidth to that already
+ // expanded innerWidth hides the original overflow (Linux +16px).
+ if(Math.abs(m.width-expectedViewport.width)>1||Math.abs(m.height-expectedViewport.height)>1||
+    m.rootWidth>expectedViewport.width+1||m.rootHeight>expectedViewport.height+1||
+    (width<1000&&(Math.abs(m.rootWidth-expectedViewport.width)>1||Math.abs(m.rootHeight-expectedViewport.height)>1))||
+    (m.visualViewport&&(Math.abs(m.visualViewport.width-(width<1000?expectedViewport.width:m.rootWidth))>1||Math.abs(m.visualViewport.height-(width<1000?expectedViewport.height:m.rootHeight))>1||Math.abs(m.visualViewport.scale-1)>.005)))issues.push({state,width,kind:'viewport changed by layout overflow',expected:expectedViewport,actual:{innerWidth:m.width,innerHeight:m.height,rootWidth:m.rootWidth,rootHeight:m.rootHeight,visualViewport:m.visualViewport}});
+ if(m.scrollWidth>Math.min(expectedViewport.width,m.rootWidth)+1)issues.push({state,width,kind:'page overflow',actual:m.scrollWidth});
  const target=budgets[width]?.[state];
  if(target){const [selector,min]=target;const actual=Math.max(0,...(m.content[selector]??[]).map(r=>r.visibleHeight));if(actual+1<min)issues.push({state,width,kind:'budget',selector,actual,min});m.budget={selector,min,actual,baseline:baseline[width][state],delta:Math.round((actual-baseline[width][state])*10)/10};if(state==='taskDetail'){const media=Math.max(0,...(m.content['.media-item__body']??[]).map(r=>r.visibleHeight));if(media+1<319)issues.push({state,width,kind:'task real media height',actual:media,min:319});}if(state==='timeline'&&m.visibleTracks<3)issues.push({state,width,kind:'complete visual tracks <3',actual:m.visibleTracks});}
  if(state==='timeline'&&m.width>m.height&&m.width<1000&&m.visibleTracks<1)issues.push({state,width,kind:'landscape visible full track',actual:m.visibleTracks});
