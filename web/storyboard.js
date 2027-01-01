@@ -1092,7 +1092,7 @@ function candidateIdsFor(shot) {
 function renderVersions(shot) {
   const box=$('versions');box.hidden=MODE!=='real';if(box.hidden)return;
   const ids=candidateIdsFor(shot);
-  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${shot.adoptedCandidate.id}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
+  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 · ${ids.length} 个`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
   const host=$('version-grid');host.replaceChildren();if(!box.open)return;
   const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
   for(const c of entries){
@@ -1108,7 +1108,7 @@ function renderVersions(shot) {
       node.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
     }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
     const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
-    btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
+    btn.dataset.glyph=current?'check':c.id?'check':'undo';btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
     btn.onclick=()=>editDraft({type:'adopt',shotId:shot.id,candidate:c.id?{id:c.id,source:c.source}:null},'版本选择已带入草稿，保存后生效；不会改写原媒体。');
     card.append(btn);host.append(card);
   }
@@ -1308,8 +1308,8 @@ function shotBadges(shot) {
   if (shot.duration === 0) badges.push(['warn', '#i-alert', '未知时长']);
   const hint = sourceHint(shot);
   if (hint) badges.push(['danger', '#i-alert', hint]);
-  if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用 '+shot.adoptedCandidate.id]);
-  if (!candidateIdsFor(shot).length) badges.push(['orange', '#i-alert', '无候选']);
+  if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用']);
+  if (!candidateIdsFor(shot).length) badges.push(['neutral', '#i-image-off', '无候选']);
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;
@@ -1412,7 +1412,7 @@ function renderMeta(shot) {
   const ids=candidateIdsFor(shot);
   addMeta('候选', ids.length
     ? textNode(ids.join('、'))
-    : badge(['orange', '#i-alert', '无候选']));
+    : badge(['neutral', '#i-image-off', '无候选']));
   addMeta('字幕', textNode(shot.captionTexts.length ? shot.captionTexts.join('；') : '—'));
 }
 

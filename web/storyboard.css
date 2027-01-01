@@ -565,3 +565,18 @@ body.sb-page .topbar__note { margin-left: auto; }
 .sb-detail__scroll > .sb-versions{padding:.55rem 1rem;background:var(--surface);border-bottom:1px solid var(--hairline);}
 #version-grid{display:flex;max-height:none;overflow-x:auto;padding:3px 3px 8px;scroll-snap-type:x proximity;}
 .sb-version{width:min(150px,44vw);flex:0 0 auto;scroll-snap-align:start;}
+
+.sb-badge--neutral{background:var(--well);color:var(--text-3)}
+.sb-shot__flags{min-width:0}
+.sb-version.chosen{background:var(--accent-fill)}
+.sb-version .btn[data-glyph=check]:disabled{color:var(--green);background:var(--green-fill);opacity:1}
+.sb-versions summary,#shot-generation summary{display:flex;align-items:center;gap:8px;list-style:none}
+.sb-versions summary::after,#shot-generation summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+.sb-versions[open] summary::after,#shot-generation[open] summary::after{transform:rotate(45deg)}
+.sb-versions summary::-webkit-details-marker,#shot-generation summary::-webkit-details-marker{display:none}
+@media(max-width:767px){
+ .sb-list__head .btn,.sb-monitor__head .btn,.sb-transport .btn,.sb-detail__bar .btn,.sb-actions .btn,.sb-order__btns .btn,.sb-statusbar .btn{min-height:44px}
+ .sb-statusbar{padding-bottom:max(6px,env(safe-area-inset-bottom))}
+ .sb-detail__scroll #shot-generation summary,.sb-detail__scroll .sb-versions summary{min-height:44px}
+ .sb-transport .btn{min-width:44px}
+}

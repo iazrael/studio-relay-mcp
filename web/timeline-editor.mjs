@@ -2,7 +2,7 @@
 export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,notice=''}){
   const el=(tag,txt)=>{const e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;return e};
   const wrap=el('details');wrap.className='timeline-editor';wrap.open=true;
-  const summary=el('summary','剪辑草稿');wrap.append(summary);
+  const summary=el('summary','剪辑草稿');summary.dataset.glyph='scissors';wrap.append(summary);
   const body=el('div');body.className='timeline-edit-controls';wrap.append(body);
   const exportArea=el('div');exportArea.className='timeline-export-action';
   const exportFeedback=el('output');exportFeedback.className='timeline-export-status';exportFeedback.setAttribute('aria-live','polite');
@@ -43,11 +43,11 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   const close=el('button','完成');close.type='button';close.className='btn timeline-inspector-close';close.onclick=()=>{wrap.open=false;summary.focus({preventScroll:true});};tabs.append(close);
   if(groups.size)choose(groups.has(section)?section:groups.keys().next().value);
   else body.append(el('p','当前草稿无可编辑项。'));
-  if(typeof onExport==='function'){const button=act(exportArea,'导出已保存草稿',async()=>{exportFeedback.textContent='正在本地渲染…';const out=await onExport();exportFeedback.textContent='已导出';exportFeedback.title=out.file;
+  if(typeof onExport==='function'){const button=act(exportArea,'快速预览',async()=>{exportFeedback.textContent='正在本地渲染…';const out=await onExport();exportFeedback.textContent='已导出';exportFeedback.title=out.file;
       if(/^\/media\/[A-Za-z0-9_-]+$/.test(out.mediaUrl??'')){const link=el('a','打开成片');link.href=out.mediaUrl;link.target='_blank';link.rel='noopener';exportFeedback.append(' · ',link);}
     },canExport,exportFeedback);button.dataset.timelineExport='';button.dataset.timelineBlocked=String(Boolean(exportBlocked));
     button.title=exportBlocked||(!canExport?'请先保存当前草稿':'本地导出，不覆盖原稿');
-    button.classList.add('timeline-export-button');exportArea.append(exportFeedback);
+    button.classList.add('timeline-export-button');button.dataset.glyph='play';exportArea.append(exportFeedback);
   }
   body.append(feedback);return {editor:wrap,exportArea};
 }
@@ -78,9 +78,9 @@ export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause
 export function openRenderJobs(api,canExport){
   if(document.getElementById('timeline-render-jobs')?.open)return;
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
-  const button=(text,action)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;return b;};
+  const button=(text,action,glyph)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;if(glyph)b.dataset.glyph=glyph;return b;};
   const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';
-  const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close()));dialog.append(header);
+  const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close(),'close'));dialog.append(header);
   const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
   const preset=node('select');preset.setAttribute('aria-label','输出规格');
   for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}
@@ -88,13 +88,17 @@ export function openRenderJobs(api,canExport){
   const check=button('预检',async()=>{if(working)return;working=true;verified=null;notice.textContent='正在核对素材及本机渲染环境…';paint();
     try{verified=await api.preflight(preset.value);notice.textContent=`预检通过 · ${verified.width}×${verified.height} · ${verified.fps} fps · ${Number(verified.duration.toFixed(2))} 秒 · ${verified.shots} 片段 · ${verified.assets} 素材`;}
     catch(e){notice.textContent=e.message??'预检失败';}finally{working=false;paint();}
-  });
-  const start=button('开始本地导出',async()=>{if(working||!verified)return;working=true;paint();notice.textContent='正在提交本地渲染…';
-    try{const job=await api.start(preset.value);jobs=[job,...jobs.filter(s=>s.id!==job.id)];lastStarted=job.id;verified=null;notice.textContent='已创建渲染任务，可以关闭窗口继续工作。';}
+  },'check');
+  const start=button('开始本地导出',async()=>{if(working||!canExport||jobs.some(isActive))return;working=true;paint();notice.textContent='正在核对素材…';
+    // Clicking export is the explicit intent. Validate before submitting, with
+    // the same preset and server-side revision gate as the separate preflight.
+    try{const selected=preset.value;verified=await api.preflight(selected);
+      if(disposed)return;
+      notice.textContent='正在提交本地渲染…';const job=await api.start(selected);jobs=[job,...jobs.filter(s=>s.id!==job.id)];lastStarted=job.id;verified=null;notice.textContent='已创建渲染任务，可以关闭窗口继续工作。';}
     catch(e){notice.textContent=e.message??'提交失败';verified=null;}finally{working=false;paint();refresh();}
-  });start.classList.add('timeline-render-primary');form.append(check,start);dialog.append(form);
-  const notice=node('p',canExport?'先预检再开始；同一草稿可输出多种规格，不会覆盖成片。':'请先保存且解决草稿错误；可查看已有成片。','timeline-render-notice');notice.setAttribute('aria-live','polite');dialog.append(notice);
-  const title=node('h3','渲染历史'),history=node('div',undefined,'timeline-render-history');title.append(button('刷新',()=>refresh()));dialog.append(title,history);
+  },'export');start.classList.add('timeline-render-primary');form.append(check,start);dialog.append(form);
+  const notice=node('p',canExport?'':'请先保存并解决草稿问题；仍可查看成片。','timeline-render-notice');notice.setAttribute('aria-live','polite');dialog.append(notice);
+  const title=node('h3','渲染历史'),history=node('div',undefined,'timeline-render-history');title.append(button('刷新',()=>refresh(),'refresh'));dialog.append(title,history);
   let verified=null,jobs=[],working=false,refreshing=false,cancelId=null,lastStarted=null,loading=true,poll=null,disposed=false;
   const isActive=j=>j.status==='queued'||j.status==='running';
   const statusText={queued:'已排队',running:'渲染中',completed:'成片完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
@@ -102,17 +106,22 @@ export function openRenderJobs(api,canExport){
   function paint(){
     if(disposed)return;
     const active=jobs.some(isActive);
-    check.disabled=working||!canExport;start.disabled=working||active||!canExport||verified?.preset!==preset.value;preset.disabled=working;
+    check.disabled=working||!canExport;start.disabled=working||active||!canExport;preset.disabled=working;
     // A poll may update another card; do not collapse a report the user is reading.
     const expanded=new Set([...history.querySelectorAll('article details[open]')].map(d=>d.closest('article')?.dataset.renderId));
     const activeElement=document.activeElement;
     const focused=history.contains(activeElement)?{id:activeElement.closest('article')?.dataset.renderId,tag:activeElement.tagName,text:activeElement.textContent,href:activeElement.getAttribute('href')}:null;
     history.replaceChildren();
     if(loading)history.append(node('p','加载历史…'));else if(!jobs.length)history.append(node('p','还没有渲染记录。'));
-    for(const job of jobs){
-      const card=node('article',undefined,'timeline-render-entry');card.dataset.renderId=job.id;
+    const finished=jobs.filter(j=>j.status==='completed'&&j.result);
+    const latest=finished[0];
+    // Pin the most recent playable version, not the most recent cancelled run.
+    const ordered=[...(latest?[latest]:[]),...jobs.filter(j=>j!==latest)];
+    for(const job of ordered){
+      const card=node('article',undefined,'timeline-render-entry');card.dataset.renderId=job.id;card.dataset.status=job.status;if(job===latest)card.classList.add('timeline-render-latest');
       const first=node('div',undefined,'timeline-render-entry-head');
-      first.append(node('strong',`V${job.revision} · ${job.preset==='standard'?'1080p / 30 fps':'720p / 24 fps'}`),node('span',statusText[job.status]??'未知状态','timeline-render-badge'));
+      const badge=node('span',statusText[job.status]??'未知状态','timeline-render-badge');badge.dataset.glyph=job.status==='completed'?'check':isActive(job)?'clock':job.status==='failed'?'alert':'stop';
+      first.append(node('strong',`V${job.revision} · ${job.preset==='standard'?'1080p / 30 fps':'720p / 24 fps'}`),badge);
       card.append(first,node('small',new Date(job.createdAt).toLocaleString()));
       if(isActive(job)){
         card.append(node('p',stageText[job.stage]??'处理中'));
@@ -127,7 +136,15 @@ export function openRenderJobs(api,canExport){
       if(job.error?.message)card.append(node('p',job.error.message,'timeline-render-notice'));
       if(job.status==='completed'&&job.result){
         const r=job.result;card.append(node('p',`${r.width}×${r.height} · ${r.fps} fps · ${r.frames} 帧 · ${Number(r.duration.toFixed(2))} 秒`));
-        if(/^\/media\/[A-Za-z0-9_-]+$/.test(r.mediaUrl??'')){const link=node('a','打开成片','btn timeline-render-primary');link.href=r.mediaUrl;link.target='_blank';link.rel='noopener';card.append(link);}
+        if(/^\/media\/[A-Za-z0-9_-]+$/.test(r.mediaUrl??'')){
+          const link=node('a','打开成片','btn timeline-render-primary');link.href=r.mediaUrl;link.target='_blank';link.rel='noopener';link.dataset.glyph='play';
+          if(job===latest){
+            // Reuse the authenticated, immutable video URL. Load metadata only;
+            // no autoplay, and no bandwidth spent on every historic version.
+            const stage=node('div',undefined,'timeline-render-preview');
+            const video=node('video');video.muted=true;video.playsInline=true;video.preload='metadata';video.src=r.mediaUrl+'#t=0.1';video.setAttribute('aria-hidden','true');stage.append(video,link);card.append(stage);
+          }else card.append(link);
+        }
         if(r.report){const detail=node('details');detail.open=expanded.has(job.id);detail.append(node('summary','质检报告'),node('p',`完整解码 · ${r.report.reviewFrames} 个审片帧 · 响度 ${r.report.loudness} LUFS · 峰值 ${r.report.peak} dBFS`));
           if(r.report.review?.length){detail.append(node('p','检测到需人工核对的现象：'));const list=node('ul');for(const flag of r.report.review.slice(0,30))list.append(node('li',flag));detail.append(list);}else detail.append(node('p','没有检测到黑场、静帧或静音提示。'));
           detail.append(node('small','SHA-256: '+r.sha256,'timeline-render-hash'));card.append(detail);
@@ -154,7 +171,7 @@ export function openRenderJobs(api,canExport){
     }catch(e){notice.textContent=e.message??'无法读取渲染记录';loading=false;repaint=true;}
     finally{refreshing=false;if(repaint)paint();}
   }
-  preset.onchange=()=>{verified=null;notice.textContent='规格已变更，请重新预检。';paint();};
+  preset.onchange=()=>{verified=null;notice.textContent='';paint();};
   dialog.addEventListener('close',()=>{disposed=true;clearInterval(poll);dialog.remove();},{once:true});
   document.body.append(dialog);dialog.showModal();paint();refresh();poll=setInterval(()=>{if(!working)refresh();},1500);
 }

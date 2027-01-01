@@ -30,13 +30,13 @@
 <header class="topbar">
   <h1 class="topbar__title">制作工作台</h1>
   <span class="topbar__note" id="project-write-note" role="status">本机 · 正在读取</span>
-  <a class="btn btn--ghost ui-press" href="/ai.html"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3ZM19 2v6m-3-3h6"/></svg>AI 助手</a>
-  <a class="btn btn--ghost ui-press" id="project-tasks" href="/tasks.html"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6l2 2 3-4M3 16l2 2 3-4M12 6h9M12 16h9"/></svg>任务中心</a>
+  <a class="btn btn--ghost ui-press" href="/ai.html" aria-label="AI 助手"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3ZM19 2v6m-3-3h6"/></svg>AI 助手</a>
+  <a class="btn btn--ghost ui-press" id="project-tasks" href="/tasks.html" aria-label="任务中心"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6l2 2 3-4M3 16l2 2 3-4M12 6h9M12 16h9"/></svg>任务中心</a>
 </header>
 
 <div class="shell">
   <nav class="projects" aria-label="项目列表">
-    <div class="project-list-bar"><p class="pane-title">项目列表</p><button type="button" class="btn btn--primary" id="create-project" hidden>新建项目</button></div>
+    <div class="project-list-bar"><p class="pane-title">项目列表</p><button type="button" class="btn btn--primary" id="create-project" data-glyph="plus" hidden>新建项目</button></div>
     <ul class="projects__list" id="project-list"></ul>
     <div class="pane-state" id="projects-state" hidden></div>
   </nav>
@@ -47,7 +47,7 @@
         <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>项目
       </button>
       <p class="library__project" id="current-project"></p>
-      <button type="button" class="btn" id="import-assets" hidden>导入素材</button>
+      <button type="button" class="btn" id="import-assets" data-glyph="upload" hidden>导入素材</button>
       <input type="file" id="asset-files" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm,.wav,.mp3,.m4a" multiple hidden>
     </div>
 
@@ -57,14 +57,14 @@
         <p class="project-stage" id="project-stage"></p>
         <p class="project-next" id="project-next"></p>
         <nav class="project-actions" aria-label="项目工作区">
-          <a id="storyboard-link" class="project-action" href="/storyboard.html" hidden>分镜制作</a>
-          <a id="project-edit" class="project-action" href="/storyboard.html#timeline">时间轴剪辑</a>
+          <a id="storyboard-link" data-glyph="film" class="project-action" href="/storyboard.html" hidden>分镜制作</a>
+          <a id="project-edit" data-glyph="scissors" class="project-action" href="/storyboard.html#timeline">时间轴剪辑</a>
         </nav>
       </div>
     </section>
     <div class="asset-tabs" role="group" aria-label="媒体视图" hidden id="asset-tabs">
-      <button type="button" aria-pressed="true" data-view="library">素材库</button>
-      <button type="button" aria-pressed="false" data-view="outputs">成片</button>
+      <button type="button" aria-pressed="true" data-view="library" data-glyph="library">素材库</button>
+      <button type="button" aria-pressed="false" data-view="outputs" data-glyph="film">成片</button>
     </div>
     <form class="toolbar" id="toolbar">
       <div class="field field--search">
@@ -114,7 +114,7 @@
     <label>期号 <input id="project-number" type="number" min="1" max="9999" required></label>
     <label>项目名称 <input id="project-name" maxlength="80" required></label>
     <p role="status" id="create-status"></p>
-    <div class="create-actions"><button type="button" class="btn" id="cancel-create">取消</button><button class="btn btn--primary" type="submit">创建项目</button></div>
+    <div class="create-actions"><button type="button" class="btn" id="cancel-create" data-glyph="close">取消</button><button class="btn btn--primary" type="submit" data-glyph="plus">创建项目</button></div>
   </form>
 </dialog>
 <p class="visually-hidden" role="status" id="live"></p>

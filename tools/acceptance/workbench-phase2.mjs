@@ -197,7 +197,7 @@ try{
  let published,previous;
  await step('Start standard formal render from the actual timeline UI, verify 12s/360 frames and cuts',async()=>{
    await openTimeline();
-   await page.getByRole('button',{name:'成片规格与历史',exact:true}).click();
+   await page.getByRole('button',{name:'导出成片',exact:true}).click();
    await page.getByLabel('输出规格',{exact:true}).selectOption('standard');
    await page.getByRole('button',{name:'预检',exact:true}).click();
    const result=await uiResponse(apiBase+'/renders',()=>page.getByRole('button',{name:'开始本地导出',exact:true}).click());
@@ -237,7 +237,7 @@ try{
    await start();await newPage(true);await openEditor();const doc=await readDraft();
    assert.equal(doc.version,revision);assert.equal(doc.draft.shots[0].adoptedCandidate.source,generatedSource);
    assert.equal(submissions.length,1);assert.equal(submitCalls,1);await openTimeline();
-   await page.getByRole('button',{name:'成片规格与历史',exact:true}).click();
+   await page.getByRole('button',{name:'导出成片',exact:true}).click();
    await page.getByRole('link',{name:'打开成片',exact:true}).first().waitFor();
    const listing=await get(apiBase+'/renders');assert.ok(listing.body.jobs.some(j=>j.result?.sha256===published.sha256));
    assert.equal(sha(await served(published)),sha(previous));await snap('mobile-history');

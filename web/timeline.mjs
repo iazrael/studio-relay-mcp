@@ -10,7 +10,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
   window.addEventListener('resize',anchorInspector);
   const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
-  let voice = [], bgm = [], audioStatus = {}, mode = 'original', head = 0, scale = 60, error = '', generation = 0;
+  let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
   const mute = {voice: false, bgm: false};
   // 播放状态：anchor 记录起始游标与单调时钟起点，每帧用实际经过时间换算，不累加步长。
@@ -28,7 +28,10 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
     if (!refs?.playBtn) return;
     const end = view ? view.end : 0;
     refs.playBtn.disabled = end <= 0;
-    refs.playBtn.firstChild.textContent = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
+    const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
+    refs.playBtn.firstChild.textContent = label;
+    refs.playBtn.setAttribute('aria-label',label);
+    refs.playBtn.dataset.glyph = playing ? 'pause' : label==='播放' ? 'play' : 'refresh';
   }
   const noteLine = m => {
     const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
@@ -237,6 +240,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
     const modes = node('div','timeline-modes');
     for (const [id,label] of [['original','原稿'],['draft','草稿预排']]) {
       const b = button(label, () => {
+        modeChosen = true;
         if (mode === id) return;
         pause(); // 切模式先暂停
         const from = (view || model()).picture.find(s => s.start <= head && head < s.end);
@@ -289,11 +293,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
     };
     const fit = button('适配全片', () => rescale((scroller.clientWidth-4)/Math.max(1,m.end)));
     fit.replaceChildren(node('span', '', '适配全片'));
-    fit.dataset.focus = 'fit';
+    fit.dataset.focus = 'fit'; fit.dataset.glyph='fit'; fit.setAttribute('aria-label','适配全片');
     zoom.append(iconButton('minus','缩小',()=>rescale(scale/1.4)),range,
       iconButton('plus','放大',()=>rescale(scale*1.4)),fit);
     const collapse = button('收起',close);
-    collapse.classList.add('timeline-close');
+    collapse.classList.add('timeline-close');collapse.setAttribute('aria-label','收起');
     collapse.replaceChildren(glyph('close'), node('span', '', '收起'));
     bar.append(node('strong','','时间轴'),playBtn,time,modes,muteBox,zoom,collapse);
     root.append(bar);
@@ -301,8 +305,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
-      || (mode === 'draft' ? ['预估切点 · 镜头绑定字幕随画面移动；音轨不拉伸。',m.notes?.length?m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':''):''].filter(Boolean).join(' ') : '');
+      || (mode === 'draft' && m.notes?.length ? m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':'') : '');
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
+    else if(mode==='draft' && (m.captions.length||m.voice.length||m.bgm.length)) {
+      const info=node('p','timeline-note timeline-note--info','预估切点 · 镜头绑定字幕随画面移动；音轨不拉伸。');root.append(info);
+    }
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
       const {editor:ed,exportArea}=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
@@ -310,7 +317,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
         canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
       const inspector=node('div','timeline-inspector');
-      if(onRenderJobs){const open=button('成片规格与历史',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');exportArea.prepend(open);}
+      if(onRenderJobs){const open=button('导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open','btn--primary');open.dataset.glyph='export';exportArea.append(open);}
       inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
     const tracks = node('div','timeline-tracks');
@@ -495,6 +502,9 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
       editHost=options;
       const changed = selected !== key;
       current = shots; selected = key;
+      // A newly authored project has no original timeline to play. Preserve
+      // explicit mode changes, including a deliberate look at the empty original.
+      if (!modeChosen && !source.some(s=>!s.draftAdded) && current.some(s=>s.draftAdded)) mode = 'draft';
       if (changed) {
         pause(); // 请求编辑对应镜成功：暂停并定位到该镜起点
         const shot = model().picture.find(s => s.key === key);
