@@ -331,8 +331,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
       || (mode === 'draft' && m.notes?.length ? m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':'') : '');
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
-    else if(mode==='draft' && (m.captions.length||m.voice.length||m.bgm.length)) {
-      const info=node('p','timeline-note timeline-note--info','预估切点 · 镜头绑定字幕随画面移动；音轨不拉伸。');root.append(info);
+    else if(mode==='draft') {
+      const hints=[];
+      if(editHost.edits?.authored?.cues===undefined && m.captions.length) hints.push('原稿镜头绑定字幕随画面移动');
+      if([...m.voice,...m.bgm].some(c=>!c.assetId)) hints.push('原稿音轨不拉伸');
+      if(hints.length) root.append(node('p','timeline-note timeline-note--info','预估切点 · '+hints.join('；')+'。'));
     }
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);

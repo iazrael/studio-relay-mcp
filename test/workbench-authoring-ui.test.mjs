@@ -7,10 +7,10 @@ import {chromium} from 'playwright';
 import {createWorkbench} from '../tools/workbench.mjs';
 
 const stem='第01期-轨道编辑';
-async function fixture(t,shots=[]){
+async function fixture(t,shots=[],captions=[]){
   const projects=await mkdtemp(join(tmpdir(),'authoring-ui-')),dir=join(projects,stem,'制作');
   await mkdir(join(dir,'assets'),{recursive:true});
-  for(const [file,doc] of [['draft',{shots,captions:[]}],['project',{shots}]])await writeFile(join(dir,file+'.json'),JSON.stringify(doc));
+  for(const [file,doc] of [['draft',{shots,captions}],['project',{shots}]])await writeFile(join(dir,file+'.json'),JSON.stringify(doc));
   const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
   const wb=createWorkbench({projectsRoot:projects,dbPath:join(projects,'test.sqlite'),port:0});
   await wb.start();const origin='http://127.0.0.1:'+wb.server.address().port;
@@ -56,6 +56,7 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   await apply(page);await add(page,'音效');await sheet(page).getByLabel('音频素材').selectOption(id);await sheet(page).locator('canvas[data-wave-asset]').waitFor();
   await sheet(page).getByLabel('源入点（秒）').fill('0.3');await sheet(page).getByLabel('增益（dB）').fill('-6');await apply(page);
   assert.equal(await page.locator('.timeline-sfx [data-authored-id]').count(),2);
+  assert.equal(await page.locator('.timeline-note--info').count(),0,'独立音效不应显示旧轨说明');
   await page.locator('.timeline-play').click();
   await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio[data-clip-id]')].filter(a=>!a.paused&&a.currentTime>0).length===2);
   const times=await page.locator('.timeline-preview audio').evaluateAll(ns=>ns.map(n=>n.currentTime).sort((a,b)=>a-b));
@@ -91,4 +92,17 @@ test('画面裁切和字幕使用同一吸附开关；关闭后保留细调',asy
   await page.waitForFunction(()=>document.querySelector('.timeline-picture .timeline-clip')?.title==='画面 0–4 秒');
   await button(page,'切点吸附').click();await trim(56);
   assert.equal(await picture.getAttribute('title'),'画面 0–3.07 秒');
+});
+
+test('仅存续的旧轨有切点说明：转换独立字幕不留误导性文字',async t=>{
+  const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}],[{shotId:'s1',start:0,end:1,text:'原稿'}]);
+  assert.match(await page.locator('.timeline-note--info').textContent(),/镜头绑定字幕随画面移动/);
+  await add(page,'字幕');const dlg=sheet(page);
+  await dlg.getByLabel('字幕文本').fill('独立字幕');
+  await dlg.getByLabel('开始（秒）').fill('1');await dlg.getByLabel('结束（秒）').fill('3');
+  await dlg.getByRole('checkbox',{name:/复制原字幕文字和时间/}).check();
+  await apply(page);
+  assert.equal(await page.locator('.timeline-captions [data-authored-id]').count(),2);
+  assert.equal(await page.locator('.timeline-note--info').count(),0);
+  assert.equal(await page.getByText(/镜头绑定字幕随画面移动/).count(),0);
 });
