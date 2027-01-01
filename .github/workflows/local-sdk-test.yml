@@ -154,6 +154,9 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts
       # Two real local HTTP processes; no production browser/account.
+      # Artifact import and narration receipts use real ffprobe/FFmpeg decoding.
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: ffprobe -version && ffmpeg -version
       - run: npm run test:integration
   required:
     name: StudioRelay CI gate
