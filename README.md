@@ -42,7 +42,7 @@
 | MCP | `packages/mcp/`：生成工具、浏览器驱动、任务队列及恢复 | `npm start -w @studio-relay/mcp` |
 | 制作工作台 | `packages/workbench/`：Web、HTTP 后端、项目和媒体制作工具 | `npm start -w @studio-relay/workbench` |
 
-两服务分别运行：MCP 默认监听 `127.0.0.1:6889/mcp`，工作台默认 `127.0.0.1:6888`。工作台只用 MCP 协议请求上游生成；MCP 不导入工作台。MCP 停止时仍可浏览、编辑本地工程。不要再使用旧 stdio 或组合启动入口。PM2 可统一管理两个独立进程：`pm2 start ecosystem.config.cjs`。
+两服务分别运行：MCP 默认监听 `127.0.0.1:6889/mcp`，工作台默认 `127.0.0.1:6888`。工作台只用 MCP 协议请求上游生成；MCP 不导入工作台。MCP 停止时仍可浏览、编辑本地工程。不要再使用旧 stdio 或组合启动入口。PM2 可统一管理两个独立进程：`pm2 startOrReload ecosystem.config.cjs --update-env`。从旧版升级时须先停止旧 stdio 实例并重新加载 PM2 配置，更新客户端 URL 与令牌，详见[升级步骤](docs/configuration.md#从早期版本升级)。
 
 分别运行 `npm test -w @studio-relay/mcp` 和 `npm test -w @studio-relay/workbench`；跨进程验收用 `npm run test:integration`。详见[测试分层](docs/规范/测试分层.md)和[拆包设计](docs/设计/制作工作台与MCP分包.md)。
 
@@ -79,7 +79,7 @@ STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- tts
 npm start -w @studio-relay/mcp
 ```
 
-客户端选择 Streamable HTTP，URL 填 `http://127.0.0.1:6889/mcp`，请求头填 `Authorization: Bearer <本机令牌>`。令牌由 MCP 首次启动创建于 `~/.config/studio-relay/mcp.token`（0600）；也可由操作者通过 `STUDIO_MCP_TOKEN` 安全地配置两个服务。不得将令牌放进仓库、截图或公开日志。工作台默认读取本机令牌，并使用上述地址，无需启动嵌入式 MCP。
+客户端选择 Streamable HTTP，URL 填 `http://127.0.0.1:6889/mcp`，请求头填 `Authorization: Bearer <本机令牌>`。不设置环境令牌时，MCP 首次启动以 0600 权限创建 `~/.config/studio-relay/mcp.token`（已有安全文件则继续使用）；也可通过 `STUDIO_MCP_TOKEN` 安全地为两个服务及客户端配置同一令牌。不得将令牌放进仓库、截图或公开日志。工作台默认读取本机令牌，并使用上述地址，无需启动嵌入式 MCP。
 
 让客户端调用 **`tts`**：`{"request_id":"hello-tts-01","text":"你好，欢迎来到江南。"}`。然后用 **`job_status`** 查询 `{"request_id":"hello-tts-01"}`。看到 `complete` 后，打开 `result.path` 返回的本地音频试听。这才算第一次跑通。
 

@@ -97,6 +97,21 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 
 当前任务和会话写入 `.studio/relay.sqlite`，不迁移旧 `jobs.sqlite`。旧库和媒体不会被删除或覆盖。Chrome 登录沿用原配置目录。升级前先完成旧任务；若任务状态为 `uncertain`，在网页核对，不要改编号重发。MCP 仅支持 `2026-07-28` 本机 Streamable HTTP，不接受旧的 `initialize` 握手。
 
+### 从旧组合服务或 stdio 实例迁移
+
+1. 先核实在途任务；有未确认的任务保留原编号。关闭旧 MCP 客户端的 stdio 服务配置，并停止它曾启动的生成服务，确认该实例已经退出、旧任务库锁已释放。不要为了启动新服务直接删除锁文件或任务库，也不需搬迁原有 `.studio/` 与 `studio.json`。
+2. 在仓库根目录更新代码与依赖（`npm ci`），使用 `pm2 show studio-relay-workbench` 检查旧工作台记录。如旧记录仍指向已删除的 `tools/workbench.mjs` 或旧组合入口，确认只删除这个项目的旧记录，例如 `pm2 delete studio-relay-workbench`；若另有已确认属于本项目的旧 MCP 进程，同样先停止并删除旧记录。不要操作其他应用。
+3. 从仓库根目录重新读取新配置，而不是仅重启旧 PM2 进程：
+
+   ```bash
+   pm2 startOrReload ecosystem.config.cjs --update-env
+   ```
+
+   核对 `pm2 show studio-relay-mcp` 与 `pm2 show studio-relay-workbench`：运行入口分别为 `packages/mcp/src/server.mjs` 和 `packages/workbench/server/workbench.mjs`。不使用 PM2 时，在两个终端分别执行 `npm start -w @studio-relay/mcp` 和 `npm start -w @studio-relay/workbench`，直接使用新入口即可。
+4. 将所有 MCP 客户端从旧 stdio command/args 改成 Streamable HTTP：默认 URL 为 `http://127.0.0.1:6889/mcp`，请求头为 `Authorization: Bearer <本机令牌>`，协议版本 2026-07-28。工作台仍在 `http://127.0.0.1:6888/`。未设置 `STUDIO_MCP_TOKEN` 时，MCP 会创建或读取 `~/.config/studio-relay/mcp.token`；令牌文件须为当前用户所有的普通文件，权限必须为 0600，不能是符号链接。自定义环境令牌须为 32–256 个 ASCII 字母数字、下划线或连字符，且两服务与客户端完全一致。令牌不应写入公开配置、日志或网页；切勿将 MCP 端口转发公网。
+5. 先以工具发现、原任务查询或工作台的任务中心核对连接与历史状态；不需要重新生成历史任务、重置数据库或重新登录 Chrome。确认两进程正常后再按需要执行 `pm2 save`。迁移完成后，普通的 `pm2 restart` 才用于重启已经登记为新入口的服务。
+
+
 ## 复验
 
 ```bash
@@ -111,7 +126,7 @@ npm run test:integration                             # 双进程协议验收
 
 ## 本机工作台与 PM2
 
-在仓库根目录运行 `pm2 start ecosystem.config.cjs`，启动两个独立服务。打开工作台 <http://127.0.0.1:6888/>。MCP 只监听本机 `http://127.0.0.1:6889/mcp`；工作台通过 `STUDIO_MCP_URL` 连接。MCP 首次启动创建权限 600 的 `~/.config/studio-relay/mcp.token`，工作台只读此文件。也可安全地在两个服务进程环境中设置相同 `STUDIO_MCP_TOKEN`。不公开 MCP 端口或令牌；工作台的 LAN 选项不改变 MCP 监听范围。
+在仓库根目录运行 `pm2 startOrReload ecosystem.config.cjs --update-env`，启动或重新加载两个独立服务。旧版本先按上文迁移。打开工作台 <http://127.0.0.1:6888/>。MCP 只监听本机 `http://127.0.0.1:6889/mcp`；工作台通过 `STUDIO_MCP_URL` 连接。未设置环境令牌时，MCP 首次启动创建（或读取已有）权限 600 的 `~/.config/studio-relay/mcp.token`，工作台只读此文件。也可安全地在两个服务进程环境中设置相同 `STUDIO_MCP_TOKEN`。不公开 MCP 端口或令牌；工作台的 LAN 选项不改变 MCP 监听范围。
 
 分别用 `pm2 show`、`pm2 restart`、`pm2 stop` 和 `pm2 delete` 管理 `studio-relay-workbench` 或 `studio-relay-mcp`，避免同时运行另一生成队列。脱离 PM2 可分别运行 `npm start -w @studio-relay/mcp`、`npm start -w @studio-relay/workbench`。核对其他进程后再运行 `pm2 save`。
 
