@@ -44,6 +44,7 @@ const STATIC_FILES = new Map([
   ['/storyboard-readiness.css', 'storyboard-readiness.css'],
   ['/storyboard-review.mjs', 'storyboard-review.mjs'],
   ['/storyboard-review.css', 'storyboard-review.css'],
+  ['/storyboard-first-frame.mjs','storyboard-first-frame.mjs'],
   ['/storyboard-generation.js', 'storyboard-generation.js'],
   ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
@@ -72,6 +73,7 @@ const STATIC_TYPES = {
   'storyboard-readiness.css': 'text/css; charset=utf-8',
   'storyboard-review.mjs': 'text/javascript; charset=utf-8',
   'storyboard-review.css': 'text/css; charset=utf-8',
+  'storyboard-first-frame.mjs': 'text/javascript; charset=utf-8',
   'storyboard-generation.js': 'text/javascript; charset=utf-8',
   'storyboard-generation.css': 'text/css; charset=utf-8',
 };
@@ -562,6 +564,10 @@ async function resolveMediaFile(rootReal, decoded) {
 async function serveMedia(req, res, rootReal, rawId, mode, previews) {
   const decoded = decodeAssetId(rawId);
   let file = await resolveMediaFile(rootReal, decoded);
+  if(file && /^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(decoded.parts.at(-1))){
+    const {firstFramePin}=await import('./workbench-first-frame.mjs');
+    if(!await firstFramePin(join(rootReal,decoded.parts[0],'制作'),decoded.parts[0],decoded.parts.slice(2).join('/'))||decoded.parts[1]!=='制作')return sendError(res,404,UNKNOWN_MEDIA);
+  }
   if (!file) return sendError(res, 404, UNKNOWN_MEDIA);
   if (mode !== null) {
     if (!previews || !['thumb','proxy'].includes(mode) || decoded.mime.startsWith('audio/'))
@@ -610,12 +616,12 @@ function validActionHeaders(req, res) {
   }
   return true;
 }
-async function readActionJson(req, res) {
+async function readActionJson(req, res, limit=4096) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 4096) { sendError(res, 413, '请求过大。'); return; }
+    if (size > limit) { sendError(res, 413, '请求过大。'); return; }
     chunks.push(chunk);
   }
   try { return parseJson(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks))); }
@@ -874,6 +880,32 @@ async function handleReadiness(req,res,ctx,segments,url){
       readRenderJobs:async()=>Promise.all((await manager.list(projectId)).map(j=>publicRenderJob(rootReal,projectId,j)))}));
   }finally{db?.close();}
 }
+async function handleFirstFrameRoute(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+  if(url.search)return sendError(res,400,'首帧操作不接受地址参数。');
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res,32*1024);
+    if(body===undefined)return;
+    const settings=value=>exactFields(value,['prompt','referenceIds'])&&typeof value.prompt==='string'&&value.prompt.length<=4000&&Array.isArray(value.referenceIds)&&value.referenceIds.length<=4&&value.referenceIds.every(r=>typeof r==='string'&&r.length<=512);
+    const valid=body?.action==='preview'&&exactFields(body,['action','settings'])&&settings(body.settings) ||
+      body?.confirmed===true&&(
+        body.action==='submit'&&(exactFields(body,['action','confirmed','digest'])||exactFields(body,['action','confirmed','digest','settings'])&&settings(body.settings))&&typeof body.digest==='string'&&/^[a-f0-9]{64}$/.test(body.digest) ||
+        ['collect','abandon'].includes(body.action)&&exactFields(body,['action','confirmed','requestId'])&&typeof body.requestId==='string'&&/^wb-draw-[a-f0-9]{64}$/.test(body.requestId));
+    if(!valid)return sendError(res,400,'首帧操作参数无效，请明确核对。');
+  }
+  const shot=decodeSegment(segments[4]);
+  if(!shot.ok||!shot.value||shot.value.length>128||/[\\/\x00-\x1f]/.test(shot.value))return sendError(res,400,'镜头编号无效。');
+  const project=await knownProjectFor(res,ctx,segments[2]);if(!project)return;
+  const {root:rootReal,projectId}=project;
+  const {handleFirstFrame}=await import('./workbench-first-frame.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const out=await handleFirstFrame({rootReal,projectId,shotId:shot.value,queue:ctx.executor?.(),draftStore:ctx.draft,method:req.method,body,
+      readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
+  return sendJson(res,out.status,out.body);
+}
 async function handleNarrations(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
   if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
@@ -998,6 +1030,7 @@ async function handle(req, res, ctx) {
       if (segments.length === 4 && segments[3] === 'readiness') return handleReadiness(req,res,ctx,segments,url);
       if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
       if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
+      if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'first-frame') return handleFirstFrameRoute(req,res,ctx,segments,url);
       if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);
       if (segments.length===2&&!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
       if ((segments.length === 2 && req.method === 'POST') || (segments.length === 5 && segments[3] === 'assets' && segments[4] === 'import')) return handleProjectWrite(req,res,ctx,segments,url);

@@ -1,6 +1,6 @@
 // Read only. Stored facts remain in the saved draft, the generation ledger/task DB,
 // media fingerprints, review ledger and render journal. Never submit, recover, or write.
-import {join,extname} from 'node:path';
+import {join,extname,basename} from 'node:path';
 import {realpath,lstat} from 'node:fs/promises';
 import {candidateMediaHash} from './workbench-shot-candidates.mjs';
 import {generationRecords,generationReceipt,safeBytes,sha} from './workbench-generation-ledger.mjs';
@@ -82,7 +82,11 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     const associated=candidates.get(shot.id)??[];
     const selected=shot.adoptedCandidate??null;
     const effectiveSource=selected?.source??shot.source;
-    const fileHash=await media(effectiveSource,['image','video']);
+    let fileHash=await media(effectiveSource,['image','video']);
+    if(fileHash&&/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(basename(effectiveSource))){
+      const {firstFramePin}=await import('./workbench-first-frame.mjs');
+      if(!await firstFramePin(dir,projectId,effectiveSource,shot.id))fileHash=null;
+    }
     const pin=selected&&Object.hasOwn(snapshot?.candidateHashes??{},selected.source)?snapshot.candidateHashes[selected.source]:null;
     const adopted=!!fileHash&&valid&&(!selected||(fileHash===pin&&associated.some(c=>c.id===selected.id&&c.source===selected.source&&c.sha256===pin)));
     const source=adopted?'verified':effectiveSource?'unknown':'missing';

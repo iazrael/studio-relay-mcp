@@ -1,0 +1,120 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,readFile,writeFile,rm,realpath} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {chromium} from 'playwright';
+import {createWorkbench} from '../tools/workbench.mjs';
+
+const digest=value=>createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value)).digest('hex');
+test('首帧绑定弹层：请求级描述、明确核对、原任务、收录再绑定和统一保存',async t=>{
+  const base=await realpath(await mkdtemp(join(tmpdir(),'first-frame-ui-')));
+  const project='第21期-首帧',projects=join(base,'projects'),dir=join(projects,project,'制作');
+  await mkdir(join(dir,'assets'),{recursive:true});
+  const original=Buffer.from(JSON.stringify({shots:[],captions:[]}));
+  for(const file of ['project','draft','production'])await writeFile(join(dir,file+'.json'),original);
+  const jpg=await readFile(new URL('../examples/demo/jiangnan-portrait.jpg',import.meta.url));
+  await writeFile(join(dir,'assets/reference.jpg'),jpg);
+  const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
+  const workbench=createWorkbench({projectsRoot:projects,dbPath:join(base,'empty.sqlite'),host:'127.0.0.1',port:0});
+  if(before===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=before;
+  let browser,page;
+  t.after(async()=>{await page?.unrouteAll({behavior:'wait'});await browser?.close();await workbench.close();await rm(base,{recursive:true,force:true});});
+  await workbench.start();const origin='http://127.0.0.1:'+workbench.server.address().port,api=origin+'/api/projects/'+encodeURIComponent(project),draft=api+'/storyboard-draft';
+  const json=async path=>await(await fetch(path)).json();
+  const reference=(await json(api+'/assets')).assets.find(a=>a.name==='reference.jpg');
+  let record=null,submits=0,previews=0,attached=true,putCount=0;
+  async function makeData(settings){
+    const saved=await json(draft),shot=saved.draft?.shots?.[0];
+    const reason=!attached?'未连接生成队列':!shot?'请先保存草稿':record&&!record.asset?'请核对原任务':null;
+    const request=record?'frame-second-request':'frame-first-request';
+    const input=settings??{prompt:shot?.prompt??'',referenceIds:[]};
+    const preview=reason?null:{requestId:request,digest:digest({request,input,revision:saved.version}),revision:saved.version,prompt:input.prompt,
+      model:'校准模型',options:{aspect_ratio:'9:16'},references:input.referenceIds.map(id=>({source:reference.path.slice('制作/'.length),sha256:digest(String(id))}))};
+    return {preview,reason,records:record?[{...record,current:record.revision===saved.version}]:[],referenceOptions:[reference],modelOptions:settings?[{id:'fixture-draw',label:'校准模型'}]:[]};
+  }
+  browser=await chromium.launch();page=await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(6000);
+  // Provider boundary is a deterministic route fixture. The actual project
+  // draft, returned image, asset index and PUT are all the real local server.
+  await page.route('**/*',async route=>{
+    const r=route.request(),url=new URL(r.url());if(url.origin!==origin)return route.abort();
+    if(url.pathname.endsWith('/storyboard-draft')&&r.method()==='PUT')putCount++;
+    if(url.pathname.endsWith('/assets')&&r.method()==='GET'){
+      const data=await json(api+'/assets');
+      if(record?.asset)for(const asset of data.assets)if(asset.path===record.asset.path)asset.firstFrame=record.asset.firstFrame;
+      return route.fulfill({json:data});
+    }
+    if(!url.pathname.endsWith('/first-frame'))return route.continue();
+    if(r.method()==='GET')return route.fulfill({json:await makeData()});
+    const body=r.postDataJSON();
+    if(body.action==='preview'){previews++;return route.fulfill({json:await makeData(body.settings)});}
+    if(body.action==='submit'){
+      const actual=(await makeData(body.settings)).preview;
+      assert.equal(body.confirmed,true);assert.equal(body.digest,actual?.digest);
+      submits++;record={requestId:actual.requestId,revision:actual.revision,state:'submitted',collect:false,canAbandon:false,asset:null};
+      return route.fulfill({json:{record}});
+    }
+    if(body.action==='collect'){
+      assert.equal(body.requestId,record.requestId);assert.equal(body.confirmed,true);assert.equal(record.collect,true);
+      const response=await fetch(api+'/assets/import?name=collected.jpg',{method:'POST',headers:{origin,'Content-Type':'application/octet-stream'},body:jpg});
+      assert.equal(response.status,201);
+      const asset=(await json(api+'/assets')).assets.find(a=>a.name==='collected.jpg');
+      record={...record,collect:false,asset:{...asset,firstFrame:{shotId:(await json(draft)).draft.shots[0].id,requestId:record.requestId},source:'assets/collected.jpg',sha256:createHash('sha256').update(jpg).digest('hex'),bytes:jpg.length,width:576,height:1024}};
+      return route.fulfill({json:{asset:record.asset,requestId:record.requestId}});
+    }
+    return route.fulfill({status:400,json:{error:'unexpected request'}});
+  });
+  const btn=(parent,name)=>parent.getByRole('button',{name,exact:true});
+  const dialog=page.locator('#bind-source-dialog');
+  const capture=async name=>{const out=process.env.WORKBENCH_FIRST_FRAME_CAPTURE;if(out){await mkdir(out,{recursive:true});await page.screenshot({path:join(out,name+'.png'),animations:'disabled'});}};
+  await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(project));await page.locator('#plan-shots').click();
+  const plan=page.locator('#planning-dialog');await plan.getByText('粘贴多行剧本',{exact:true}).click();
+  await plan.locator('#planning-text').fill('4｜旁白｜保存的视频提示词');await btn(plan,'读取到分镜').click();await btn(plan,'预览分镜').click();await btn(plan,'加入草稿').click();
+  await page.locator('#save').click();await page.waitForFunction(()=>document.body.textContent.includes('已落盘版本 1'));assert.equal(putCount,1);
+  await btn(page,'准备画面').click();await dialog.waitFor();assert.equal(await page.locator('.sb-list').isVisible(),false);
+  await btn(dialog,'生成首帧').click();await dialog.getByLabel('首帧图像描述').fill('首帧独立描述');
+  await dialog.getByText('参考图（可选）',{exact:true}).click();
+  await btn(dialog,'reference.jpg').click();
+  await btn(dialog,'核对生成').click();await btn(dialog,'确认生成一次').waitFor();
+  await capture('confirm-393');
+  assert.equal(submits,0);assert.equal(previews,1);assert.equal((await json(draft)).draft.shots[0].prompt,'保存的视频提示词');
+  await btn(dialog,'返回修改').click();await dialog.getByLabel('首帧图像描述').fill('修改后必须重新核对');
+  assert.equal(await btn(dialog,'确认生成一次').count(),0);
+  await btn(dialog,'核对生成').click();await btn(dialog,'确认生成一次').click();
+  await dialog.getByText('生成/下载中',{exact:true}).waitFor();assert.equal(submits,1);assert.equal(putCount,1);
+  await capture('submitted-393');await btn(dialog,'关闭').click();await dialog.waitFor({state:'hidden'});
+  await page.locator('#bind-source').click();await btn(dialog,'生成首帧').click();await dialog.getByText('生成/下载中',{exact:true}).waitFor();
+  assert.equal(await btn(dialog,'确认生成一次').count(),0);
+  record={...record,state:'complete',collect:true};await btn(dialog,'刷新原任务').click();await btn(dialog,'收录图片').click();
+  const image=dialog.locator('.first-frame-result img');await image.waitFor();await image.evaluate(e=>e.decode());
+  await capture('collected-393');
+  // Generated candidates are still visible in the project asset index but may
+  // never enter the draft through the ordinary source selector.
+  await btn(dialog,'选择素材').click();
+  assert.equal(await btn(dialog,'collected.jpg').count(),0);
+  await btn(dialog,'生成首帧').click();await image.waitFor();
+  assert.equal((await json(draft)).draft.shots[0].source,null);assert.equal(putCount,1);
+  await page.setViewportSize({width:320,height:640});await capture('collected-320');
+  // A saved version can change after the preview is displayed; recheck the
+  // original record on the use click, and never bring a stale image into draft.
+  record.revision=0;await btn(dialog,'用作首帧').click();
+  await btn(dialog,'历史候选 · 不可绑定').waitFor();assert.ok(await btn(dialog,'历史候选 · 不可绑定').isDisabled());
+  assert.equal((await json(draft)).draft.shots[0].source,null);assert.equal(putCount,1);
+  record.revision=1;await btn(dialog,'刷新原任务').click();await btn(dialog,'用作首帧').waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await btn(dialog,'用作首帧').click();await dialog.waitFor({state:'hidden'});
+  await page.locator('#media img').waitFor();assert.equal(putCount,1);assert.equal((await json(draft)).draft.shots[0].source,null);
+  await page.locator('#save').click();await page.waitForFunction(()=>document.body.textContent.includes('已落盘版本 2'));
+  assert.equal((await json(draft)).draft.shots[0].source,'assets/collected.jpg');assert.equal((await json(draft)).draft.shots[0].prompt,'保存的视频提示词');assert.equal(putCount,2);
+  await page.setViewportSize({width:852,height:393});await page.locator('#bind-source').click();
+  assert.equal(await btn(dialog,'collected.jpg').count(),1); // retain previously adopted source
+  await btn(dialog,'生成首帧').click();
+  await dialog.getByText(/历史候选 · 原版本/).waitFor();assert.ok(await btn(dialog,'历史候选 · 不可绑定').isDisabled());await capture('history-landscape');assert.equal(submits,1);
+  await btn(dialog,'再生成一张').click();assert.equal(await dialog.getByLabel('首帧图像描述').inputValue(),'保存的视频提示词');
+  await dialog.getByLabel('首帧图像描述').fill('已有画面时另做首帧');await btn(dialog,'核对生成').click();await btn(dialog,'确认生成一次').waitFor();
+  assert.equal((await json(draft)).draft.shots[0].source,'assets/collected.jpg');assert.equal(submits,1);
+  attached=false;await btn(dialog,'刷新原任务').click();await btn(dialog,'再生成一张').waitFor();assert.equal(await btn(dialog,'确认生成一次').count(),0);await btn(dialog,'再生成一张').click();await dialog.getByText('未连接生成队列',{exact:true}).waitFor();
+  assert.deepEqual(await readFile(join(dir,'project.json')),original);
+});

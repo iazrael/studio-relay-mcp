@@ -1298,7 +1298,8 @@ function isShotSource(asset){
   return Boolean(asset && ['image','video'].includes(asset.kind) &&
     asset.path.startsWith('制作/assets/') && /\.(?:png|jpe?g|webp|mp4|mov|webm)$/i.test(asset.path));
 }
-function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
+function isOrdinaryShotSource(asset){return isShotSource(asset)&&!asset.firstFrame;}
+function hasShotSource(){return [...state.assets.values()].some(isOrdinaryShotSource);}
 function canPlan(){return MODE==='real'&&!!state.session&&!readOnlyNow()&&!state.saving&&!state.lastConflict;}
 function canBind(shot){return canPlan()&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate&&!state.disk.doc?.shots.find(s=>s.id===shot.id)?.adoptedCandidate;}
 function syncBinding(){const b=$('bind-source');if(b)b.disabled=!canBind(currentShot());}
@@ -1345,7 +1346,12 @@ function startBinding(shot){
   if(!canBind(shot))return;
   const revision=state.session.revision,key=state.selectedKey;
   const fresh=()=>canBind(currentShot())&&state.selectedKey===key&&state.session.revision===revision;
+  const generationReady=()=>fresh()&&canExportNow()&&state.disk.doc?.shots.some(s=>s.id===shot.id&&s.draftAdded&&!s.locked&&!s.adoptedCandidate);
+  const generationReason=()=>!fresh()?'当前镜头已变化，请重新打开。':'先保存当前草稿，再核对首帧生成。';
   openSourceBinding({shot,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
+    firstFrame:{projectId:PROJECT_ID,revision:state.disk.revision,savedShot:state.disk.doc?.shots.find(s=>s.id===shot.id)??shot,
+      api,canGenerate:generationReady,reason:generationReason,reloadAssets:()=>loadAssets(timelineDataEpoch)},
+    onClose:()=>requestAnimationFrame(()=>{if(state.selectedKey===key&&!document.querySelector('dialog[open]'))$('bind-source')?.focus({preventScroll:true});}),
     importMedia:async file=>{
       if(!fresh())throw Error('镜头已变化，请重新打开。');
       if(file.size>100*1024*1024)throw Error('文件超过 100 MiB。');
@@ -1362,7 +1368,7 @@ $('add-shot').onclick=async()=>{
   if($('add-shot').disabled||!state.session)return;
   const picker=$('shot-source');picker.replaceChildren();
   for(const asset of state.assets.values()){
-    if(!isShotSource(asset))continue;
+    if(!isOrdinaryShotSource(asset))continue;
     const option=el('option',null,asset.name);option.value=asset.path;picker.append(option);
   }
   $('confirm-add-shot').disabled=!picker.options.length;
@@ -1374,7 +1380,7 @@ $('add-shot-form').onsubmit=async e=>{
   e.preventDefault();
   if($('add-shot').disabled||!state.session)return;
   const asset=state.assets.get($('shot-source').value),duration=$('shot-duration').valueAsNumber;
-  if(!isShotSource(asset)||!(duration>=.2&&duration<=86400))return;
+  if(!isOrdinaryShotSource(asset)||!(duration>=.2&&duration<=86400))return;
   // Do not discard the form being edited on another shot. Close the picker first for the native confirmation.
   $('add-shot-dialog').close();
   if(!await confirmDiscard('添加镜头'))return;

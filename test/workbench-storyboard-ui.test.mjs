@@ -30,6 +30,7 @@ const FILES = {
   '/storyboard-generation.js': 'web/storyboard-generation.js',
   '/storyboard-generation.css': 'web/storyboard-generation.css',
   '/storyboard-planning.mjs': 'web/storyboard-planning.mjs',
+  '/storyboard-first-frame.mjs': 'web/storyboard-first-frame.mjs',
   '/storyboard-readiness.mjs': 'web/storyboard-readiness.mjs',
   '/storyboard-readiness.css': 'web/storyboard-readiness.css',
   '/storyboard-review.mjs': 'web/storyboard-review.mjs',

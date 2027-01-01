@@ -64,6 +64,7 @@ export async function createProject(req, rootReal) {
   }
 }
 export async function importAsset(req,rootReal,projectId,filename) {
+  if(typeof filename==='string'&&/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(filename))fail(400,'此文件名保留给可信首帧生成回执，请使用其他名称。');
   if(!/^第\d+期-/.test(projectId)||!safeName(projectId,180)||!safeName(filename))fail(400,'项目或文件名无效。');
   if(String(req.headers['content-type']??'').trim()!=='application/octet-stream')fail(415,'请选择合法媒体文件。');
   const format=formats.get(extname(filename).toLowerCase());if(!format)fail(415,'当前格式不支持。');

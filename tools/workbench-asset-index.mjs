@@ -30,10 +30,18 @@ export async function scanAssets(rootReal, issue, {sourceAudioOnly=false}={}) {
       if (!entry.isFile()) continue;
       const media = MEDIA_TYPES.get(extname(entry.name).toLowerCase());
       if (!media || (sourceAudioOnly && media[0]!=='audio')) continue;
+      let firstFrame;
+      if(/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(entry.name)){
+        const {firstFramePin}=await import('./workbench-first-frame.mjs');
+        if(!childRel.startsWith('制作/assets/'))continue;
+        const pin=await firstFramePin(join(rootReal,issue,'制作'),issue,childRel.slice('制作/'.length));
+        if(!pin)continue;
+        firstFrame={shotId:pin.shotId,requestId:pin.requestId};
+      }
       let bytes;
       try { bytes = (await stat(childAbs)).size; }
       catch { continue; }
-      collected.push({ name: entry.name, path: childRel, kind: media[0], mime: media[1], bytes });
+      collected.push({ name: entry.name, path: childRel, kind: media[0], mime: media[1], bytes, ...(firstFrame?{firstFrame}:{}) });
     }
   };
   if(sourceAudioOnly) {
@@ -47,6 +55,6 @@ export async function scanAssets(rootReal, issue, {sourceAudioOnly=false}={}) {
   return collected.map(file => {
     // 契约：path 相对当期（如 制作/assets/a.mp4）；编号仍编码期数内完整路径，播放时按编号定位。
     const id = encodeId(`${issue}/${file.path}`);
-    return { id, name: file.name, path: file.path, kind: file.kind, bytes: file.bytes, url: `/media/${id}` };
+    return { id, name: file.name, path: file.path, kind: file.kind, bytes: file.bytes, url: `/media/${id}`, ...(file.firstFrame?{firstFrame:file.firstFrame}:{}) };
   });
 }

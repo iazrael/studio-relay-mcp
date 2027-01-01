@@ -114,6 +114,14 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
   const assets=doc.timeline?.authored?.audioClips?.length?await scanAssets(await realpath(root),projectId,{sourceAudioOnly:true}):[];
   const plan=makeRenderPlan({doc,project,draft,projection,assets}),p=plan.manifest;
   const pins={...candidateHashes},byId=new Map(assets.map(a=>[a.id,a]));
+  for(const shot of doc.shots){
+    if(shot.source&&/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(basename(shot.source))){
+      const {firstFramePin}=await import('./workbench-first-frame.mjs');
+      const pin=await firstFramePin(base,projectId,shot.source,shot.id);
+      if(!pin)throw Object.assign(Error('首帧来源与本镜原任务凭据不符'),{code:'LOCAL_RENDER_CONFLICT'});
+      pins[shot.source]=pin.sha256;
+    }
+  }
   for(const c of doc.timeline?.authored?.audioClips??[]){
     const a=byId.get(c.assetId),pin=Object.hasOwn(audioHashes,c.assetId)&&audioHashes[c.assetId];
     if(!a || !pin || !/^[a-f0-9]{64}$/.test(pin))throw Object.assign(Error('缺少已保存音频的素材指纹'),{code:'LOCAL_RENDER_CONFLICT'});

@@ -17,9 +17,15 @@ const live=q=>q&&!q.closing&&!q.browserClosing;
 class GenerationError extends Error{}
 const message=e=>e instanceof GenerationError?e.message:'生成配置、媒体或任务凭据校验失败，请在项目或任务中心核对。';
 async function frame(dir,source){
+  let generatedPin;
+  if(/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(basename(source))){
+    const {firstFramePin}=await import('./workbench-first-frame.mjs');
+    generatedPin=await firstFramePin(dir,basename(join(dir,'..')),source);
+    if(!generatedPin)throw new GenerationError('首帧与原生图回执不符，请重新核对。');
+  }
   const extension=extname(source).toLowerCase();if(!['.png','.jpeg','.jpg','.webp'].includes(extension))throw new GenerationError('首尾帧必须为本地图片。');
   const bytes=await safeBytes(dir,source,20*1024*1024);if(!bytes?.length)throw new GenerationError('首尾帧缺失或路径无效。');
-  const h=sha(bytes);return {source,name:h+extension,sha256:h,bytes};
+  const h=sha(bytes);if(generatedPin&&generatedPin.sha256!==h)throw new GenerationError('首帧读取期间发生变化。');return {source,name:h+extension,sha256:h,bytes};
 }
 function availableFrames(shot){return unique([shot.source,...shot.referenceIds.map(v=>v.startsWith('制作/')?v.slice(3):v)].filter(v=>typeof v==='string'&&/\.(png|jpe?g|webp)$/i.test(v)));}
 function validateSettings(raw){
