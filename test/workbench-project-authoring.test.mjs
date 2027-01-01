@@ -90,3 +90,32 @@ test(`浏览器 ${viewport.width} 空目录→导入媒体→添加/撤回/保�
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(errors,[]);
 });
+
+test('新增镜头经草稿版本校验；伪造路径、移动锁镜和并发旧版不落盘',async t=>{
+  const {origin,projects}=await author(t);
+  assert.equal((await post(origin,'/api/projects',{number:1,name:'新片'})).status,201);
+  const upload=await fetch(origin+'/api/projects/'+encodeURIComponent(id)+'/assets/import?name=source.jpg',{method:'POST',headers:{origin,'content-type':'application/octet-stream'},body:await readFile(fixture)});
+  assert.equal(upload.status,201);
+  const url=origin+'/api/projects/'+encodeURIComponent(id)+'/storyboard-draft';
+  const loaded=await (await fetch(url)).json();
+  const make=(n,source='assets/source.jpg')=>({id:'shot-new-00000000-0000-4000-8000-'+String(n).padStart(12,'0'),draftAdded:true,source,start:0,end:0,duration:4,captionTexts:[],narration:'',prompt:'',referenceIds:[],locked:false,candidateIds:[]});
+  const doc=shots=>({projectId:id,shots,warnings:[]});
+  const save=(version,shots)=>fetch(url,{method:'PUT',headers:{origin,'content-type':'application/json'},body:JSON.stringify({baseRevision:version,...(!version?{sources:loaded.sources}:{}),doc:doc(shots)})});
+  const first=make(1),second=make(2);
+  assert.equal((await save(0,[make(3,'assets/missing.jpg')])).status,400);
+  assert.equal((await save(0,[make(3,'../outside.jpg')])).status,400);
+  const disk=join(projects,id,'制作','workbench-draft.json');
+  await assert.rejects(readFile(disk),err=>err.code==='ENOENT');
+  assert.equal((await save(0,[first])).status,200);
+  assert.equal((await save(1,[{...first,source:'assets/missing.jpg'}])).status,400);
+  const locked={...first,locked:true};assert.equal((await save(1,[locked])).status,200);
+  const snapshot=await readFile(disk);
+  assert.equal((await save(2,[second,locked])).status,400);
+  assert.equal((await save(2,[second])).status,400);
+  assert.deepEqual(await readFile(disk),snapshot);
+  const race=await Promise.all([save(2,[locked,second]),save(2,[locked,make(4)])]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[200,409]);
+  const current=await (await fetch(url)).json();
+  assert.equal(current.draft.shots.length,2);
+  assert.deepEqual(current.draft.shots[0],locked);
+});
