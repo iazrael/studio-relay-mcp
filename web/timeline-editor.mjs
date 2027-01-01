@@ -90,12 +90,12 @@ export function openRenderJobs(api,canExport){
     catch(e){notice.textContent=e.message??'预检失败';}finally{working=false;paint();}
   });
   const start=button('开始本地导出',async()=>{if(working||!verified)return;working=true;paint();notice.textContent='正在提交本地渲染…';
-    try{const job=await api.start(preset.value);jobs=[job,...jobs.filter(s=>s.id!==job.id)];verified=null;notice.textContent='已创建渲染任务，可以关闭窗口继续工作。';}
+    try{const job=await api.start(preset.value);jobs=[job,...jobs.filter(s=>s.id!==job.id)];lastStarted=job.id;verified=null;notice.textContent='已创建渲染任务，可以关闭窗口继续工作。';}
     catch(e){notice.textContent=e.message??'提交失败';verified=null;}finally{working=false;paint();refresh();}
   });start.classList.add('timeline-render-primary');form.append(check,start);dialog.append(form);
   const notice=node('p',canExport?'先预检再开始；同一草稿可输出多种规格，不会覆盖成片。':'请先保存且解决草稿错误；可查看已有成片。','timeline-render-notice');notice.setAttribute('aria-live','polite');dialog.append(notice);
   const title=node('h3','渲染历史'),history=node('div',undefined,'timeline-render-history');title.append(button('刷新',()=>refresh()));dialog.append(title,history);
-  let verified=null,jobs=[],working=false,refreshing=false,cancelId=null,loading=true,poll=null,disposed=false;
+  let verified=null,jobs=[],working=false,refreshing=false,cancelId=null,lastStarted=null,loading=true,poll=null,disposed=false;
   const isActive=j=>j.status==='queued'||j.status==='running';
   const statusText={queued:'已排队',running:'渲染中',completed:'成片完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
   const stageText={queued:'已排队',preflight:'核对输入',freezing:'冻结素材',rendering:'编码视频',verifying:'质检',publishing:'保存成片',done:''};
@@ -103,6 +103,8 @@ export function openRenderJobs(api,canExport){
     if(disposed)return;
     const active=jobs.some(isActive);
     check.disabled=working||!canExport;start.disabled=working||active||!canExport||verified?.preset!==preset.value;preset.disabled=working;
+    // A poll may update another card; do not collapse a report the user is reading.
+    const expanded=new Set([...history.querySelectorAll('article details[open]')].map(d=>d.closest('article')?.dataset.renderId));
     history.replaceChildren();
     if(loading)history.append(node('p','加载历史…'));else if(!jobs.length)history.append(node('p','还没有渲染记录。'));
     for(const job of jobs){
@@ -124,7 +126,7 @@ export function openRenderJobs(api,canExport){
       if(job.status==='completed'&&job.result){
         const r=job.result;card.append(node('p',`${r.width}×${r.height} · ${r.fps} fps · ${r.frames} 帧 · ${Number(r.duration.toFixed(2))} 秒`));
         if(/^\/media\/[A-Za-z0-9_-]+$/.test(r.mediaUrl??'')){const link=node('a','打开成片','btn timeline-render-primary');link.href=r.mediaUrl;link.target='_blank';link.rel='noopener';card.append(link);}
-        if(r.report){const detail=node('details');detail.append(node('summary','质检报告'),node('p',`完整解码 · ${r.report.reviewFrames} 个审片帧 · 响度 ${r.report.loudness} LUFS · 峰值 ${r.report.peak} dBFS`));
+        if(r.report){const detail=node('details');detail.open=expanded.has(job.id);detail.append(node('summary','质检报告'),node('p',`完整解码 · ${r.report.reviewFrames} 个审片帧 · 响度 ${r.report.loudness} LUFS · 峰值 ${r.report.peak} dBFS`));
           if(r.report.review?.length){detail.append(node('p','检测到需人工核对的现象：'));const list=node('ul');for(const flag of r.report.review.slice(0,30))list.append(node('li',flag));detail.append(list);}else detail.append(node('p','没有检测到黑场、静帧或静音提示。'));
           detail.append(node('small','SHA-256: '+r.sha256,'timeline-render-hash'));card.append(detail);
         }
@@ -133,9 +135,17 @@ export function openRenderJobs(api,canExport){
     }
   }
   async function refresh(){
-    if(disposed||refreshing)return;refreshing=true;
-    try{jobs=await api.list();loading=false;}catch(e){notice.textContent=e.message??'无法读取渲染记录';loading=false;}
-    finally{refreshing=false;paint();}
+    if(disposed||refreshing||working)return;refreshing=true;
+    let repaint=false;
+    try{
+      const next=await api.list();
+      if(disposed||working)return;
+      repaint=loading||JSON.stringify(next)!==JSON.stringify(jobs);
+      jobs=next;loading=false;
+      const finished=jobs.find(j=>j.id===lastStarted&&!isActive(j));
+      if(finished){lastStarted=null;notice.textContent=finished.status==='completed'?'成片已完成，可以打开或查看质检报告。':finished.error?.message??'渲染已结束。';}
+    }catch(e){notice.textContent=e.message??'无法读取渲染记录';loading=false;repaint=true;}
+    finally{refreshing=false;if(repaint)paint();}
   }
   preset.onchange=()=>{verified=null;notice.textContent='规格已变更，请重新预检。';paint();};
   dialog.addEventListener('close',()=>{disposed=true;clearInterval(poll);dialog.remove();},{once:true});
