@@ -1656,7 +1656,7 @@ function reviewContext(){
 }
 function refreshProductionPanels(){
   if(MODE!=='real'||!state.session)return;
-  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,fetchImpl:workspaceFetch,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
     if(progressDialog.open)progressDialog.close();
     const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
     if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));

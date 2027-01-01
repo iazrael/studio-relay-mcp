@@ -51,11 +51,21 @@ function picker(data,initial=false) {
     const name=field('工作区名称',80),id=field('目录标识',20);
     name.placeholder='例如：脑洞科普';id.placeholder='例如：science';
     id.autocapitalize='none';id.spellcheck=false;id.pattern='[a-z][a-z0-9_]{0,19}';id.title='小写字母开头，最多 20 位，可含数字和下划线';
+    const options=node('details',null,'workspace-defaults');
+    options.append(node('summary','新建视频的默认设置'));
+    const select=(caption,items)=>{
+      const label=node('label',caption),input=node('select');
+      for(const [value,text] of items){const o=node('option',text);o.value=value;input.append(o);}
+      label.append(input);options.append(label);return input;
+    };
+    const style=select('制作风格',[['science','科普'],['travel','旅行'],['tutorial','教程']]);
+    const preset=select('导出规格',[['standard','1080p · 30 fps'],['enhanced','1080p · 60 fps']]);
+    form.append(options);
     const error=node('p');error.setAttribute('role','alert');
     const submit=node('button','创建并打开','btn btn--primary');submit.type='submit';
     form.append(error,submit);
     form.onsubmit=async e=>{e.preventDefault();if(submit.disabled)return;submit.disabled=true;error.textContent='';
-      try{const r=await registry('POST',{id:id.value.trim(),name:name.value.trim()});
+      try{const r=await registry('POST',{id:id.value.trim(),name:name.value.trim(),defaults:{style:style.value,exportPreset:preset.value}});
         location.assign(destination(r.workspace.id));}
       catch(err){error.textContent=err.message;submit.disabled=false;}
     };

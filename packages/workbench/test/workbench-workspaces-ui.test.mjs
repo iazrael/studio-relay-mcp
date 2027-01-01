@@ -27,6 +27,13 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
     const blob=await readFile(new URL('../../../examples/demo/jiangnan-portrait.jpg',import.meta.url));
     const upload=await fetch(base+'/api/projects/'+encodeURIComponent(project)+'/assets/import?name='+id+'.jpg&workspace='+id,
       {method:'POST',headers:{origin:base,'Content-Type':'application/octet-stream'},body:blob});assert.equal(upload.status,201,await upload.text());
+    const draftUrl=base+'/api/projects/'+encodeURIComponent(project)+'/storyboard-draft?workspace='+id;
+    const {sources}=await (await fetch(draftUrl)).json();
+    const shot={id:'shot-new-00000000-0000-4000-8000-000000000001',draftAdded:true,source:'assets/'+id+'.jpg',
+      start:0,end:0,duration:2,captionTexts:[],narration:'',prompt:'',referenceIds:[],locked:false,candidateIds:[]};
+    const saved=await fetch(draftUrl,{method:'PUT',headers:{origin:base,'Content-Type':'application/json'},
+      body:JSON.stringify({baseRevision:0,sources,doc:{projectId:project,shots:[shot],warnings:[]}})});
+    assert.equal(saved.status,200,await saved.text());
   }
   browser=await chromium.launch();const issues=[];const evidence=process.env.WORKBENCH_SHOTS;
   if(evidence)await mkdir(evidence,{recursive:true});
@@ -67,8 +74,11 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
       if(w===393){
         await page.getByRole('button',{name:'选择工作区'}).click();await page.getByRole('button',{name:'新建工作区'}).click();
         await page.getByLabel('工作区名称').fill('手作实验室');await page.getByLabel('目录标识').fill('craft');
+        await page.getByText('新建视频的默认设置',{exact:true}).click();
+        await page.getByLabel('制作风格').selectOption('tutorial');await page.getByLabel('导出规格').selectOption('enhanced');
         await page.getByRole('button',{name:'创建并打开'}).click();await page.getByRole('button',{name:'切换工作区：手作实验室'}).waitFor();
         assert.equal(new URL(page.url()).searchParams.get('workspace'),'craft');assert.equal(new URL(page.url()).searchParams.has('project'),false);
+        assert.deepEqual(JSON.parse(await readFile(join(workspacesRoot,'craft','workspace.json'),'utf8')).defaults,{style:'tutorial',exportPreset:'enhanced'});
         if(evidence)await page.screenshot({path:join(evidence,'workspace-created-393.png'),animations:'disabled'});
       }
     }finally{await ctx.close();}

@@ -981,3 +981,7 @@ html:has(meta[name="workspace-registry"]):not([data-workspace-ready]) body>:not(
 .workspace-form label{display:grid;gap:4px;font-size:13px}
 .workspace-form input{min-height:44px;width:100%;font-size:16px}
 .workspace-form p{margin:0;color:var(--danger)}
+
+.workspace-defaults summary{min-height:44px;align-content:center;cursor:pointer;color:var(--text-2);font-size:13px}
+.workspace-defaults[open] label{margin-bottom:8px}
+.workspace-defaults select{min-height:44px;font:inherit}
