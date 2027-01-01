@@ -32,7 +32,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
     const input=settings??{prompt:shot?.prompt??'',referenceIds:[]};
     const preview=reason?null:{requestId:request,digest:digest({request,input,revision:saved.version}),revision:saved.version,prompt:input.prompt,
       model:'校准模型',options:{aspect_ratio:'9:16'},references:input.referenceIds.map(id=>({source:reference.path.slice('制作/'.length),sha256:digest(String(id))}))};
-    return {preview,reason,records:record?[{...record,current:record.revision===saved.version}]:[],referenceOptions:[reference],modelOptions:[{id:'fixture-draw',label:'校准模型'}]};
+    return {preview,reason,records:record?[{...record,current:record.revision===saved.version}]:[],referenceOptions:[reference],modelOptions:settings?[{id:'fixture-draw',label:'校准模型'}]:[]};
   }
   browser=await chromium.launch();page=await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true});
   page.setDefaultTimeout(6000);

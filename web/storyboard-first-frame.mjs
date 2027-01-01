@@ -110,7 +110,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
     if(!data||!editing)return;
     if(!checked){
       const check=action('核对生成',()=>void prepare(),'check',true);
-      check.disabled=busy||!canGenerate()||!(data.modelOptions??[]).length||!settings.prompt.trim();
+      check.disabled=busy||!canGenerate()||!settings.prompt.trim();
       proposal.append(check);
       return;
     }
