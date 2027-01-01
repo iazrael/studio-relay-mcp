@@ -120,6 +120,9 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const status=element('p','planning-status');status.setAttribute('role','status');
   const picker=element('select');picker.id='bind-source-select';const label=element('label','planning-field');label.append(element('span','','镜头素材'),picker);
   const initial=shot.source?'制作/'+shot.source:'';
+  // Verified AI candidates are adopted only through their own first-frame receipt.
+  // A source already bound to this shot remains available as a no-op selection.
+  const localAssets=()=>assets().filter(a=>!a.firstFrame||a.path===initial);
   const preview=element('div','planning-binding-preview'),grid=element('div','planning-asset-grid'),search=element('input');search.type='search';search.placeholder='筛选图片或视频';search.setAttribute('aria-label','筛选镜头素材');
   const list=element('details','planning-source-list');list.append(element('summary','','列表选择'),label);
   const showPreview=()=>{
@@ -132,7 +135,7 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   function paintGrid(){
     grid.replaceChildren(importButton);
     const term=search.value.trim().toLocaleLowerCase();
-    for(const a of [{path:'',name:'待准备',kind:null},...assets().filter(a=>a.path.toLocaleLowerCase().includes(term)).slice(0,48)]){
+    for(const a of [{path:'',name:'待准备',kind:null},...localAssets().filter(a=>a.path.toLocaleLowerCase().includes(term)).slice(0,48)]){
       const b=action('',()=>{picker.value=a.path;showPreview();});b.dataset.path=a.path;b.classList.add('planning-asset-choice');b.setAttribute('aria-label',a.name);b.title=a.path;
       if(a.kind==='image'){const img=element('img');img.src=a.url;img.loading='lazy';img.alt='';b.append(img);}
       else {const badge=element('span','planning-asset-type',a.kind==='video'?'▶':'−');b.append(badge);}
@@ -143,7 +146,7 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const fill=path=>{
     picker.replaceChildren();
     const none=element('option','','待准备（无画面）');none.value='';picker.append(none);
-    for(const a of assets()){
+    for(const a of localAssets()){
       const opt=element('option','',a.name);opt.value=a.path;opt.title=a.path;picker.append(opt);
     }
     picker.value=path;if(picker.selectedIndex<0)picker.value='';paintGrid();showPreview();
@@ -160,7 +163,7 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
     finally{busy=false;close.disabled=false;}
   }
   const commit=action('应用画面',async()=>{
-    const chosen=picker.value,found=assets().find(a=>a.path===chosen);
+    const chosen=picker.value,found=localAssets().find(a=>a.path===chosen);
     if(chosen&&!found){status.textContent='素材已失效，请重新选择。';return;}
     try{await apply(found);}catch(e){status.textContent=e.message;}
   },true);

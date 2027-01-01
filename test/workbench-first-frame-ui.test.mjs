@@ -41,6 +41,11 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   await page.route('**/*',async route=>{
     const r=route.request(),url=new URL(r.url());if(url.origin!==origin)return route.abort();
     if(url.pathname.endsWith('/storyboard-draft')&&r.method()==='PUT')putCount++;
+    if(url.pathname.endsWith('/assets')&&r.method()==='GET'){
+      const data=await json(api+'/assets');
+      if(record?.asset)for(const asset of data.assets)if(asset.path===record.asset.path)asset.firstFrame=record.asset.firstFrame;
+      return route.fulfill({json:data});
+    }
     if(!url.pathname.endsWith('/first-frame'))return route.continue();
     if(r.method()==='GET')return route.fulfill({json:await makeData()});
     const body=r.postDataJSON();
@@ -56,7 +61,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
       const response=await fetch(api+'/assets/import?name=collected.jpg',{method:'POST',headers:{origin,'Content-Type':'application/octet-stream'},body:jpg});
       assert.equal(response.status,201);
       const asset=(await json(api+'/assets')).assets.find(a=>a.name==='collected.jpg');
-      record={...record,collect:false,asset:{...asset,source:'assets/collected.jpg',sha256:createHash('sha256').update(jpg).digest('hex'),bytes:jpg.length,width:576,height:1024}};
+      record={...record,collect:false,asset:{...asset,firstFrame:{shotId:(await json(draft)).draft.shots[0].id,requestId:record.requestId},source:'assets/collected.jpg',sha256:createHash('sha256').update(jpg).digest('hex'),bytes:jpg.length,width:576,height:1024}};
       return route.fulfill({json:{asset:record.asset,requestId:record.requestId}});
     }
     return route.fulfill({status:400,json:{error:'unexpected request'}});
@@ -85,6 +90,11 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   record={...record,state:'complete',collect:true};await btn(dialog,'刷新原任务').click();await btn(dialog,'收录图片').click();
   const image=dialog.locator('.first-frame-result img');await image.waitFor();await image.evaluate(e=>e.decode());
   await capture('collected-393');
+  // Generated candidates are still visible in the project asset index but may
+  // never enter the draft through the ordinary source selector.
+  await btn(dialog,'选择素材').click();
+  assert.equal(await btn(dialog,'collected.jpg').count(),0);
+  await btn(dialog,'生成首帧').click();await image.waitFor();
   assert.equal((await json(draft)).draft.shots[0].source,null);assert.equal(putCount,1);
   await page.setViewportSize({width:320,height:640});await capture('collected-320');
   // A saved version can change after the preview is displayed; recheck the
@@ -98,7 +108,9 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   await page.locator('#media img').waitFor();assert.equal(putCount,1);assert.equal((await json(draft)).draft.shots[0].source,null);
   await page.locator('#save').click();await page.waitForFunction(()=>document.body.textContent.includes('已落盘版本 2'));
   assert.equal((await json(draft)).draft.shots[0].source,'assets/collected.jpg');assert.equal((await json(draft)).draft.shots[0].prompt,'保存的视频提示词');assert.equal(putCount,2);
-  await page.setViewportSize({width:852,height:393});await page.locator('#bind-source').click();await btn(dialog,'生成首帧').click();
+  await page.setViewportSize({width:852,height:393});await page.locator('#bind-source').click();
+  assert.equal(await btn(dialog,'collected.jpg').count(),1); // retain previously adopted source
+  await btn(dialog,'生成首帧').click();
   await dialog.getByText(/历史候选 · 原版本/).waitFor();assert.ok(await btn(dialog,'历史候选 · 不可绑定').isDisabled());await capture('history-landscape');assert.equal(submits,1);
   await btn(dialog,'再生成一张').click();assert.equal(await dialog.getByLabel('首帧图像描述').inputValue(),'保存的视频提示词');
   await dialog.getByLabel('首帧图像描述').fill('已有画面时另做首帧');await btn(dialog,'核对生成').click();await btn(dialog,'确认生成一次').waitFor();

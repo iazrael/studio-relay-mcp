@@ -1298,7 +1298,8 @@ function isShotSource(asset){
   return Boolean(asset && ['image','video'].includes(asset.kind) &&
     asset.path.startsWith('制作/assets/') && /\.(?:png|jpe?g|webp|mp4|mov|webm)$/i.test(asset.path));
 }
-function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
+function isOrdinaryShotSource(asset){return isShotSource(asset)&&!asset.firstFrame;}
+function hasShotSource(){return [...state.assets.values()].some(isOrdinaryShotSource);}
 function canPlan(){return MODE==='real'&&!!state.session&&!readOnlyNow()&&!state.saving&&!state.lastConflict;}
 function canBind(shot){return canPlan()&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate&&!state.disk.doc?.shots.find(s=>s.id===shot.id)?.adoptedCandidate;}
 function syncBinding(){const b=$('bind-source');if(b)b.disabled=!canBind(currentShot());}
@@ -1367,7 +1368,7 @@ $('add-shot').onclick=async()=>{
   if($('add-shot').disabled||!state.session)return;
   const picker=$('shot-source');picker.replaceChildren();
   for(const asset of state.assets.values()){
-    if(!isShotSource(asset))continue;
+    if(!isOrdinaryShotSource(asset))continue;
     const option=el('option',null,asset.name);option.value=asset.path;picker.append(option);
   }
   $('confirm-add-shot').disabled=!picker.options.length;
@@ -1379,7 +1380,7 @@ $('add-shot-form').onsubmit=async e=>{
   e.preventDefault();
   if($('add-shot').disabled||!state.session)return;
   const asset=state.assets.get($('shot-source').value),duration=$('shot-duration').valueAsNumber;
-  if(!isShotSource(asset)||!(duration>=.2&&duration<=86400))return;
+  if(!isOrdinaryShotSource(asset)||!(duration>=.2&&duration<=86400))return;
   // Do not discard the form being edited on another shot. Close the picker first for the native confirmation.
   $('add-shot-dialog').close();
   if(!await confirmDiscard('添加镜头'))return;
