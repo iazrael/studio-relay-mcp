@@ -136,7 +136,13 @@ export async function batch(project,call,{stage,readBytes}={},batchSize=Infinity
     },checkOutput:async(result,receipt)=>{
       if(!result?.sha256 || !result?.bytes) return false;
       // Never convert an ambiguous wire error into a new download attempt.
-      data=await fetchBytes(result);
+      try { data=await fetchBytes(result); }
+      catch(e) {
+        // An explicit missing-file receipt authorizes one download of the known clip.
+        // An auth, transport or integrity error does not.
+        if(e.code==='ARTIFACT_MISSING') return false;
+        throw e;
+      }
       verifyBytes(data,result,receipt.sha256);
       return true;
     }});
