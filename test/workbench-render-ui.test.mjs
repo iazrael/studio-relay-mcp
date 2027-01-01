@@ -1,0 +1,39 @@
+import {testFor} from './suite-profile.mjs';
+const test=testFor('workbench');
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {createWorkbench} from '../tools/workbench.mjs';
+
+test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务也可见',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'wb-render-dialog-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const wb=createWorkbench({projectsRoot:root,dbPath:join(root,'none.sqlite'),port:0});await wb.start();t.after(()=>wb.close());
+  const origin='http://127.0.0.1:'+wb.server.address().port;
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  await page.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
+  await page.goto(origin);
+  await page.evaluate(async()=>{
+    const {openRenderJobs}=await import('/timeline-editor.mjs');
+    window.renderPolls=0;
+    window.renderRows=[{id:'old',revision:1,preset:'standard',status:'completed',stage:'done',createdAt:new Date().toISOString(),
+      result:{width:1080,height:1920,fps:30,frames:30,duration:1,sha256:'a'.repeat(64),report:{reviewFrames:1,loudness:'-24',peak:'-1.5',review:[]}}}];
+    openRenderJobs({list:async()=>{window.renderPolls++;return structuredClone(window.renderRows);}},false);
+  });
+  const card=page.locator('article[data-render-id="old"]');
+  const detail=card.locator('details'),summary=detail.locator('summary');
+  await summary.click();await summary.focus();
+  const polls=await page.evaluate(()=>renderPolls);
+  await page.waitForFunction(p=>window.renderPolls>p,polls);
+  assert.equal(await detail.evaluate(d=>d.open),true);
+  assert.equal(await summary.evaluate(s=>document.activeElement===s),true);
+  await page.evaluate(()=>window.renderRows.unshift({id:'new',revision:2,preset:'preview',status:'running',stage:'rendering',createdAt:new Date().toISOString()}));
+  await page.locator('article[data-render-id="new"] progress').waitFor();
+  assert.equal(await detail.evaluate(d=>d.open),true);
+  assert.equal(await summary.evaluate(s=>document.activeElement===s),true);
+  assert.ok(await detail.getByText('完整解码',{exact:false}).isVisible());
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.locator('#timeline-render-jobs').waitFor({state:'detached'});
+});

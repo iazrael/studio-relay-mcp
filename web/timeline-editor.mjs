@@ -105,6 +105,8 @@ export function openRenderJobs(api,canExport){
     check.disabled=working||!canExport;start.disabled=working||active||!canExport||verified?.preset!==preset.value;preset.disabled=working;
     // A poll may update another card; do not collapse a report the user is reading.
     const expanded=new Set([...history.querySelectorAll('article details[open]')].map(d=>d.closest('article')?.dataset.renderId));
+    const activeElement=document.activeElement;
+    const focused=history.contains(activeElement)?{id:activeElement.closest('article')?.dataset.renderId,tag:activeElement.tagName,text:activeElement.textContent,href:activeElement.getAttribute('href')}:null;
     history.replaceChildren();
     if(loading)history.append(node('p','加载历史…'));else if(!jobs.length)history.append(node('p','还没有渲染记录。'));
     for(const job of jobs){
@@ -132,6 +134,11 @@ export function openRenderJobs(api,canExport){
         }
       }
       history.append(card);
+    }
+    if(focused){
+      const card=[...history.children].find(el=>el.dataset.renderId===focused.id);
+      const same=[...card?.querySelectorAll('button,summary,a')??[]].find(el=>el.tagName===focused.tag&&el.textContent===focused.text&&el.getAttribute('href')===focused.href);
+      same?.focus({preventScroll:true});
     }
   }
   async function refresh(){
