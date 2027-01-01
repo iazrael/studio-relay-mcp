@@ -29,10 +29,13 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   const page=await browser.newPage({viewport:{width:1200,height:820}});page.setDefaultTimeout(6000);
   await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(project));await page.locator('.sb-shot').first().click();await page.locator('#shot-generation summary').click();
   await page.getByRole('button',{name:'核对生成',exact:true}).click();await page.getByText('仅提交 1 条视频任务',{exact:false}).waitFor();
-  assert.ok(await page.getByRole('button',{name:'确认生成一次'}).isDisabled());await page.getByLabel('核对以上内容，同意提交一次生成').check();await page.getByRole('button',{name:'确认生成一次'}).click();
+  assert.ok(await page.getByRole('button',{name:'确认生成一次'}).isDisabled());
+  if(process.env.RELAY_GENERATION_CAPTURE){await mkdir(process.env.RELAY_GENERATION_CAPTURE,{recursive:true});await page.locator('.generation-proposal').scrollIntoViewIfNeeded();await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'confirm-desktop.png')});await page.setViewportSize({width:390,height:844});await page.locator('.generation-proposal').scrollIntoViewIfNeeded();await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'confirm-mobile.png')});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.setViewportSize({width:1200,height:820});}
+  await page.getByLabel('核对以上内容，同意提交一次生成').check();await page.getByRole('button',{name:'确认生成一次'}).click();
   await page.getByText(preview.requestId,{exact:true}).waitFor();assert.equal(submits,1);
   if(process.env.RELAY_GENERATION_CAPTURE){await mkdir(process.env.RELAY_GENERATION_CAPTURE,{recursive:true});await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'submitted.png')});}
-  assert.equal((await post({action:'submit',confirmed:true,digest:preview.digest})).status,200);assert.equal(submits,1);
+  assert.equal((await post({action:'submit',confirmed:true,digest:preview.digest})).status,200);assert.equal(submits,1);assert.equal((await get(generation)).preview,null);
+  const wrongShot=await fetch(base+'/shots/s2/generation',{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({action:'collect',requestId:preview.requestId,confirmed:true})});assert.equal(wrongShot.status,409);
   attached=false;assert.equal((await get(generation)).records[0].requestId,preview.requestId);attached=true;
   const row=rows.get(preview.requestId),path=join(studio,'outputs',preview.requestId+'.mp4');row.state='complete';row.result=JSON.stringify({path,sha256:'0'.repeat(64),bytes:1,clip_id:'clip',browserResult:{clip_id:'clip'}});
   await writeFile(path,'invalid');assert.equal((await post({action:'collect',requestId:preview.requestId,confirmed:true})).status,409);assert.equal((await get(draft)).storyboard.candidates?.length??0,0);

@@ -83,7 +83,7 @@ async function collect(queue,dir,record,recheck){
   const scratch='workbench-generations/.verify-'+record.requestId+'.mp4';
   await once(dir,scratch,bytes);
   const verified=await safeBytes(dir,scratch);if(!verified||sha(verified)!==proof.sha256)throw new GenerationError('验证媒体发生变化。');
-  try{await run('ffmpeg',['-v','error','-xerror','-protocol_whitelist','file,pipe','-i',join(dir,scratch),'-map','0:v:0','-f','null','-'],{timeout:60000,maxBuffer:1024*1024});}catch{throw new GenerationError('视频无法完整解码。');}finally{await unlink(join(dir,scratch)).catch(e=>{if(e.code!=='ENOENT')throw e;});}
+  try{const {stdout}=await run('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-show_entries','stream=codec_type,width,height,duration','-of','json',join(dir,scratch)],{timeout:20000,maxBuffer:1024*1024});if(!JSON.parse(stdout).streams?.some(v=>v.codec_type==='video'&&v.width>0&&v.height>0&&Number(v.duration)>0))throw new GenerationError('视频无有效画面时长。');await run('ffmpeg',['-v','error','-xerror','-protocol_whitelist','file,pipe','-i',join(dir,scratch),'-map','0:v:0','-f','null','-'],{timeout:60000,maxBuffer:1024*1024});}catch{throw new GenerationError('视频无法完整解码。');}finally{await unlink(join(dir,scratch)).catch(e=>{if(e.code!=='ENOENT')throw e;});}
   await recheck();await once(dir,relative,bytes);await once(dir,'jobs/'+record.requestId+'.json',Buffer.from(JSON.stringify({args:record.args,sha256:proof.sha256,clip_id:result.clip_id})));
   const candidate=await generationReceipt(dir,record);if(!candidate)throw new GenerationError('候选校验未完成，请检查本地素材。');return candidate;
 }
@@ -94,7 +94,7 @@ export async function handleShotGeneration(options){
   if(method==='GET'){
     const snapshot=(await readDraft()).body,records=(await generationRecords(dir,projectId)).filter(r=>r.shotId===shotId);
     const shot=snapshot.draft?.shots.find(s=>s.id===shotId);const frameOptions=shot?.draftAdded?availableFrames(shot):null;
-    let preview=null,reason=null;try{const d=await derive({...options,dir,snapshot});preview={digest:d.digest,requestId:d.args.request_id,revision:d.revision,prompt:d.args.prompt,model:d.args.model,aspectRatio:d.args.aspect_ratio,duration:d.args.duration_seconds,frames:d.inputs.frames};}catch(e){reason=message(e);}
+    let preview=null,reason=null;try{const d=await derive({...options,dir,snapshot});if(records.some(r=>r.requestId===d.args.request_id))reason='该输入已有原任务，刷新状态即可，不会重复生成。';else preview={digest:d.digest,requestId:d.args.request_id,revision:d.revision,prompt:d.args.prompt,model:d.args.model,aspectRatio:d.args.aspect_ratio,duration:d.args.duration_seconds,frames:d.inputs.frames};}catch(e){reason=message(e);}
     return outcome(200,{preview,reason,frameOptions,records:await Promise.all(records.map(r=>projectStatus(queue,dir,r)))});
   }
   if(method!=='POST')return reject('请求方法无效。',405);
