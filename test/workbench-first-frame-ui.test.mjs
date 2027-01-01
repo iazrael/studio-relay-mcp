@@ -190,6 +190,8 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   try{
     await btn(dialog,'确认生成一次').click();await delayedSubmit.arrived;
     assert.ok(await btn(dialog,'关闭').isDisabled());
+    assert.ok(await btn(dialog,'关闭').evaluate(b=>Number(getComputedStyle(b).opacity)<1&&getComputedStyle(b).cursor==='not-allowed'));
+    await capture('submit-close-disabled-393');
     assert.ok(await btn(dialog,'选择素材').isDisabled());
     await page.keyboard.press('Escape');assert.ok(await dialog.isVisible());
     assert.equal(submits,1);assert.equal(putCount,1);

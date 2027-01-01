@@ -1,4 +1,4 @@
-import {previewUrl,lightPreview} from './browser.mjs';
+import {previewUrl,lightPreview,modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -318,7 +318,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       // present the same two-button space becomes a single monitor mixer.
       const opener=button('轨道监听',()=>{
         const d=node('dialog','timeline-track-sheet timeline-monitor-sheet');d.setAttribute('aria-label','轨道监听');
-        const title=node('header');title.append(node('h2','','轨道监听'),button('关闭',()=>d.close()));
+        const title=node('header');title.append(node('h2','','轨道监听'),modalCloseButton('关闭',()=>d.close()));
         const body=node('div','timeline-sheet-body');
         for(const [role,name] of [['voice','旁白'],['bgm','配乐'],['sfx','音效']]){
           const b=button(name,()=>{setMuted(role,!mute[role]);state();});

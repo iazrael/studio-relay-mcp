@@ -1,4 +1,4 @@
-import {lightPreview,previewUrl} from './browser.mjs';
+import {lightPreview,previewUrl,modalCloseButton} from './browser.mjs';
 import {ownGesture} from './timeline-authoring.mjs';
 // Native labelled controls remain accessible without a precise drag gesture.
 export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,restoreFocus,notice=''}){
@@ -99,7 +99,7 @@ export function openRenderJobs(api,canExport){
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
   const button=(text,action,glyph)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;if(glyph)b.dataset.glyph=glyph;return b;};
   const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';dialog.setAttribute('aria-label','本地成片');
-  const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close(),'close'));dialog.append(header);
+  const header=node('header');header.append(node('h2','本地成片'),modalCloseButton('关闭',()=>dialog.close()));dialog.append(header);
   const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
   const preset=node('select');preset.setAttribute('aria-label','输出规格');
   for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}

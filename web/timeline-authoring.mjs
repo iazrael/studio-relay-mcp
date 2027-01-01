@@ -1,4 +1,4 @@
-import {uid} from './browser.mjs';
+import {uid,modalCloseButton} from './browser.mjs';
 // Draft-only, project-relative track editor. Media and narration are explicit
 // operations; opening a sheet, scrubbing and undoing never create a job.
 const roleNames={captions:'字幕',voice:'旁白',bgm:'配乐',sfx:'音效'};
@@ -94,7 +94,7 @@ export function openTrackSheet(opts){
   const trap=new AbortController(),header=n('header'),body=n('div',undefined,'timeline-sheet-body'),foot=n('footer'),fields=n('div',undefined,'timeline-sheet-grid');
   dialog.setAttribute('aria-label',title);dialog.dataset.track=kind;
   const exit=()=>dialog.close();
-  header.append(n('h2',title),action('关闭',exit,'close'));dialog.append(header,body,foot);body.append(fields);
+  header.append(n('h2',title),modalCloseButton('关闭',exit));dialog.append(header,body,foot);body.append(fields);
   const status=n('output','','timeline-sheet-note');status.setAttribute('aria-live','polite');foot.append(status);
   const report=msg=>{status.textContent=msg;};let busy=false;
   const guarded=async fn=>{if(busy)return;busy=true;try{return await fn();}catch(e){report(e.message);}finally{busy=false;}};

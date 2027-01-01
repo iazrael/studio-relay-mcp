@@ -842,7 +842,6 @@ input { accent-color: var(--accent); }
   .preview__actions .btn span{display:none}
   .preview__meta{gap:6px 8px}
   .preview .media-stage{height:clamp(300px,58dvh,620px)}
-  .lightbox__bar .btn{min-width:44px;min-height:44px}
 }
 @media(max-width:767px) and (orientation:landscape),(pointer:coarse) and (max-width:1024px) and (orientation:landscape){
   .preview .media-stage{height:clamp(200px,77dvh,420px)}
@@ -879,7 +878,7 @@ input { accent-color: var(--accent); }
 .native-panel::backdrop{background:rgb(20 36 59 / 32%)}
 .native-panel__head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 12px;min-height:48px;border-bottom:1px solid var(--hairline);background:var(--surface)}
 .native-panel h2{font-size:16px;line-height:1.2}
-.native-panel__done,.native-panel__reset{min-width:44px;min-height:44px;border:0;background:none;color:var(--accent);font-size:15px;font-weight:600;cursor:pointer;padding:0 8px}
+.native-panel__reset{min-width:44px;min-height:44px;border:0;background:none;color:var(--accent);font-size:15px;font-weight:600;cursor:pointer;padding:0 8px}
 .native-panel__reset{border-top:1px solid var(--hairline);width:100%;text-align:center}
 .native-panel__reset:disabled{color:var(--text-3);opacity:.6;cursor:default}
 .native-panel__body{padding:10px 12px;display:grid;gap:8px;min-width:0}
@@ -942,3 +941,21 @@ body[data-native-library=true] .mobile-native-context .project-action:active{bac
   .preview__bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2); border-bottom: 1px solid var(--hairline); }
   .preview__bar-project { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* Native dialog dismissal. The 32px visual disc never shrinks the rectangular
+   44px hit target. Muted rose X is not a destructive red-filled action. */
+button.modal-close{
+  box-sizing:border-box;display:inline-grid;place-items:center;flex:none;
+  width:44px;min-width:44px;height:44px;min-height:44px;padding:0;border:0;
+  border-radius:0;position:relative;color:var(--danger);background:none;cursor:pointer;
+  touch-action:manipulation;
+}
+button.modal-close::before{position:relative;z-index:1;width:22px;height:22px}
+button.modal-close::after{
+  content:"";position:absolute;inset:6px;border-radius:50%;pointer-events:none;
+  background:var(--danger-fill);opacity:.65;
+}
+button.modal-close:not(:disabled):hover::after,button.modal-close:not(:disabled):active::after{opacity:1}
+button.modal-close:focus-visible{outline:2px solid var(--accent);outline-offset:0}
+button.modal-close:disabled{opacity:.45;cursor:not-allowed}
+@media(forced-colors:active){button.modal-close{color:ButtonText}button.modal-close::after{background:none}button.modal-close::before{forced-color-adjust:none;background:ButtonText}}

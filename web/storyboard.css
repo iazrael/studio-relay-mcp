@@ -559,7 +559,7 @@ body.sb-page .topbar__note { margin-left: auto; }
 .sb-asset-type{display:grid;place-items:center;}
 .sb-asset-choice :is(strong,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 #pick-ref{align-self:start;}
-@media(max-width:767px){.sb-version .btn,#pick-ref,#ref-close,.sb-versions summary{min-height:44px;}}
+@media(max-width:767px){.sb-version .btn,#pick-ref,.sb-versions summary{min-height:44px;}}
 
 .sb-monitor .sb-media > :is(img,video){background:#171c20;}
 .sb-detail__scroll > .sb-versions{padding:.55rem 1rem;background:var(--surface);border-bottom:1px solid var(--hairline);}
@@ -768,7 +768,6 @@ body.sb-page .topbar__note { margin-left: auto; }
 .sb-readiness-dialog::backdrop{background:#09131b77}
 .sb-readiness-dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-bottom:1px solid var(--hairline)}
 .sb-readiness-dialog h2{font-size:16px}
-.sb-readiness-dialog header .btn{min-width:44px;min-height:44px}
 .sb-readiness-dialog #production-readiness{display:block;border:0;margin:0;padding:12px}
 .sb-readiness-dialog #production-readiness[hidden]{display:none}
 @media(max-width:767px),(max-height:500px) and (orientation:landscape){
@@ -935,8 +934,8 @@ body.sb-page .topbar__note { margin-left: auto; }
 @media(max-height:450px){.first-frame-result img{height:160px}}
 .first-frame-refresh-host{display:flex;flex:none}
 .first-frame-refresh-host:has([hidden]){display:none}
-.first-frame-refresh,.first-frame-close{width:44px;min-width:44px;height:44px;padding:0;font-size:0;gap:0;color:var(--accent);border:0;background:transparent;}
-.first-frame-refresh::before,.first-frame-close::before{width:21px;height:21px}
+.first-frame-refresh{width:44px;min-width:44px;height:44px;padding:0;font-size:0;gap:0;color:var(--accent);border:0;background:transparent;}
+.first-frame-refresh::before{width:21px;height:21px}
 .first-frame-toggle{border-color:transparent;background:transparent;}
 .first-frame-toggle[aria-pressed=true]{background:transparent}
 .first-frame-switch{color:var(--accent);justify-self:end;background:transparent;border-color:transparent;min-height:44px}

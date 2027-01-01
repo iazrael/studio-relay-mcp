@@ -1,4 +1,4 @@
-import {uid,previewUrl} from './browser.mjs';
+import {uid,previewUrl,modalCloseButton} from './browser.mjs';
 import {createFirstFramePanel} from './storyboard-first-frame.mjs';
 // A transient input surface: all durable content still belongs to doc.shots.
 const element=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
@@ -30,7 +30,7 @@ export function parsePlanningText(value){
 }
 function modal(id,title){
   const d=element('dialog','planning-dialog');d.id=id;d.setAttribute('aria-label',title);
-  const header=element('header','planning-header'),close=action('关闭',()=>d.close());header.append(element('h2','',title),close);
+  const header=element('header','planning-header'),close=modalCloseButton('关闭',()=>d.close());header.append(element('h2','',title),close);
   const body=element('div','planning-body'),footer=element('footer','planning-footer');
   d.append(header,body,footer);document.body.append(d);
   d.addEventListener('close',()=>d.remove(),{once:true});return {d,body,footer,header,close};
@@ -181,7 +181,6 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
     });
     toggle.classList.add('first-frame-toggle');toggle.dataset.glyph='spark';toggle.setAttribute('aria-pressed','false');header.insertBefore(toggle,close);
     const refreshHost=element('span','first-frame-refresh-host');header.insertBefore(refreshHost,close);
-    close.classList.add('first-frame-close');close.dataset.glyph='close';close.setAttribute('aria-label','关闭');close.title='关闭';
     framePanel=createFirstFramePanel(host,{...firstFrame,refreshHost,shot:firstFrame.savedShot??shot,currentAsset:assets().find(a=>a.path===initial),
       onMutating:value=>{close.disabled=toggle.disabled=value||busy;},
       onCollected:async()=>{await firstFrame.reloadAssets();if(d.isConnected)fill(picker.value);},

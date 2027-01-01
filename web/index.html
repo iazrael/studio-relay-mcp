@@ -103,21 +103,19 @@
 </div>
 
 <dialog id="asset-filter-dialog" class="native-panel" aria-labelledby="asset-filter-title">
-  <header class="native-panel__head"><h2 id="asset-filter-title">搜索与筛选</h2><button type="button" class="native-panel__done" id="asset-filter-done" aria-label="完成筛选">完成</button></header>
+  <header class="native-panel__head"><h2 id="asset-filter-title">搜索与筛选</h2><button type="button" class="modal-close" id="asset-filter-done" aria-label="完成筛选" title="完成筛选" data-glyph="close"></button></header>
   <div class="native-panel__body" id="asset-filter-content"></div>
   <button type="button" class="native-panel__reset" id="asset-filter-clear">清除筛选</button>
 </dialog>
 <dialog id="project-more-dialog" class="native-panel" aria-labelledby="project-more-title">
-  <header class="native-panel__head"><h2 id="project-more-title">项目详情</h2><button type="button" class="native-panel__done" id="project-more-close" aria-label="关闭更多项目操作">完成</button></header>
+  <header class="native-panel__head"><h2 id="project-more-title">项目详情</h2><button type="button" class="modal-close" id="project-more-close" aria-label="关闭更多项目操作" title="关闭更多项目操作" data-glyph="close"></button></header>
   <p id="mobile-project-fullname" class="native-panel__name"></p><div id="project-more-content" class="native-panel__body"></div>
 </dialog>
 
 <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
   <div class="lightbox__bar">
     <p class="lightbox__title" id="lightbox-title"></p>
-    <button type="button" class="btn btn--ghost btn--icon compact-action" id="lightbox-close" aria-label="关闭放大图">
-      <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
-    </button>
+    <button type="button" class="modal-close" id="lightbox-close" aria-label="关闭放大图" title="关闭放大图" data-glyph="close"></button>
   </div>
   <div class="lightbox__body"><img id="lightbox-img" alt=""></div>
 </dialog>

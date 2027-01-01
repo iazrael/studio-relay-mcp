@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const workbench=[
  'workbench-authoring-ui','workbench-actions-ui','workbench-actions','workbench-ai-ui','workbench-cloudcli',
- 'workbench-first-frame-ui','workbench-planning-ui','workbench-readiness-ui','workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-review-records','workbench-storyboard-ai-e2e',
+ 'workbench-first-frame-ui','workbench-modal-close-ui','workbench-planning-ui','workbench-readiness-ui','workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-review-records','workbench-storyboard-ai-e2e',
  'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
  'workbench-timeline-ui','workbench-ui',
