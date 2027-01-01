@@ -13,7 +13,6 @@ import sys
 import tempfile
 import unicodedata
 
-from overlay_cards import card_layout_bounds
 
 WATERMARK_CONFIG = Path(__file__).resolve().parents[1]/'projects/watermarks.json'
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
@@ -21,6 +20,16 @@ FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
 LOCAL_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg'
+
+def card_layout_bounds(overlay, duration):
+    # Import Pillow only for declarative cards. Both `python tools/videokit.py`
+    # and `import tools.videokit` remain valid for ordinary rendering.
+    if __package__:
+        from .overlay_cards import card_layout_bounds as layout
+    else:
+        from overlay_cards import card_layout_bounds as layout
+    return layout(overlay, duration)
+
 
 def local_input(path):
     # Workbench accepts uploaded local media, never media playlists or URL
@@ -223,7 +232,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         for i, item in enumerate(items):
             if layer:
                 modes = [k for k in ('text', 'source', 'card') if k in item]
-                require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+                require(len(modes) == 1, '叠层不能同时指定 text、source 或 card；须且仅能指定其中之一')
                 if 'source' in item or 'card' in item:
                     continue
             t = number(item['start'], 0, p['shots'][-1]['end'])
@@ -507,7 +516,7 @@ def render(file, out, preset, interpolate, asset_root=None):
             video_label = 'vbase'
         for k, ov in enumerate(visual_overlays):
             modes = [m for m in ('text', 'source', 'card') if m in ov]
-            require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+            require(len(modes) == 1, '叠层不能同时指定 text、source 或 card；须且仅能指定其中之一')
             if 'card' in ov:
                 cinfo = card_layout_bounds(ov, duration)
                 ov_start, ov_end = cinfo['start'], cinfo['end']
