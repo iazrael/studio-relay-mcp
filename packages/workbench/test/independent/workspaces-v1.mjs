@@ -30,7 +30,7 @@ const rows=new Map(),calls=[],actions=[];
 const queue={rows,config,studio:{root:studio},paused:new Map(),submit(kind,args){calls.push(args.request_id);assert.ok(!rows.has(args.request_id));rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args)});},reply(tool,data){if(tool==='job_action'){actions.push({...data});return {ok:true};}}};
 let connected=true;const mcp=mockMcp(()=>connected?queue:null);
 const report={commit:exec('git',['-C',here,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),browser:null,checks:[],screenshots:[],requestsOutside:[],limits:['Synthetic 12-episode layout, not private video files.','Real Chrome; 393×852 touch emulation is not physical Safari.','Fake generation service, no Google login or billable calls.']};
-let service,browser,origin,legacyId,legacyReceipt,oldFilmFrames;
+let service,browser,origin,legacyId,legacyReceipt,oldFilmFrames,oldRenderId,oldRenderSHA;
 const writeReport=()=>put(join(evidence,'report.json'),report);
 async function check(name,fn){try{const detail=await fn();report.checks.push({name,status:'PASS',detail});console.log('PASS',name);return true;}catch(e){report.checks.push({name,status:'FAIL',error:String(e.stack||e)});console.log('FAIL',name,String(e.message).slice(0,1250));return false;}finally{writeReport();}}
 async function start(which,roots){service=which({projectsRoot:roots,workspacesRoot:collection,host:'127.0.0.1',port:0,mcp});await service.start();origin='http://127.0.0.1:'+service.server.address().port;}
@@ -67,7 +67,10 @@ async function seed(){
  const proof=await ok(projectApi+'/export',null,{baseRevision:1});
  const film=join(original,project,proof.file);
  oldFilmFrames=exec(process.env.FFMPEG||'ffmpeg',['-v','error','-i',film,'-map','0:v','-vf','scale=32:48,format=rgb24','-f','rawvideo','pipe:1']);
- await stop();assert.deepEqual(calls,[legacyId]);
+ const job=await ok(projectApi+'/renders',null,{baseRevision:1,preset:'standard'});let j=job;
+ for(let i=0;i<140&&!['completed','failed','cancelled'].includes(j.status);i++){await delay(250);j=await ok(projectApi+'/renders/'+job.id);}
+ assert.equal(j.status,'completed',JSON.stringify(j));oldRenderId=job.id;oldRenderSHA=j.result.sha256;
+ await stop();assert.deepEqual(calls,[legacyId]);assert.ok(existsSync(join(original,project,'制作/renders/.jobs.sqlite')),'Expected actual legacy render history');
 }
 async function run(){
  if(!await check('真实旧版登记前：12 期 + 普通库 + 已收录的首帧回执',seed))return;
@@ -95,6 +98,8 @@ async function run(){
   assert.deepEqual(calls,[legacyId]);
   connected=false;
   try{const copy=(await ok(first,'science')).records.find(r=>r.requestId===legacyId);assert.ok(copy?.asset);assert.equal(sha(await ok(copy.asset.url)),sha(red));assert.equal(copy.collect,false);}finally{connected=true;}
+  const history=await ok(projectApi+'/renders/'+oldRenderId,'science');assert.equal(history.status,'completed');assert.equal(history.result.sha256,oldRenderSHA);assert.equal(sha(await ok(history.result.mediaUrl)),oldRenderSHA);
+  assert.equal((await req(projectApi+'/renders/'+oldRenderId,'travel')).status,404);
   const own=await ok('/api/tasks','science'),other=await ok('/api/tasks','travel');assert.ok(own.tasks.some(t=>t.id===legacyId),JSON.stringify(own));assert.ok(!other.tasks.some(t=>t.id===legacyId));
   assert.equal((await req('/api/tasks/'+legacyId,'travel')).status,404);assert.ok((await req('/api/tasks/'+legacyId+'/actions','travel',{action:'resume',confirmed:true})).status>=400);assert.equal(actions.length,0);assert.deepEqual(calls,[legacyId]);
   return {shaScience:sha(red),shaTravel:sha(blue),oldId:legacyId,submissionCount:calls.length};
@@ -126,6 +131,8 @@ async function run(){
     }
     assert.equal((await req(projectApi+'/renders/'+render.id,scope==='travel'?'science':'travel')).status,404);
   }
+  const oldDb='制作/renders/.jobs.sqlite';
+  assert.equal(sha(readFileSync(join(moved,project,oldDb))),before[project+'/'+oldDb]);assert.ok(!existsSync(join(collection,'travel',project,oldDb)));assert.ok(existsSync(join(collection,'travel',project,'制作/renders/.jobs.json')));
   return {runs:2,framesPerRun:[30,60],presets:['standard','enhanced'],decodedColors:['red','blue']};
  });
  await check('同一输入和全局 fallback，水印取各自工作区文件',async()=>{
