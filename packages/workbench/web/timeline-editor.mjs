@@ -125,7 +125,7 @@ export function openRenderJobs(api,canExport){
   function paint(){
     if(disposed)return;
     const active=jobs.some(isActive);
-    check.disabled=working||!canExport;start.disabled=loading||working||active||!canExport;preset.disabled=working;
+    check.disabled=working||!canExport;start.disabled=loading||working||active||!canExport;preset.disabled=loading||working;
     // A poll may update another card; do not collapse a report the user is reading.
     const expanded=new Set([...history.querySelectorAll('article details[open]')].map(d=>d.closest('article')?.dataset.renderId));
     const activeElement=document.activeElement;

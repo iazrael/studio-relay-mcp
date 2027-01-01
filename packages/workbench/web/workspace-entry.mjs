@@ -48,9 +48,9 @@ function picker(data,initial=false) {
     const form=node('form',null,'workspace-form');form.hidden=true;
     const field=(caption,max)=>{const l=node('label',caption),i=node('input');
       i.required=true;i.maxLength=max;l.append(i);form.append(l);return i;};
-    const name=field('工作区名称',80),id=field('目录标识',64);
+    const name=field('工作区名称',80),id=field('目录标识',20);
     name.placeholder='例如：脑洞科普';id.placeholder='例如：science';
-    id.autocapitalize='none';id.spellcheck=false;id.pattern='[a-z0-9][a-z0-9_-]*';id.title='小写字母、数字、下划线或连字符';
+    id.autocapitalize='none';id.spellcheck=false;id.pattern='[a-z][a-z0-9_]{0,19}';id.title='小写字母开头，最多 20 位，可含数字和下划线';
     const error=node('p');error.setAttribute('role','alert');
     const submit=node('button','创建并打开','btn btn--primary');submit.type='submit';
     form.append(error,submit);

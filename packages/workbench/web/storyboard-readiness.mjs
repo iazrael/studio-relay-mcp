@@ -1,3 +1,4 @@
+import {workspaceFetch} from './browser.mjs';
 const names={prepare:'待准备',generate:'待生成',pending:'进行中',reconcile:'待核对',review:'候选待审',adopted:'已采用',unknown:'未知'};
 const groups={
   picture:{label:'待准备',icon:'▧',states:['prepare','generate','unknown']},
@@ -9,7 +10,7 @@ const matches=(shot,key)=>groups[key]?.states.includes(shot.state);
 const renderNames={none:'未生成',current:'当前版本',historical:'历史记录',in_progress:'进行中',unknown:'待核对'};
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!=null)node.textContent=text;return node;};
 
-export function createStoryboardReadiness({root,projectId,onSelectShot,compactButton,onOpen=()=>{},fetchImpl=fetch}){
+export function createStoryboardReadiness({root,projectId,onSelectShot,compactButton,onOpen=()=>{},fetchImpl=workspaceFetch}){
   let disposed=false,token=0,model=null,selected=null,last={revision:null,dirty:false},inflight=null;
   const endpoint='/api/projects/'+encodeURIComponent(projectId)+'/readiness';
   const refreshButton=el('button','readiness-refresh','↻');
