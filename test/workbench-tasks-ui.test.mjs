@@ -190,11 +190,18 @@ test('320px 任务默认两行，异常直接可达，槽位和服务信息可�
     const offline=page.getByRole('button',{name:'历史快照 · 生成服务未运行'});
     assert.ok(await offline.isVisible());
     const offlineHit=await offline.boundingBox();assert.ok(offlineHit.width>=44&&offlineHit.height>=44);
-    const critical=await page.locator('#recovery-strip button').evaluateAll(chips=>{
-      const parent=chips[0].parentElement.getBoundingClientRect();
-      return chips.map(chip=>{const r=chip.getBoundingClientRect();return {label:chip.getAttribute('aria-label'),fullyVisible:r.left>=parent.left-.5&&r.right<=parent.right+.5,width:r.width,height:r.height};});
-    });
-    assert.equal(critical.length,3);assert.ok(critical.every(c=>c.fullyVisible&&c.width>=44&&c.height>=44),JSON.stringify(critical));
+    async function assertRecoveryTargets(){
+      const critical=await page.locator('#recovery-strip button').evaluateAll(chips=>{
+        const parent=chips[0].parentElement.getBoundingClientRect();
+        return chips.map(chip=>{const r=chip.getBoundingClientRect();return {label:chip.getAttribute('aria-label'),fullyVisible:r.left>=parent.left-.5&&r.right<=parent.right+.5,width:r.width,height:r.height};});
+      });
+      assert.equal(critical.length,3);assert.ok(critical.every(c=>c.fullyVisible&&c.width>=44&&c.height>=44),JSON.stringify(critical));
+    }
+    await assertRecoveryTargets();
+    await page.setViewportSize({width:393,height:852});
+    await assertRecoveryTargets();
+    assert.equal(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().top),92);
+    await page.setViewportSize({width:320,height:640});
     await page.getByRole('button',{name:'任务筛选'}).click();
     assert.ok(await page.locator('#task-filter-dialog[open]').isVisible());
     assert.equal(await page.locator('#task-search').evaluate(e=>e===document.activeElement),true);

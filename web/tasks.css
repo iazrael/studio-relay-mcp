@@ -512,6 +512,8 @@ body[data-native-tasks=true] .task-service-state:active{background:var(--orange-
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .chip__label::after{content:attr(data-tiny)}
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)):has(#sse-status:not([hidden])) .chip__label::after{content:attr(data-narrow)}
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .sse-chip .icon{display:none}
+}
+@media(max-width:430px){
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count{font-size:0}
   body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count::after{content:attr(data-compact);font-size:11px}
 }
