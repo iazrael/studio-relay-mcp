@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const suites={
- unit:['artifact', 'audio-download', 'e2e', 'flow-browser', 'flow-pause', 'flow-save', 'flow-unit', 'options-unit', 'options', 'queue', 'recovery', 'restart', 'setup', 'studio-resilience', 'submit-interval', 'tab-mcp', 'tab-slots', 'http-contract', 'job-query'],
+ unit:['artifact', 'audio-download', 'e2e', 'flow-browser', 'flow-pause', 'flow-save', 'flow-unit', 'options-unit', 'options', 'queue', 'recovery', 'restart', 'setup', 'studio-resilience', 'submit-interval', 'tab-mcp', 'tab-slots', 'http-contract', 'job-query', 'transfer'],
  browser:['flow-browser','tab-cdp','e2e','tab-slots','prompt-markdown'],
 };
 const files=new Map();
