@@ -1,7 +1,7 @@
 import {buildTimeline,validateTimelineEdits} from './timeline-model.mjs';
-import {makeTimelineEditor,attachTrimHandles} from './timeline-editor.mjs';
+import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 export {buildTimeline};
-export function createTimeline(root, {select,onEdit,onExport}) {
+export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
   let editHost={}, editorOpen=false, editorSection='clip';
   // The editing inspector floats above the timeline so its controls never
   // consume the scroller's track area; anchor it to the actual viewport.
@@ -19,7 +19,8 @@ export function createTimeline(root, {select,onEdit,onExport}) {
   let view = null, refs = null;
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const button = (label, action) => { const b = node('button', 'btn ui-press', label); b.type = 'button'; b.onclick = action; return b; };
-  const model = () => buildTimeline({shots: mode === 'original' ? source.map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current, captions:projection.captions, voice, bgm, mode,edits:editHost.edits??{},timing:projection.timing});
+  const displayShot=s=>s?.draftAdded?'镜头 '+(current.findIndex(x=>x.id===s.id)+1):s?.id||'缺编号';
+  const model = () => buildTimeline({shots: mode === 'original' ? source.filter(s=>!s.draftAdded).map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current.map(s=>({...s,displayId:displayShot(s)})), captions:projection.captions, voice, bgm, mode,edits:editHost.edits??{},timing:projection.timing});
 
   // ── 时钟与播放控件 ──────────────────────────────────────
   const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
@@ -104,7 +105,7 @@ export function createTimeline(root, {select,onEdit,onExport}) {
     refs.index = index;
     const shot = view.picture[index];
     const title = document.getElementById('shot-position');
-    if (title) title.textContent = shot ? `${index + 1} / ${view.picture.length} · ${shot.id || '缺编号'}` : '当前无画面';
+    if (title) title.textContent = shot ? `${index + 1} / ${view.picture.length} · ${shot.displayId || shot.id || '缺编号'}` : '当前无画面';
     const info = document.getElementById('show-meta');
     info.hidden = !shot || shot.key !== selected;
     if (info.hidden) {
@@ -205,7 +206,7 @@ export function createTimeline(root, {select,onEdit,onExport}) {
     marker.remove();
     const index = current.findIndex(s => s.key === selected);
     document.getElementById('show-meta').hidden = false;
-    document.getElementById('shot-position').textContent = index < 0 ? '暂无镜头' : `${index + 1} / ${current.length} · ${current[index].id || '缺编号'}`;
+    document.getElementById('shot-position').textContent = index < 0 ? '暂无镜头' : `${index + 1} / ${current.length} · ${displayShot(current[index])}`;
     prevBtn.disabled = index <= 0;
     nextBtn.disabled = index < 0 || index === current.length - 1;
     player.reset(); // 收起即停止时钟和所有媒体，作废媒体加载
@@ -305,10 +306,12 @@ export function createTimeline(root, {select,onEdit,onExport}) {
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
       const {editor:ed,exportArea}=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
-        edits:editHost.edits??{},captions:projection.captions??[],shots:current,editable:Boolean(editHost.editable&&onEdit),
+        edits:editHost.edits??{},captions:projection.captions??[],shots:current.map(s=>({...s,displayId:displayShot(s)})),editable:Boolean(editHost.editable&&onEdit),
         canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
-      const inspector=node('div','timeline-inspector');inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
+      const inspector=node('div','timeline-inspector');
+      if(onRenderJobs){const open=button('成片规格与历史',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');exportArea.prepend(open);}
+      inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
     const tracks = node('div','timeline-tracks');
     const rail = node('div','timeline-rail');
@@ -371,7 +374,7 @@ export function createTimeline(root, {select,onEdit,onExport}) {
         const asset = kind === 'picture' && item.source ? assets.get(`制作/${item.source}`) : null;
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
-        clip.append(node('span', '', kind === 'picture' ? `${item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        clip.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
           attachTrimHandles(clip,item,{scale,pause,getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
             commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
@@ -525,7 +528,7 @@ function createPlayer({onBlocked} = {}) {
     const modeText = mode === 'draft' ? '草稿预排' : '原稿';
     return beyond
       ? `${modeText} · ${running ? '画面已结束，配音继续' : '已暂停 · 画面已结束'}`
-      : `${modeText} · ${running ? '正在播放' : '已暂停'}${seg ? ` ${seg.id || '缺编号'} ${fmt(seg.start)}–${fmt(seg.end)} 秒` : ''}`;
+      : `${modeText} · ${running ? '正在播放' : '已暂停'}${seg ? ` ${seg.displayId || seg.id || '缺编号'} ${fmt(seg.start)}–${fmt(seg.end)} 秒` : ''}`;
   };
 
   let captionY=null, sizing=null, observedMedia=null;
@@ -658,7 +661,7 @@ function createPlayer({onBlocked} = {}) {
     if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) {
       dropMedia();
       decodeBroken = false;
-      missingSeg = seg.id || '缺编号';
+      missingSeg = seg.displayId || seg.id || '缺编号';
       return;
     }
     missingSeg = null;
@@ -673,7 +676,7 @@ function createPlayer({onBlocked} = {}) {
     }
     dropMedia();
     decodeBroken = false;
-    media = {key:segKey(seg), seg, kind, url:asset.url, shotId:seg.id || '缺编号', el:node};
+    media = {key:segKey(seg), seg, kind, url:asset.url, shotId:seg.displayId || seg.id || '缺编号', el:node};
     view.root.insertBefore(node, view.caption);
     decodeBroken = kind === 'video' ? Boolean(node.error) : node.complete && !node.naturalWidth;
   }

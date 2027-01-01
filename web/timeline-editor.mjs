@@ -19,7 +19,7 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   const act=(host,name,run,active=true,status=feedback)=>{const b=el('button',name);b.type='button';b.className='btn';b.disabled=!active;b.onclick=async()=>{b.disabled=true;try{const msg=await run();if(typeof msg==='string')status.textContent=msg;}catch(error){status.textContent=error.message;}finally{b.disabled=!active;}};host.append(b);return b;};
   const persist=async (section,key,value)=>{const next={...edits,[section]:{...edits[section],[key]:value}};if(await onEdit(next)===false)throw Error('草稿未修改，请查看工作台提示。');return '已修改草稿，请保存后导出。';};
   if(shot && part && editable && !shot.locked) {
-    const fs=group(shot.id+' · 片段 '+(part.part+1),'clip');const a=input(fs,'入点',part.localIn),b=input(fs,'出点',part.localOut);
+    const fs=group((part.displayId||shot.id)+' · 片段 '+(part.part+1),'clip');const a=input(fs,'入点',part.localIn),b=input(fs,'出点',part.localOut);
     const update=(items)=>{const parts=[...(edits.clips?.[shot.id]??[{in:0,out:shot.duration}])];parts.splice(part.part,1,...items);return persist('clips',shot.id,parts);};
     act(fs,'应用入出点',()=>update([{in:a.valueAsNumber,out:b.valueAsNumber}]));
     act(fs,'在播放头分割',()=>{const point=+(head()-part.start+part.localIn).toFixed(3);if(point-part.localIn<.2||part.localOut-point<.2)throw Error('请将播放头移到片段内，两端至少保留 0.2 秒。');return update([{in:part.localIn,out:point},{in:point,out:part.localOut}]);});
@@ -28,7 +28,7 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
     if(captions.length){
       const fs=group('字幕','caption');const which=select(fs,'字幕条目',captions.map((c,i)=>[String(i),(i+1)+'. '+(edits.captions?.[i]?.text??c.text).slice(0,14)]));
       const tx=input(fs,'字幕文本','','text'),lo=input(fs,'开始',0),hi=input(fs,'结束',0);
-      const bind=select(fs,'定位',[['auto','沿用原定位'],['absolute','绝对时间'],...shots.map((s,i)=>['s'+i,'跟随 '+s.id])]);
+      const bind=select(fs,'定位',[['auto','沿用原定位'],['absolute','绝对时间'],...shots.map((s,i)=>['s'+i,'跟随 '+(s.displayId||s.id)])]);
       function fill(){const c=captions[+which.value],e=edits.captions?.[which.value]??{};tx.value=e.text??c.text;lo.value=e.start??c.start;hi.value=e.end??c.end;bind.value=e.shotId===null?'absolute':e.shotId?'s'+shots.findIndex(s=>s.id===e.shotId):'auto';}
       which.onchange=fill;fill();act(fs,'应用字幕',()=>{const c=captions[+which.value],v={text:tx.value};if(lo.valueAsNumber!==c.start||hi.valueAsNumber!==c.end){v.start=lo.valueAsNumber;v.end=hi.valueAsNumber;}if(bind.value==='absolute')v.shotId=null;else if(bind.value!=='auto'){const shot=shots[+bind.value.slice(1)];if(lo.valueAsNumber<shot.start||hi.valueAsNumber>shot.end)throw Error('所选字幕超出该镜的原稿范围，请调整起止点或保留绝对时间。');v.shotId=shot.id;}return persist('captions',which.value,v);});
     }
@@ -71,4 +71,73 @@ export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause
     handle.onpointerup=async e=>{if(pending?.id!==e.pointerId)return;e.preventDefault();e.stopPropagation();const value=position(e),parts=getParts();reset();if(parts[item.part][edge]===value)return;try{await commit(parts.map((p,i)=>i===item.part?{...p,[edge]:value}:p));}catch(err){onError(err.message);}};
     handle.onpointercancel=handle.onlostpointercapture=reset;
   }
+}
+
+// A separate, non-blocking render history dialog intentionally lives outside
+// the frequently re-rendered timeline. Closing it never cancels or starts work.
+export function openRenderJobs(api,canExport){
+  if(document.getElementById('timeline-render-jobs')?.open)return;
+  const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
+  const button=(text,action)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;return b;};
+  const dialog=node('dialog',undefined,'timeline-render-dialog');dialog.id='timeline-render-jobs';
+  const header=node('header');header.append(node('h2','本地成片'),button('关闭',()=>dialog.close()));dialog.append(header);
+  const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
+  const preset=node('select');preset.setAttribute('aria-label','输出规格');
+  for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}
+  label.append(preset);form.append(label);
+  const check=button('预检',async()=>{if(working)return;working=true;verified=null;notice.textContent='正在核对素材及本机渲染环境…';paint();
+    try{verified=await api.preflight(preset.value);notice.textContent=`预检通过 · ${verified.width}×${verified.height} · ${verified.fps} fps · ${Number(verified.duration.toFixed(2))} 秒 · ${verified.shots} 片段 · ${verified.assets} 素材`;}
+    catch(e){notice.textContent=e.message??'预检失败';}finally{working=false;paint();}
+  });
+  const start=button('开始本地导出',async()=>{if(working||!verified)return;working=true;paint();notice.textContent='正在提交本地渲染…';
+    try{const job=await api.start(preset.value);jobs=[job,...jobs.filter(s=>s.id!==job.id)];verified=null;notice.textContent='已创建渲染任务，可以关闭窗口继续工作。';}
+    catch(e){notice.textContent=e.message??'提交失败';verified=null;}finally{working=false;paint();refresh();}
+  });start.classList.add('timeline-render-primary');form.append(check,start);dialog.append(form);
+  const notice=node('p',canExport?'先预检再开始；同一草稿可输出多种规格，不会覆盖成片。':'请先保存且解决草稿错误；可查看已有成片。','timeline-render-notice');notice.setAttribute('aria-live','polite');dialog.append(notice);
+  const title=node('h3','渲染历史'),history=node('div',undefined,'timeline-render-history');title.append(button('刷新',()=>refresh()));dialog.append(title,history);
+  let verified=null,jobs=[],working=false,refreshing=false,cancelId=null,loading=true,poll=null,disposed=false;
+  const isActive=j=>j.status==='queued'||j.status==='running';
+  const statusText={queued:'已排队',running:'渲染中',completed:'成片完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+  const stageText={queued:'已排队',preflight:'核对输入',freezing:'冻结素材',rendering:'编码视频',verifying:'质检',publishing:'保存成片',done:''};
+  function paint(){
+    if(disposed)return;
+    const active=jobs.some(isActive);
+    check.disabled=working||!canExport;start.disabled=working||active||!canExport||verified?.preset!==preset.value;preset.disabled=working;
+    history.replaceChildren();
+    if(loading)history.append(node('p','加载历史…'));else if(!jobs.length)history.append(node('p','还没有渲染记录。'));
+    for(const job of jobs){
+      const card=node('article',undefined,'timeline-render-entry');card.dataset.renderId=job.id;
+      const first=node('div',undefined,'timeline-render-entry-head');
+      first.append(node('strong',`V${job.revision} · ${job.preset==='standard'?'1080p / 30 fps':'720p / 24 fps'}`),node('span',statusText[job.status]??'未知状态','timeline-render-badge'));
+      card.append(first,node('small',new Date(job.createdAt).toLocaleString()));
+      if(isActive(job)){
+        card.append(node('p',stageText[job.stage]??'处理中'));
+        const progress=node('progress');progress.setAttribute('aria-label',stageText[job.stage]??'处理中');card.append(progress);
+        if(cancelId===job.id){
+          const confirm=button('确认取消',async()=>{if(working)return;working=true;paint();
+            try{const result=await api.cancel(job.id);jobs=jobs.map(s=>s.id===job.id?result:s);cancelId=null;}
+            catch(e){notice.textContent=e.message??'取消未完成';}finally{working=false;paint();refresh();}
+          });confirm.disabled=working||job.stage==='publishing';card.append(confirm,button('继续渲染',()=>{cancelId=null;paint();}));
+        }else{const b=button('取消渲染',()=>{cancelId=job.id;paint();});b.disabled=working||job.stage==='publishing';card.append(b);}
+      }
+      if(job.error?.message)card.append(node('p',job.error.message,'timeline-render-notice'));
+      if(job.status==='completed'&&job.result){
+        const r=job.result;card.append(node('p',`${r.width}×${r.height} · ${r.fps} fps · ${r.frames} 帧 · ${Number(r.duration.toFixed(2))} 秒`));
+        if(/^\/media\/[A-Za-z0-9_-]+$/.test(r.mediaUrl??'')){const link=node('a','打开成片','btn timeline-render-primary');link.href=r.mediaUrl;link.target='_blank';link.rel='noopener';card.append(link);}
+        if(r.report){const detail=node('details');detail.append(node('summary','质检报告'),node('p',`完整解码 · ${r.report.reviewFrames} 个审片帧 · 响度 ${r.report.loudness} LUFS · 峰值 ${r.report.peak} dBFS`));
+          if(r.report.review?.length){detail.append(node('p','检测到需人工核对的现象：'));const list=node('ul');for(const flag of r.report.review.slice(0,30))list.append(node('li',flag));detail.append(list);}else detail.append(node('p','没有检测到黑场、静帧或静音提示。'));
+          detail.append(node('small','SHA-256: '+r.sha256,'timeline-render-hash'));card.append(detail);
+        }
+      }
+      history.append(card);
+    }
+  }
+  async function refresh(){
+    if(disposed||refreshing)return;refreshing=true;
+    try{jobs=await api.list();loading=false;}catch(e){notice.textContent=e.message??'无法读取渲染记录';loading=false;}
+    finally{refreshing=false;paint();}
+  }
+  preset.onchange=()=>{verified=null;notice.textContent='规格已变更，请重新预检。';paint();};
+  dialog.addEventListener('close',()=>{disposed=true;clearInterval(poll);dialog.remove();},{once:true});
+  document.body.append(dialog);dialog.showModal();paint();refresh();poll=setInterval(()=>{if(!working)refresh();},1500);
 }
