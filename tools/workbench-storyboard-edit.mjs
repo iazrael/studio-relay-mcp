@@ -71,7 +71,7 @@ export function validateShot(raw, { label = '分镜' } = {}) {
 }
 
 function validateCandidate(shot,c) {
-  if (!object(c) || !nonBlank(c.id) || !shot.candidateIds.includes(c.id) || !validCandidatePath(c.source))
+  if (!object(c) || !nonBlank(c.id) || !validCandidatePath(c.source))
     fail('INVALID_SHAPE','候选必须是当前镜头已关联的本地媒体');
   checkFields(c,['id','source'],'采用候选');
 }

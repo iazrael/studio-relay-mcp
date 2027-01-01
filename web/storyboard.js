@@ -1071,11 +1071,15 @@ function renderPicker() {
   }
   $('picker-count').textContent=found.length>48?`共 ${found.length} 项，先显示 48 项；输入文件名可筛选。`:found.length?`${found.length} 项素材`:'没有匹配的项目素材';
 }
+function candidateIdsFor(shot) {
+  return [...new Set([...shot.candidateIds,...state.candidates.filter(c=>c.shotId===shot.id).map(c=>c.id), ...(shot.adoptedCandidate?[shot.adoptedCandidate.id]:[])])];
+}
 function renderVersions(shot) {
   const box=$('versions');box.hidden=MODE!=='real';if(box.hidden)return;
-  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${shot.adoptedCandidate.id}`:shot.candidateIds.length?`候选版本 · ${shot.candidateIds.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
+  const ids=candidateIdsFor(shot);
+  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${shot.adoptedCandidate.id}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
   const host=$('version-grid');host.replaceChildren();if(!box.open)return;
-  const entries=[{id:null,source:shot.source},...shot.candidateIds.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
+  const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
   for(const c of entries){
     const current=(shot.adoptedCandidate?.id ?? null)===c.id, asset=state.assets.get(`制作/${c.source}`);
     const card=el('div','sb-version');card.classList.toggle('chosen',current);
@@ -1242,7 +1246,7 @@ function shotBadges(shot) {
   const hint = sourceHint(shot);
   if (hint) badges.push(['danger', '#i-alert', hint]);
   if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用 '+shot.adoptedCandidate.id]);
-  if (!shot.candidateIds.length) badges.push(['orange', '#i-alert', '无候选']);
+  if (!candidateIdsFor(shot).length) badges.push(['orange', '#i-alert', '无候选']);
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;

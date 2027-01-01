@@ -88,15 +88,74 @@ test('editor adopts real candidate with an unsaved duration, restores original, 
   assert.deepEqual(errors,[]);
 });
 
-test('production candidate may join the real project Flow source only on exact shot and request ID',async()=>{
-  const {buildStoryboard}=await import('../tools/workbench-storyboard.mjs');
-  const input={projectId:'ep',draft:{shots},project:{shots:shots.map(s=>({...s,flow:{request_id:'production-take'}}))},
-    production:{videos:[{id:'production-take',shot:'s3'}]}};
-  const candidate={shotId:'s3',id:'production-take',source:shots[2].source};
-  assert.deepEqual(buildStoryboard(input).candidates,[candidate]);
-  input.production.videos[0].source='assets/ambiguous.png';
-  assert.equal(buildStoryboard(input).candidates,undefined,'disagreeing explicit paths disable adoption');
-  delete input.production.videos[0].source;
-  input.project.shots[2].flow.request_id='unrelated';
-  assert.equal(buildStoryboard(input).candidates,undefined,'same request ID on other shots never supplies a file');
+test('v1 migration preserves exact older user draft and refuses differing or symlink backups',async t=>{
+  const {get,put,dir}=await fixture(t),src=await get();
+  const doc={projectId:project,shots:src.storyboard.shots,warnings:['我的草稿']};
+  doc.shots[0].narration='保留这一版的手写旁白';
+  assert.equal((await put({baseRevision:0,sources:src.sources,doc})).status,200);
+  const path=join(dir,'workbench-draft.json'), backup=path+'.v1-backup',old=await readFile(path);
+  // Keep a non-canonical text representation. Migration must preserve exact older bytes.
+  const bytes=Buffer.concat([old,Buffer.from('\n\n')]);await writeFile(path,bytes);
+  doc.shots[2].adoptedCandidate=candidate;
+  const save=()=>put({baseRevision:1,doc});
+  await writeFile(backup,'别的备份');assert.equal((await save()).status,409);
+  assert.deepEqual(await readFile(path),bytes);assert.equal(await readFile(backup,'utf8'),'别的备份');
+  await rm(backup);await symlink(path,backup);assert.equal((await save()).status,409);
+  await rm(backup);assert.equal((await save()).status,200);assert.deepEqual(await readFile(backup),bytes);
+  delete doc.shots[2].adoptedCandidate;assert.equal((await put({baseRevision:2,doc})).status,200);
+  assert.equal(JSON.parse(await readFile(path)).format,2,'do not oscillate formats or overwrite backup on subsequent edits');
+  await writeFile(path,await readFile(backup));const restored=await get();
+  assert.equal(restored.version,1);assert.equal(restored.draft.shots[0].narration,'保留这一版的手写旁白');assert.equal(restored.draft.shots[2].adoptedCandidate,undefined);
+});
+test('official sync-video-ids snapshot + actual receipt digests expose both attempts to an existing v1 draft',async t=>{
+  const {createHash}=await import('node:crypto'),{syncVideoIds}=await import('../tools/production.mjs');
+  const {execFileSync}=await import('node:child_process');
+  const {get,put,dir,origin,url}=await fixture(t), old='ep01-video-s3-a01', next='ep01-video-s3-a02';
+  const plan={episode:'ep01',steps:[{tool:'draw',shot:'start',role:'scene',args:{prompt:'湿润的晨光'}}],
+    videos:[{shot:'s3',start_frame:'start',attempt:2}]};
+  await writeFile(join(dir,'production.json'),JSON.stringify(plan));
+  const projectDoc={shots:shots.map(s=>s.id==='s3'?{...s,source:'assets/'+old+'.mp4',flow:{request_id:old}}:s)};
+  await writeFile(join(dir,'project.json'),JSON.stringify(projectDoc));
+  await mkdir(join(dir,'jobs'));
+  const makeReceipt=async(id,color)=>{
+    const path=join(dir,'assets',id+'.mp4');
+    execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+color+':s=96x54:r=10','-t','0.5','-an','-c:v','libx264','-pix_fmt','yuv420p',path]);
+    const sha256=createHash('sha256').update(await readFile(path)).digest('hex');
+    await writeFile(join(dir,'jobs',id+'.json'),JSON.stringify({args:{request_id:id},sha256,clip_id:id}));};
+  await makeReceipt(old,'red');
+  await syncVideoIds(plan,dir,async(name,args)=>{assert.equal(name,'job_status');assert.equal(args.request_id,old);return{job_id:old,kind:'flow_video',status:'complete'};});
+  await makeReceipt(next,'blue');const before=await get();
+  assert.deepEqual(before.storyboard.shots[2].candidateIds,[],'historical immutable field stays empty');
+  assert.deepEqual(before.storyboard.candidates.map(c=>c.id).sort(),[old,next]);
+  const doc={projectId:project,shots:before.storyboard.shots,warnings:[]};doc.shots[2].narration='已有 v1 旁白';
+  assert.equal((await put({baseRevision:0,sources:before.sources,doc})).status,200);
+  const browser=await chromium.launch(process.env.STUDIO_CHROMIUM?{executablePath:process.env.STUDIO_CHROMIUM}:{});t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:1200,height:670}});p.setDefaultTimeout(5000);
+  await p.goto(origin+'/storyboard.html?project='+encoded);
+  await p.locator('.sb-shot').nth(2).click();await p.click('#version-summary');
+  const older=p.locator('.sb-version').filter({hasText:old}),newer=p.locator('.sb-version').filter({hasText:next});
+  await older.locator('video').waitFor();
+  assert.equal(await older.locator('video').count(),1);assert.equal(await newer.locator('video').count(),1);
+  await p.waitForFunction(()=>[...document.querySelectorAll('.sb-version video')].every(v=>v.readyState>=1));
+  await older.getByRole('button').click();
+  const ok=p.waitForResponse(r=>r.url()===url && r.request().method()==='PUT');await p.click('#save');assert.equal((await ok).status(),200);
+  const selected=await get();assert.equal(selected.draft.shots[2].adoptedCandidate.id,old);assert.equal(selected.draft.shots[2].narration,'已有 v1 旁白');
+  await writeFile(join(dir,'assets',old+'.mp4'),'changed');assert.deepEqual((await get()).storyboard.candidates.map(c=>c.id),[next]);
+  assert.equal((await put({baseRevision:2,doc:selected.draft})).status,400,'hash drift invalidates adoption on next save');
+});
+
+test('adopted file bytes are pinned on disk; swapping the media cannot silently refresh the saved digest',async t=>{
+  const {createHash}=await import('node:crypto'),{get,put,dir}=await fixture(t),before=await get();
+  const doc={projectId:project,shots:before.storyboard.shots,warnings:[]};
+  doc.shots[2].adoptedCandidate=candidate;
+  assert.equal((await put({baseRevision:0,sources:before.sources,doc})).status,200);
+  const path=join(dir,candidate.source), hash=createHash('sha256').update(await readFile(path)).digest('hex');
+  assert.equal((await get()).candidateHashes[candidate.source],hash);
+  await writeFile(path,image([218,145,22]));doc.shots[0].narration='无关修改不能刷新指纹';
+  assert.equal((await put({baseRevision:1,doc})).status,409);
+  assert.equal((await get()).candidateHashes[candidate.source],hash);
+  delete doc.shots[2].adoptedCandidate;assert.equal((await put({baseRevision:1,doc})).status,200);
+  assert.equal((await get()).candidateHashes,undefined);
+  doc.shots[2].adoptedCandidate=candidate;assert.equal((await put({baseRevision:2,doc})).status,200);
+  assert.notEqual((await get()).candidateHashes[candidate.source],hash);
 });
