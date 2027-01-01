@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createWorkbench } from '../tools/workbench.mjs';
 
 const id = '第01期-验收';
-async function fixture(t, {write = true, render} = {}) {
+async function fixture(t, {write = true, render, renderJobs, executor} = {}) {
   const projects = await mkdtemp(join(tmpdir(), 'studio-export-route-'));
   t.after(() => rm(projects, {recursive: true, force: true}));
   const path = join(projects, id, '制作');
@@ -18,7 +18,7 @@ async function fixture(t, {write = true, render} = {}) {
   let app;
   try {
     process.env.STUDIO_WORKBENCH_WRITE = write ? '1' : '0';
-    app = createWorkbench({projectsRoot:projects, port:0, renderTimeline:render});
+    app = createWorkbench({projectsRoot:projects, port:0, renderTimeline:render,renderJobs,executor});
   } finally {
     if (old === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = old;
@@ -185,4 +185,83 @@ test('a saved take pins its bytes: never hand a trusted replacement hash to the 
   assert.equal(stale.status,409);
   const body=await stale.json();assert.match(body.error,/候选|重新核对/);assert.equal(body.mediaUrl,undefined);
   assert.doesNotMatch(body.error,/private path/);
+});
+
+const renderId='e74c6a31-8413-4c21-a432-33e06e09fc81';
+const renderInput={baseRevision:1,preset:'standard'};
+const postJson=(f,path,body,headers=f.headers)=>fetch(path,{method:'POST',headers,body:typeof body==='string'?body:JSON.stringify(body)});
+function renderManager(overrides={}) {
+  return {busy:()=>false,list:()=>[],get:()=>null,cancel:()=>null,close:async()=>{},...overrides};
+}
+test('background render routes validate method, origin, preset, revision and project before manager entry',async t=>{
+  let calls=0;
+  const f=await fixture(t,{renderJobs:renderManager({start(){calls++;},preflight(){calls++;}})});
+  const renders=f.api(id)+'/renders',preflight=renders+'/preflight';
+  for(const path of [renders,preflight]) {
+    assert.equal((await postJson(f,path,renderInput,{'Content-Type':'application/json'})).status,403);
+    assert.equal((await postJson(f,path,renderInput,{...f.headers,Origin:'http://localhost:1234'})).status,403);
+    assert.equal((await postJson(f,path,renderInput,{...f.headers,'Content-Type':'text/plain'})).status,415);
+    for(const invalid of [{},{baseRevision:0,preset:'standard'},{baseRevision:1,preset:'../wrong'}, {...renderInput,doc:{}}, {...renderInput,path:'/private'},[]])
+      assert.equal((await postJson(f,path,invalid)).status,400);
+    assert.equal((await postJson(f,path,' '.repeat(4200))).status,413);
+    assert.equal((await postJson(f,path,renderInput)).status,409);
+  }
+  assert.equal((await fetch(preflight)).status,405);
+  assert.equal((await postJson(f,f.api('第99期-缺失')+'/renders',renderInput)).status,404);
+  await f.save();
+  assert.equal((await postJson(f,renders,{...renderInput,baseRevision:2})).status,409);
+  await writeFile(join(f.path,'project.json'),JSON.stringify({changed:true}));
+  assert.equal((await postJson(f,renders,renderInput)).status,409);
+  assert.equal(calls,0);
+});
+test('render start, poll, preflight and cancellation only use the authoritative saved revision',async t=>{
+  let saved,active=null,preflightInput;
+  const f=await fixture(t,{renderJobs:renderManager({
+    busy:()=>active?.status==='running',
+    preflight(project,input){assert.equal(project,id);preflightInput=input;return {duration:1,preset:input.preset};},
+    start(project,input){assert.equal(project,id);saved=input;return active={id:renderId,projectId:project,revision:input.revision,preset:input.preset,status:'running',stage:'encoding'};},
+    list:()=>active?[active]:[],get:(_p,r)=>r===renderId?active:null,
+    cancel(_p,r){if(r!==renderId)return null;return active={...active,status:'cancelled',stage:'cancelled'};}
+  })});
+  const doc=await f.save(),renders=f.api(id)+'/renders';
+  const before=await(await fetch(renders)).json();assert.deepEqual(before,{jobs:[]});
+  const pre=await postJson(f,renders+'/preflight',renderInput);assert.equal(pre.status,200);assert.equal((await pre.json()).duration,1);
+  const start=await postJson(f,renders,renderInput);assert.equal(start.status,202);assert.equal((await start.json()).id,renderId);
+  assert.deepEqual(saved,preflightInput);assert.deepEqual(saved.doc,doc);assert.equal(saved.preset,'standard');
+  assert.equal((await f.post()).status,409,'legacy export cannot overlap background render');
+  assert.equal((await postJson(f,renders,renderInput)).status,409);
+  assert.equal((await(await fetch(renders)).json()).jobs[0].status,'running');
+  assert.equal((await fetch(renders+'/invalid')).status,400);
+  assert.equal((await fetch(renders+'/f74c6a31-8413-4c21-a432-33e06e09fc81')).status,404);
+  assert.equal((await postJson(f,renders+'/'+renderId+'/cancel',{})).status,400);
+  assert.equal((await postJson(f,renders+'/'+renderId+'/cancel',{confirmed:true},{'Content-Type':'application/json'})).status,403);
+  const cancel=await postJson(f,renders+'/'+renderId+'/cancel',{confirmed:true});assert.equal(cancel.status,200);assert.equal((await cancel.json()).status,'cancelled');
+});
+test('legacy export reserves the same project while awaiting local renderer',async t=>{
+  const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+  let starts=0;
+  const f=await fixture(t,{render:async()=>{entered.resolve();await gate.promise;throw Error('fixture fails');},renderJobs:renderManager({start:()=>{starts++;}})});
+  await f.save();const first=f.post();
+  try{await entered.promise;assert.equal((await postJson(f,f.api(id)+'/renders',renderInput)).status,409);assert.equal(starts,0);}
+  finally{gate.resolve();await first;}
+});
+test('read-only mode rejects all new mutations, never invoking manager or executor',async t=>{
+  const f=await fixture(t,{write:false,renderJobs:renderManager({start(){assert.fail('start invoked');},cancel(){assert.fail('cancel invoked');}}),executor:()=>assert.fail('executor invoked')});
+  for(const [url,body] of [[f.origin+'/api/projects',{number:2,name:'测试'}],[f.api(id)+'/renders',renderInput],[f.api(id)+'/renders/'+renderId+'/cancel',{confirmed:true}],[f.api(id)+'/shots/s1/generation',{action:'submit',confirmed:true,digest:'0'.repeat(64)}]])assert.equal((await postJson(f,url,body)).status,403);
+  assert.equal((await fetch(f.api(id)+'/assets/import?name=x.mp4',{method:'POST',headers:{Origin:f.origin,'Content-Type':'application/octet-stream'},body:'data'})).status,403);
+});
+test('new generation/import operations reject origin, unexpected fields and unknown projects before module entry',async t=>{
+  const f=await fixture(t,{executor:()=>assert.fail('executor must not be called')});
+  const generate=f.api(id)+'/shots/s1/generation',importTo=f.api(id)+'/assets/import?name=x.mp4';
+  const submit={action:'submit',confirmed:true,digest:'a'.repeat(64)};
+  assert.equal((await postJson(f,generate,submit,{'Content-Type':'application/json'})).status,403);
+  assert.equal((await postJson(f,generate,{...submit,confirmed:false})).status,400);
+  assert.equal((await postJson(f,generate,{...submit,prompt:'client supplied'})).status,400);
+  assert.equal((await postJson(f,generate,{action:'collect',confirmed:true,requestId:'../bad'})).status,400);
+  assert.equal((await postJson(f,f.api('第99期-缺失')+'/shots/s1/generation',submit)).status,404);
+  assert.equal((await fetch(importTo,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:'bytes'})).status,403);
+  assert.equal((await fetch(importTo,{method:'POST',headers:f.headers,body:'bytes'})).status,415);
+  const h={Origin:f.origin,'Content-Type':'application/octet-stream'};
+  assert.equal((await fetch(importTo+'&name=y.mp4',{method:'POST',headers:h,body:'bytes'})).status,400);
+  assert.equal((await fetch(f.api('第99期-缺失')+'/assets/import?name=x.mp4',{method:'POST',headers:h,body:'bytes'})).status,404);
 });

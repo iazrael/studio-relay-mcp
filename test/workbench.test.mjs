@@ -287,9 +287,9 @@ test('静态文件：仅限约定三件，方法与路径错误返回 JSON', asy
     const head = await rawRequest(new URL(origin).port, '/', { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal(head.body.length, 0);
-    const postApi = await rawRequest(new URL(origin).port, '/api/projects', { method: 'POST' });
+    const postApi = await rawRequest(new URL(origin).port, '/api/projects', { method: 'DELETE' });
     assert.equal(postApi.status, 405);
-    assert.equal(postApi.headers.allow, 'GET');
+    assert.equal(postApi.headers.allow, 'GET, POST');
     const deleteMedia = await rawRequest(new URL(origin).port, `/media/${MP4_ID}`, { method: 'DELETE' });
     assert.equal(deleteMedia.status, 405);
     assert.equal(deleteMedia.headers.allow, 'GET, HEAD');

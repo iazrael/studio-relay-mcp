@@ -40,6 +40,8 @@ const STATIC_FILES = new Map([
   ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
   ['/storyboard-ai.js', 'storyboard-ai.js'],
+  ['/storyboard-generation.js', 'storyboard-generation.js'],
+  ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
 const STATIC_TYPES = {
   'ai.html': 'text/html; charset=utf-8',
@@ -59,6 +61,8 @@ const STATIC_TYPES = {
   'timeline-model.mjs': 'text/javascript; charset=utf-8',
   'timeline.css': 'text/css; charset=utf-8',
   'storyboard-ai.js': 'text/javascript; charset=utf-8',
+  'storyboard-generation.js': 'text/javascript; charset=utf-8',
+  'storyboard-generation.css': 'text/css; charset=utf-8',
 };
 // 分镜页直接依赖的两个浏览器纯模块（tools/ 下的只读纯函数）：按固定白名单从仓库根
 // 提供，文件名写死在此处，不开放整个 tools/ 目录，也没有路径拼接面。
@@ -638,58 +642,218 @@ function selectedCandidateHashes(snapshot) {
   return Object.fromEntries(pins);
 }
 
-async function exportSavedRevision(res, ctx, projectId, baseRevision) {
-  const root = await openRoot(ctx.root);
-  const knownProject = (await listProjects(root)).some(p => p.id === projectId);
-  if (!knownProject) return sendError(res, 404, '项目不存在。');
-  const {status, body} = await handleStoryboardDraft({method:'GET'}, ctx.draft, root, {projectId, knownProject});
+function writeAllowed(req, res, ctx, {upload = false} = {}) {
+  if (!ctx.draft.writeEnabled) { sendError(res, 403, '当前为只读模式，需以 STUDIO_WORKBENCH_WRITE=1 启用操作。'); return false; }
+  if (!upload) return validActionHeaders(req, res);
+  if (req.headers.origin !== `http://${req.headers.host}`) { sendError(res, 403, '操作需要同源请求。'); return false; }
+  if (req.headers['content-type'] !== 'application/octet-stream') { sendError(res, 415, '请直接上传媒体文件。'); return false; }
+  return true;
+}
+const jsonObject = body => !!body && typeof body === 'object' && !Array.isArray(body);
+const exactFields = (body, fields) => jsonObject(body) && Object.keys(body).length === fields.length && fields.every(k => Object.hasOwn(body,k));
+const positiveRevision = n => Number.isSafeInteger(n) && n > 0;
+const renderError = (res, err) => {
+  if (err?.code === 'LOCAL_RENDER_CONFLICT') return sendError(res, 409, '已采用的候选文件或工程来源已变化，请重新核对后再保存。');
+  if (err?.code === 'LOCAL_RENDER_NOT_FOUND') return sendError(res, 404, '导出任务不存在。');
+  if (err?.code === 'LOCAL_RENDER_BUSY') return sendError(res, 409, '该项目正在导出，请等待本次完成。');
+  if (err?.code === 'LOCAL_RENDER_INVALID') return sendError(res, 422, '请检查素材是否可用、字幕是否超出画面或音轨是否会被截断。');
+  return sendError(res, 500, '本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。');
+};
+// Both synchronous legacy exports and queued renders consume the same authoritative saved draft.
+async function savedSnapshot(res, ctx, root, projectId, baseRevision) {
+  const {status, body} = await handleStoryboardDraft({method:'GET'}, ctx.draft, root, {projectId, knownProject:true});
   if (status !== 200) {
-    if (status === 404 && body.version === 0) return sendError(res, 409, '请先保存草稿，再导出成片。');
-    return sendError(res, status, body.error ?? '无法读取已保存的草稿。');
+    if (status === 404 && body.version === 0) sendError(res, 409, '请先保存草稿，再导出成片。');
+    else sendError(res, status, body.error ?? '无法读取已保存的草稿。');
+    return null;
   }
-  if (body.version !== baseRevision) return sendError(res, 409, '草稿版本已变化，请刷新核对后再导出。');
-  if (body.conflict) return sendError(res, 409, '来源已变化，请先处理草稿冲突。');
-  if (!body.draft || !body.writable?.enabled) return sendError(res, 409, '当前草稿只读或已锁定，不能导出。');
+  if (body.version !== baseRevision) { sendError(res, 409, '草稿版本已变化，请刷新核对后再导出。'); return null; }
+  if (body.conflict) { sendError(res, 409, '来源已变化，请先处理草稿冲突。'); return null; }
+  if (!body.draft || !body.writable?.enabled) { sendError(res, 409, '当前草稿只读或已锁定，不能导出。'); return null; }
   const hashes = selectedCandidateHashes(body);
-  if (!hashes) return sendError(res, 409, '已采用候选的来源或文件指纹已变化，请重新核对并选择后保存。');
-  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
+  if (!hashes) { sendError(res, 409, '已采用候选的来源或文件指纹已变化，请重新核对并选择后保存。'); return null; }
+  return {revision:baseRevision, doc:body.draft, sources:body.sources, ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})};
+}
+async function knownProjectFor(res,ctx,rawProject) {
+  const id = decodeSegment(rawProject);
+  if (!id.ok) { sendError(res,400,'请求路径编码无效。'); return null; }
+  if (!ISSUE_RE.test(id.value)) { sendError(res,404,'项目不存在。'); return null; }
+  const root = await openRoot(ctx.root);
+  if (!(await listProjects(root)).some(p=>p.id===id.value)) { sendError(res,404,'项目不存在。'); return null; }
+  return {root,projectId:id.value};
+}
+async function verifiedRenderReceipt(root,projectId,expectedRevision,result) {
+  const {revision,directory,file,duration,shots,captions}=result ?? {};
+  if (revision !== expectedRevision || typeof directory !== 'string' ||
+      !/^制作\/renders\/[^./\\][^/\\]*$/u.test(directory) || file !== directory+'/film.mp4' ||
+      !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(shots) || shots < 1 ||
+      !Number.isSafeInteger(captions) || captions < 0) throw new Error('invalid receipt');
+  const asset = encodeId(projectId+'/'+file);
+  if (!(await resolveMediaFile(root, decodeAssetId(asset)))?.size) throw new Error('invalid export file');
+  return {revision,directory,file,duration,shots,captions,mediaUrl:'/media/'+asset};
+}
+async function exportSavedRevision(res,ctx,root,projectId,baseRevision) {
+  const snapshot=await savedSnapshot(res,ctx,root,projectId,baseRevision);
+  if(!snapshot) return;
+  if(ctx.closing) return sendError(res,503,'服务正在关闭，请稍后重试。');
   try {
     const render = ctx.renderTimeline ?? (await import('./workbench-render.mjs')).exportTimeline;
-    if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
-    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft, sources:body.sources,
-      ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})});
-    if (revision !== baseRevision || typeof directory !== 'string' ||
-        !/^制作\/renders\/[^./\\][^/\\]*$/u.test(directory) || file !== directory+'/film.mp4' ||
-        !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(shots) || shots < 1 ||
-        !Number.isSafeInteger(captions) || captions < 0) throw new Error('invalid receipt');
-    const asset = encodeId(projectId+'/'+file);
-    if (!(await resolveMediaFile(root, decodeAssetId(asset)))?.size) throw new Error('invalid export file');
-    return sendJson(res, 200, {revision,directory,file,duration,shots,captions,mediaUrl:'/media/'+asset});
-  } catch (err) {
-    if (err?.code === 'LOCAL_RENDER_CONFLICT') return sendError(res, 409, '已采用的候选文件已变化，请重新核对并选择后保存。');
-    if (err?.code === 'LOCAL_RENDER_INVALID') return sendError(res, 422, '请检查素材是否可用、字幕是否超出画面或音轨是否会被截断。');
-    return sendError(res, 500, '本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。');
-  }
+    if (ctx.closing) return sendError(res,503,'服务正在关闭，请稍后重试。');
+    const result=await render(root,projectId,snapshot);
+    return sendJson(res,200,await verifiedRenderReceipt(root,projectId,baseRevision,result));
+  } catch(err) { return renderError(res,err); }
 }
-
-async function handleExport(req, res, ctx, rawProject) {
+// Keep a shared per-project admission reservation across all asynchronous validation and
+// manager start. Once accepted, the manager tracks background work until terminal.
+async function exclusiveRender(res,ctx,projectId,fn) {
+  if(ctx.closing) return sendError(res,503,'服务正在关闭，请稍后重试。');
+  if(ctx.exports.has(projectId)) return renderError(res,{code:'LOCAL_RENDER_BUSY'});
+  const job=Promise.resolve().then(async()=>{
+    if(ctx.renderJobs && await ctx.renderJobs.busy(projectId)) return renderError(res,{code:'LOCAL_RENDER_BUSY'});
+    return fn();
+  });
+  ctx.exports.set(projectId,job);
+  try {return await job;} finally {ctx.exports.delete(projectId);}
+}
+async function handleExport(req,res,ctx,rawProject) {
   res.setHeader('Cache-Control','no-store');
-  if (req.method !== 'POST') return methodError(res, 'POST');
-  if (!ctx.draft.writeEnabled) return sendError(res, 403, '当前为只读模式，需以 STUDIO_WORKBENCH_WRITE=1 启用导出。');
-  if (!validActionHeaders(req, res)) return;
-  const body = await readActionJson(req,res);
-  if (body === undefined) return;
-  if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || !Object.hasOwn(body,'baseRevision') ||
-      !Number.isSafeInteger(body.baseRevision) || body.baseRevision < 1) return sendError(res, 400, '仅接受已保存草稿的正整数版本号 baseRevision。');
-  const id = decodeSegment(rawProject);
-  if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
-  if (!ISSUE_RE.test(id.value)) return sendError(res, 404, '项目不存在。');
-  // 读正文期间可能已开始关闭；从此刻到入表之间不可 await，否则 close 可能漏等。
-  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
-  if (ctx.exports.has(id.value)) return sendError(res, 409, '该项目正在导出，请等待本次完成。');
-  const job = exportSavedRevision(res,ctx,id.value,body.baseRevision);
-  ctx.exports.set(id.value,job);
-  try { await job; } finally { ctx.exports.delete(id.value); }
+  if(req.method!=='POST') return methodError(res,'POST');
+  if(!writeAllowed(req,res,ctx)) return;
+  const body=await readActionJson(req,res);
+  if(body===undefined) return;
+  if(!exactFields(body,['baseRevision'])||!positiveRevision(body.baseRevision)) return sendError(res,400,'仅接受已保存草稿的正整数版本号 baseRevision。');
+  const project=await knownProjectFor(res,ctx,rawProject);
+  if(!project)return;
+  return exclusiveRender(res,ctx,project.projectId,()=>exportSavedRevision(res,ctx,project.root,project.projectId,body.baseRevision));
+}
+async function getRenderManager(ctx) {
+  if(!ctx.renderJobs) {
+    ctx.renderManagerInit ??= import('./workbench-render-jobs.mjs').then(({createRenderJobs})=>{
+      ctx.renderJobs=createRenderJobs({root:ctx.root,renderTimeline:ctx.renderTimeline});
+      return ctx.renderJobs;
+    });
+    return ctx.renderManagerInit;
+  }
+  return ctx.renderJobs;
+}
+async function publicRenderJob(root,projectId,job) {
+  const {id,revision,preset,status,stage,createdAt,updatedAt,error}=job;
+  const out={id,projectId,revision,preset,status,stage,createdAt,updatedAt};
+  if(job.result) {
+    try {
+      out.result=await verifiedRenderReceipt(root,projectId,revision,job.result);
+      for(const field of ['width','height','fps','frames'])if(Number.isFinite(job.result[field]))out.result[field]=job.result[field];
+      if(typeof job.result.sha256==='string'&&/^[0-9a-f]{64}$/.test(job.result.sha256))out.result.sha256=job.result.sha256;
+      if(job.result.report)out.result.report=job.result.report; // locally generated fixed QC fields only (manager owns schema)
+    }
+    catch { return {...out,status:'failed',stage:'failed',error:'成片文件已不可用，请重新导出。'}; }
+  }
+  if(error) out.error='本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。';
+  return out;
+}
+async function handleRenders(req,res,ctx,segments) {
+  res.setHeader('Cache-Control','no-store');
+  const preflight=segments.length===5&&segments[4]==='preflight';
+  const collection=segments.length===4;
+  const cancel=segments.length===6&&segments[5]==='cancel';
+  const item=segments.length===5&&!preflight;
+  if(!preflight&&!collection&&!cancel&&!item)return sendError(res,404,'未知路径。');
+  const allow=collection?'GET, POST':item?'GET':'POST';
+  if(!allow.split(', ').includes(req.method))return methodError(res,allow);
+  let id;
+  if(item||cancel){
+    id=decodeSegment(segments[4]);
+    if(!id.ok||!(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id.value)))return sendError(res,400,'导出任务编号无效。');
+  }
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res);
+    if(body===undefined)return;
+    if(cancel ? !exactFields(body,['confirmed'])||body.confirmed!==true :
+      !exactFields(body,['baseRevision','preset'])||!positiveRevision(body.baseRevision)||!['preview','standard'].includes(body.preset)) return sendError(res,400,'导出操作参数无效。');
+  }
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root,projectId}=project;
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  if(req.method==='GET'){
+    const manager=await getRenderManager(ctx);
+    if(collection)return sendJson(res,200,{jobs:await Promise.all((await manager.list(projectId)).map(job=>publicRenderJob(root,projectId,job)))});
+    const job=await manager.get(projectId,id.value);
+    return job?sendJson(res,200,await publicRenderJob(root,projectId,job)):sendError(res,404,'导出任务不存在。');
+  }
+  if(cancel) {
+    try{
+      const manager=await getRenderManager(ctx);
+      if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+      const job=await manager.cancel(projectId,id.value);
+      return job?sendJson(res,200,await publicRenderJob(root,projectId,job)):sendError(res,404,'导出任务不存在。');
+    }catch(err){return renderError(res,err);}
+  }
+  return exclusiveRender(res,ctx,projectId,async()=>{
+    try {
+      const manager=await getRenderManager(ctx);
+      if(await manager.busy(projectId)) return renderError(res,{code:'LOCAL_RENDER_BUSY'});
+      const snapshot=await savedSnapshot(res,ctx,root,projectId,body.baseRevision);
+      if(!snapshot)return;
+      if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+      const input={...snapshot,preset:body.preset};
+      if(preflight)return sendJson(res,200,await manager.preflight(projectId,input));
+      const job=await manager.start(projectId,input);
+      return sendJson(res,202,await publicRenderJob(root,projectId,job));
+    } catch(err){return renderError(res,err);}
+  });
+}
+async function handleGeneration(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res);
+    if(body===undefined)return;
+    if(!((exactFields(body,['action','confirmed','digest'])||exactFields(body,['action','confirmed','digest','settings'])&&jsonObject(body.settings))&&body.action==='submit'&&body.confirmed===true&&typeof body.digest==='string'&&/^[0-9a-f]{64}$/.test(body.digest))&&
+       !(exactFields(body,['action','confirmed','requestId'])&&body.action==='collect'&&body.confirmed===true&&typeof body.requestId==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(body.requestId)))return sendError(res,400,'生成操作参数无效。');
+  }
+  const queryKeys=[...url.searchParams.keys()];
+  if(new Set(queryKeys).size!==queryKeys.length||(req.method==='POST'&&queryKeys.length))return sendError(res,400,'生成操作参数无效。');
+  const shot=decodeSegment(segments[4]);
+  if(!shot.ok||!shot.value||shot.value.length>128||/[\\/\x00-\x1f]/.test(shot.value))return sendError(res,400,'镜头编号无效。');
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root:rootReal,projectId}=project;
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const {handleShotGeneration}=await import('./workbench-shot-generation.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const out=await handleShotGeneration({rootReal,projectId,shotId:shot.value,queue:ctx.executor?.(),draftStore:ctx.draft,
+    readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true}),method:req.method,body,settings:Object.fromEntries(url.searchParams)});
+  return sendJson(res,out.status,out.body);
+}
+async function handleProjectWrite(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  const upload=segments.length===5;
+  if(req.method!=='POST')return methodError(res,'POST');
+  if(!writeAllowed(req,res,ctx,{upload}))return;
+  let root,projectId;
+  if(upload){
+    const project=await knownProjectFor(res,ctx,segments[2]);
+    if(!project)return;
+    ({root,projectId}=project);
+    if(url.searchParams.getAll('name').length!==1||[...url.searchParams.keys()].some(k=>k!=='name')) return sendError(res,400,'上传文件名参数无效。');
+  }else root=await openRoot(ctx.root);
+  const {createProject,importAsset,ProjectRequestError}=await import('./workbench-projects.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  try{
+    if(!upload)return sendJson(res,201,await createProject(req,root));
+    const result=await importAsset(req,root,projectId,url.searchParams.get('name'));
+    const id=encodeId(projectId+'/'+result.path);
+    if(!(await resolveMediaFile(root,decodeAssetId(id)))?.size)throw new Error('invalid uploaded asset');
+    return sendJson(res,201,{...result,id,url:'/media/'+id});
+  }catch(err){
+    if(err instanceof ProjectRequestError)return sendError(res,err.status,err.message);
+    throw err;
+  }
 }
 
 async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
@@ -750,6 +914,12 @@ async function handle(req, res, ctx) {
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }
     }
+    if (segments[1] === 'projects') {
+      if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
+      if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);
+      if (segments.length===2&&!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+      if ((segments.length === 2 && req.method === 'POST') || (segments.length === 5 && segments[3] === 'assets' && segments[4] === 'import')) return handleProjectWrite(req,res,ctx,segments,url);
+    }
     if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'export') return handleExport(req,res,ctx,segments[2]);
     if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft') {
       // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写入仅认
@@ -799,7 +969,7 @@ async function handle(req, res, ctx) {
     if (segments.length === 2 && segments[1] === 'projects') {
       const rootReal = await openRoot(ctx.root);
       return sendJson(res, 200, {
-        projects: (await listProjects(rootReal)).map(({ id }) => ({ id, name: id })),
+        projects: (await listProjects(rootReal)).map(({ id }) => ({ id, name: id })), writable:ctx.draft.writeEnabled,
       });
     }
     if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'assets') {
@@ -868,7 +1038,7 @@ export function createWorkbench(options = {}) {
   // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
   const server = createServer((req, res) => {
-    handle(req, res, ctx).catch(err => {
+    const accepted=handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
       // 任务库缺失或被占用按 503 说明原因，不掩盖。
       if (err instanceof DriveOfflineError || err instanceof TaskDbError || err.code === 'EIO' || err.code === 'EBUSY') {
@@ -878,11 +1048,14 @@ export function createWorkbench(options = {}) {
       if (!res.headersSent) sendError(res, 500, '服务器内部错误。');
       else res.destroy();
     });
+    // Track handlers separately from socket activity: a disconnected client does not cancel a write.
+    ctx.requests.add(accepted);
+    accepted.then(()=>ctx.requests.delete(accepted),()=>ctx.requests.delete(accepted));
   });
   const ctx = {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
-    renderTimeline: options.renderTimeline, exports: new Map(),
+    renderTimeline: options.renderTimeline, exports: new Map(), requests:new Set(), renderJobs:options.renderJobs,
     closing: false,
     actualPort: () => server.address()?.port ?? port,
   };
@@ -916,6 +1089,10 @@ export function createWorkbench(options = {}) {
       closing ??= (async () => {
         ctx.closing = true;
         for (const stream of ctx.eventStreams) stream.end();
+        // Mark closing before stopping admission, then wait all handlers (including disconnected clients)
+        // so no render start/import/generation can race manager shutdown or release draft ownership.
+        await Promise.allSettled(ctx.requests);
+        await ctx.renderJobs?.close();
         await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
         await Promise.allSettled(ctx.exports.values());
