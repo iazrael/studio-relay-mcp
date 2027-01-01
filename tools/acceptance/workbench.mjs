@@ -186,6 +186,15 @@ try {
     const receipt=await result.json();
     assert.equal(result.status(),200,JSON.stringify(receipt)); assert.equal(receipt.duration,41);
     assert.equal(receipt.shots,10);
+    const openFilm=page.getByRole('link',{name:'打开成片',exact:true});
+    await openFilm.waitFor();
+    assert.equal(await openFilm.getAttribute('href'),receipt.mediaUrl);
+    const [playback]=await Promise.all([page.waitForEvent('popup'),openFilm.click()]);
+    try {
+      await playback.waitForURL(origin+receipt.mediaUrl);
+      await playback.waitForFunction(()=>[...document.querySelectorAll('video')].some(v=>v.videoWidth===720 && v.duration>=41));
+      report.openedFromReceipt=true;
+    } finally {await playback.close();}
     const getFilm=async()=>{const r=await page.request.get(origin+receipt.mediaUrl);assert.equal(r.status(),200);return r.body();};
     const media=await getFilm(),published=join(scratch,'served.mp4');writeFileSync(published,media);
     inspectFilm(published,41,'draftFilm'); verifyCutPixels(published);
