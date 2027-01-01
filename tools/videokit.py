@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unicodedata
 
+from overlay_cards import card_layout_bounds
+
 WATERMARK_CONFIG = Path(__file__).resolve().parents[1]/'projects/watermarks.json'
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
@@ -219,9 +221,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
     colors = {'white':'FFFFFF', 'cream':'CEF1FF', 'yellow':'6AE7FF'}  # ASS uses BBGGRR
     for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
         for i, item in enumerate(items):
-            if layer and 'source' in item:
-                require('text' not in item, '叠层不能同时指定 text 和 source')
-                continue
+            if layer:
+                modes = [k for k in ('text', 'source', 'card') if k in item]
+                require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+                if 'source' in item or 'card' in item:
+                    continue
             t = number(item['start'], 0, p['shots'][-1]['end'])
             end = number(item['end'], t+.01, p['shots'][-1]['end'])
             text = item['text']
@@ -263,6 +267,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
         layout.append((*event, box))
         ass.append(f'Dialogue: {layer},{stamp(start)},{stamp(stop)},Main,,0,0,0,,'
                    +r'{\pos(540,'+str(y)+')}' + text)
+    duration_end = p['shots'][-1]['end']
+    for item in p.get('overlays', []):
+        if 'card' not in item:
+            continue
+        cinfo = card_layout_bounds(item, duration_end)
+        cx1, cx2, cy1, cy2 = cinfo['bounds']
+        cstart, cstop = cinfo['start'], cinfo['end']
+        for _, a, b, _, _, (l, r, top, bottom) in layout:
+            if a < cstop and cstart < b and l <= cx2 and cx1 <= r and top <= cy2 and cy1 <= bottom:
+                raise ValueError(f'{cstart:.2f}s 科普卡片与字幕或其他叠层重叠，请调整位置')
+        layout.append((1, cstart, cstop, round(cinfo['y']), '[card]', tuple(cinfo['bounds'])))
     (out/'film.ass').write_text('\n'.join(ass)+'\n', encoding='utf8')
     (out/'film.srt').write_text('\n'.join(srt), encoding='utf8')
     return layout
@@ -483,116 +498,144 @@ def render(file, out, preset, interpolate, asset_root=None):
     n = len(shots)
     filters.append(''.join(f'[v{i}][a{i}]' for i in range(n))+f'concat=n={n}:v=1:a=1[v][fx]')
     video_label = 'v'
-    media_overlays = [item for item in p.get('overlays', []) if 'source' in item]
-    if media_overlays:
-        filters.append(f'[{video_label}]settb=1/{fps},setpts=N[vbase]')
-        video_label = 'vbase'
-    for k, ov in enumerate(media_overlays):
-        require('text' not in ov, '叠层不能同时指定 text 和 source')
-        ov_start = number(ov['start'], 0, duration)
-        ov_end = number(ov['end'], ov_start + .01, duration)
-        ov_dur = ov_end - ov_start
-        ov_src = asset(ov['source'])
-        ov_info = probe(ov_src)
-        require(ov_info['width'] and ov_info['height'], '叠层素材无法解码')
-        inputs.append(dict(overlay=ov['source'], start=ov_start, end=ov_end,
-                           sha256=sha256_file(ov_src), **ov_info))
-        ref_w = number(ov.get('width', ov_info['width']), 16, 1080)
-        target_w = max(2, round(ref_w * width / 1080))
-        ref_x = number(ov.get('x', 540), 0, 1080)
-        ref_y = number(ov.get('y', 220), 0, 1920)
-        x_expr = f'{round(ref_x * width / 1080)}-w/2'
-        y_expr = str(round(ref_y * height / 1920))
-        fade_in = number(ov.get('fade_in', 0), 0, ov_dur)
-        fade_out = number(ov.get('fade_out', 0), 0, ov_dur)
-        ov_idx = in_idx
-        in_idx += 1
-        if is_image(ov_src):
-            cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', *local_input(ov_src)]
-            chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
-        else:
-            cmd += local_input(ov_src)
-            chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
-        if fade_in > 0:
-            chain += f',fade=t=in:st=0:d={fade_in:.4f}:alpha=1'
-        if fade_out > 0:
-            chain += f',fade=t=out:st={max(0.0, ov_dur - fade_out):.4f}:d={fade_out:.4f}:alpha=1'
-        chain += f',setpts=PTS+{ov_start:.4f}/TB[ov{k}]'
-        filters.append(chain)
-        next_label = f'vov{k}'
-        filters.append(
-            f'[{video_label}][ov{k}]overlay=x={x_expr}:y={y_expr}:eof_action=pass:format=auto'
-            f":enable='between(t,{ov_start:.4f},{ov_end:.4f})'[{next_label}]"
-        )
-        video_label = next_label
-    features = run(FF, '-hide_banner', '-filters')
-    require(' ass ' in features, '需要带 libass 的 FFmpeg，可设置 FFMPEG 指向完整版本')
-    subtitles(p, out)
-    # Each shot/media overlay already targets the preset fps. A second fps
-    # filter treats concat's terminal PTS as EOF and loses the final frame.
-    target_frames = round(duration*fps)
-    filters.append(f'[{video_label}]ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
-    effects = number(p.get('effects_db', -17), -100, 12)
-    filters.append(f'[fx]volume={effects}dB[effects]')
-    labels = '[effects]'
-    for name in ('voiceover', 'bgm'):
-        if name not in p:
-            continue
-        path = asset(p[name])
-        audio = probe(path)['audio']
-        inputs.append(dict(track=name, sha256=sha256_file(path), duration=audio))
-        delay = number(p.get(name+'_start', 0), 0, duration)
-        require(audio and (name != 'voiceover' or delay+audio <= duration+.02), '缺少音频或会截断旁白')
-        trim = f",atrim=duration={number(p['bgm_limit'], .01, 86400)}" if name == 'bgm' and 'bgm_limit' in p else ''
-        shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
-        cmd += local_input(path)
-        gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
-        fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
-        filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo{trim}{shift},volume={gain}dB{fade}[{name}]')
-        labels += f'[{name}]'
-        in_idx += 1
-    # Additional author tracks: one independent media window per clip. Trim before
-    # applying fades, and delay after fading, so envelopes use local clip time.
-    audio_clips = p.get('audio_clips', [])
-    require(isinstance(audio_clips, list) and len(audio_clips) <= 64, '音频片段过多或无效')
-    for i, clip in enumerate(audio_clips):
-        path = asset(clip['source'])
-        require(clip['role'] in ('voice','bgm','sfx'), '音频角色无效')
-        seconds = probe(path)['audio']
-        require(seconds and seconds > 0, '素材缺少音频流')
-        start = number(clip['start'], 0, duration)
-        a = number(clip['source_in'], 0, seconds)
-        b = number(clip['source_out'], a, seconds+.001)
-        length = round(b-a, 6)
-        require(length >= .01 and start+length <= duration+.000001, '音频源窗或画面放置超界')
-        gain = number(clip['gain_db'], -60, 0)
-        fade_in = number(clip['fade_in'], 0, length)
-        fade_out = number(clip['fade_out'], 0, length)
-        require(fade_in+fade_out <= length+.000001, '淡入淡出长度超过音频片段')
-        chain = [f'[{in_idx}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
-                 f'atrim=start_sample={round(a*48000)}:end_sample={round(b*48000)}', 'asetpts=PTS-STARTPTS', f'volume={gain}dB']
-        if fade_in:
-            chain.append(f'afade=t=in:ss=0:ns={max(1,round(fade_in*48000))}')
-        if fade_out:
-            chain.append(f'afade=t=out:ss={round((length-fade_out)*48000)}:ns={max(1,round(fade_out*48000))}')
-        if start:
-            chain.append(f'adelay={round(start*48000)}S:all=1')
-        label = f'[authored{i}]'
-        filters.append(','.join(chain)+label)
-        cmd += local_input(path)
-        inputs.append(dict(track=clip['role'], clip_id=clip['id'], source=clip['source'], sha256=sha256_file(path), duration=seconds))
-        labels += label
-        in_idx += 1
-    normalize = ''
-    if 'target_lufs' in p:
-        target = number(p['target_lufs'], -35, -10)
-        peak = number(p.get('peak_db', -1.5), -9, 0)
-        normalize = f'loudnorm=I={target}:TP={peak}:LRA=11,aresample=48000,'
-    filters.append(labels+f'amix=inputs={labels.count("[")}:normalize=0,{normalize}alimiter=limit=0.88:level=0:latency=1[a]')
-    save(out/'edit.json', dict(project=p, inputs=inputs, preset=preset, interpolate=interpolate))
-    run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-t', str(duration),
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
+    visual_overlays = [item for item in p.get('overlays', []) if 'source' in item or 'card' in item]
+    rendered_cards = []
+    card_stage = Path(tempfile.mkdtemp(prefix='.cards-', dir=out)) if any('card' in item for item in visual_overlays) else None
+    try:
+        if visual_overlays:
+            filters.append(f'[{video_label}]settb=1/{fps},setpts=N[vbase]')
+            video_label = 'vbase'
+        for k, ov in enumerate(visual_overlays):
+            modes = [m for m in ('text', 'source', 'card') if m in ov]
+            require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+            if 'card' in ov:
+                cinfo = card_layout_bounds(ov, duration)
+                ov_start, ov_end = cinfo['start'], cinfo['end']
+                ov_dur = ov_end - ov_start
+                ov_src = card_stage / f'card-{k:02d}-{cinfo["digest"]}.png'
+                cinfo['img'].save(ov_src, format='PNG')
+                target_w = max(2, round(cinfo['ref_w'] * width / 1080))
+                x_expr = str(round(cinfo['img_x1'] * width / 1080))
+                y_expr = str(round(cinfo['img_y1'] * height / 1920))
+                fade_in = number(cinfo['fade_in'], 0, ov_dur)
+                fade_out = number(cinfo['fade_out'], 0, ov_dur)
+                rendered_cards.append(dict(index=k, kind=ov['card']['kind'], start=ov_start, end=ov_end,
+                                           bounds=cinfo['bounds'], digest=cinfo['digest']))
+                is_img = True
+            else:
+                ov_start = number(ov['start'], 0, duration)
+                ov_end = number(ov['end'], ov_start + .01, duration)
+                ov_dur = ov_end - ov_start
+                ov_src = asset(ov['source'])
+                ov_info = probe(ov_src)
+                require(ov_info['width'] and ov_info['height'], '叠层素材无法解码')
+                inputs.append(dict(overlay=ov['source'], start=ov_start, end=ov_end,
+                                   sha256=sha256_file(ov_src), **ov_info))
+                ref_w = number(ov.get('width', ov_info['width']), 16, 1080)
+                target_w = max(2, round(ref_w * width / 1080))
+                ref_x = number(ov.get('x', 540), 0, 1080)
+                ref_y = number(ov.get('y', 220), 0, 1920)
+                x_expr = f'{round(ref_x * width / 1080)}-w/2'
+                y_expr = str(round(ref_y * height / 1920))
+                fade_in = number(ov.get('fade_in', 0), 0, ov_dur)
+                fade_out = number(ov.get('fade_out', 0), 0, ov_dur)
+                is_img = is_image(ov_src)
+            ov_idx = in_idx
+            in_idx += 1
+            if is_img:
+                cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', *local_input(ov_src)]
+                chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
+            else:
+                cmd += local_input(ov_src)
+                chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
+            if fade_in > 0:
+                chain += f',fade=t=in:st=0:d={fade_in:.4f}:alpha=1'
+            if fade_out > 0:
+                chain += f',fade=t=out:st={max(0.0, ov_dur - fade_out):.4f}:d={fade_out:.4f}:alpha=1'
+            chain += f',setpts=PTS+{ov_start:.4f}/TB[ov{k}]'
+            filters.append(chain)
+            next_label = f'vov{k}'
+            filters.append(
+                f'[{video_label}][ov{k}]overlay=x={x_expr}:y={y_expr}:eof_action=pass:format=auto'
+                f":enable='between(t,{ov_start:.4f},{ov_end:.4f})'[{next_label}]"
+            )
+            video_label = next_label
+        features = run(FF, '-hide_banner', '-filters')
+        require(' ass ' in features, '需要带 libass 的 FFmpeg，可设置 FFMPEG 指向完整版本')
+        subtitles(p, out)
+        # Each shot/media overlay already targets the preset fps. A second fps
+        # filter treats concat's terminal PTS as EOF and loses the final frame.
+        target_frames = round(duration*fps)
+        filters.append(f'[{video_label}]ass=film.ass,fade=out:st={duration-.4}:d=0.4[out]')
+        effects = number(p.get('effects_db', -17), -100, 12)
+        filters.append(f'[fx]volume={effects}dB[effects]')
+        labels = '[effects]'
+        for name in ('voiceover', 'bgm'):
+            if name not in p:
+                continue
+            path = asset(p[name])
+            audio = probe(path)['audio']
+            inputs.append(dict(track=name, sha256=sha256_file(path), duration=audio))
+            delay = number(p.get(name+'_start', 0), 0, duration)
+            require(audio and (name != 'voiceover' or delay+audio <= duration+.02), '缺少音频或会截断旁白')
+            trim = f",atrim=duration={number(p['bgm_limit'], .01, 86400)}" if name == 'bgm' and 'bgm_limit' in p else ''
+            shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
+            cmd += local_input(path)
+            gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
+            fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
+            filters.append(f'[{in_idx}:a]{trim.lstrip(",")}{"," if trim else ""}aresample=48000,aformat=channel_layouts=stereo{shift},volume={gain}dB{fade}[{name}]')
+            labels += f'[{name}]'
+            in_idx += 1
+        # Additional author tracks: one independent media window per clip. Trim before
+        # applying fades, and delay after fading, so envelopes use local clip time.
+        audio_clips = p.get('audio_clips', [])
+        require(isinstance(audio_clips, list) and len(audio_clips) <= 64, '音频片段过多或无效')
+        for i, clip in enumerate(audio_clips):
+            path = asset(clip['source'])
+            require(clip['role'] in ('voice','bgm','sfx'), '音频角色无效')
+            seconds = probe(path)['audio']
+            require(seconds and seconds > 0, '素材缺少音频流')
+            start = number(clip['start'], 0, duration)
+            a = number(clip['source_in'], 0, seconds)
+            b = number(clip['source_out'], a, seconds+.001)
+            length = round(b-a, 6)
+            require(length >= .01 and start+length <= duration+.000001, '音频源窗或画面放置超界')
+            gain = number(clip['gain_db'], -60, 0)
+            fade_in = number(clip['fade_in'], 0, length)
+            fade_out = number(clip['fade_out'], 0, length)
+            require(fade_in+fade_out <= length+.000001, '淡入淡出长度超过音频片段')
+            chain = [f'[{in_idx}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
+                     f'atrim=start_sample={round(a*48000)}:end_sample={round(b*48000)}', 'asetpts=PTS-STARTPTS', f'volume={gain}dB']
+            if fade_in:
+                chain.append(f'afade=t=in:ss=0:ns={max(1,round(fade_in*48000))}')
+            if fade_out:
+                chain.append(f'afade=t=out:ss={round((length-fade_out)*48000)}:ns={max(1,round(fade_out*48000))}')
+            if start:
+                chain.append(f'adelay={round(start*48000)}S:all=1')
+            label = f'[authored{i}]'
+            filters.append(','.join(chain)+label)
+            cmd += local_input(path)
+            inputs.append(dict(track=clip['role'], clip_id=clip['id'], source=clip['source'], sha256=sha256_file(path), duration=seconds))
+            labels += label
+            in_idx += 1
+        normalize = ''
+        if 'target_lufs' in p:
+            target = number(p['target_lufs'], -35, -10)
+            peak = number(p.get('peak_db', -1.5), -9, 0)
+            normalize = f'loudnorm=I={target}:TP={peak}:LRA=11,aresample=48000,'
+        filters.append(labels+f'amix=inputs={labels.count("[")}:normalize=0,{normalize}alimiter=limit=0.88:level=0:latency=1,atrim=end={duration},asetpts=PTS-STARTPTS[a]')
+        edit_record = dict(project=p, inputs=inputs, preset=preset, interpolate=interpolate)
+        if rendered_cards:
+            edit_record['cards'] = rendered_cards
+        save(out/'edit.json', edit_record)
+        run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]',
+            '-frames:v', str(target_frames),
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
+    finally:
+        if card_stage is not None and card_stage.exists():
+            import shutil as _shutil
+            _shutil.rmtree(card_stage, ignore_errors=True)
     if os.getenv('STUDIO_RENDER_PHASES') == '1':
         print('STUDIO_RENDER_PHASE validating', file=sys.stderr, flush=True)
     result = validate(out/'film.mp4', out, shots, dict(source_out_trimmed=trimmed) if trimmed else None)
