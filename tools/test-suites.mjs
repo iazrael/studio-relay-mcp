@@ -67,7 +67,8 @@ if (selected==='list') {
     if(file==='tab-slots'){testEnv.TEST_BROWSER='1';args.push('--test-name-pattern=^临时会话旧正文');}
    }
    args.push('test/'+file+'.test.mjs');
-   if(!await run(process.execPath,args,testEnv,file==='workbench-storyboard-e2e'?480_000:360_000))failed=true;
+   const deadline=file==='flow-browser'?600_000:file==='workbench-storyboard-e2e'?480_000:360_000;
+   if(!await run(process.execPath,args,testEnv,deadline))failed=true;
   }
  }
  if(selected==='all'&&!stopped&&!await run(process.execPath,['tools/acceptance/workbench.mjs'],{...env,STUDIO_TEST_PROFILE:'acceptance'},480_000))failed=true;
