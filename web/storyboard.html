@@ -9,6 +9,8 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="storyboard.css">
 <link rel="stylesheet" href="storyboard-generation.css">
+<link rel="stylesheet" href="storyboard-readiness.css">
+<link rel="stylesheet" href="storyboard-review.css">
 </head>
 <body class="sb-page" data-view="list">
 
@@ -56,8 +58,10 @@
     <div class="sb-list__head">
       <p class="sb-list__title" id="list-title">分镜列表</p>
       <p class="sb-count" id="shot-count"></p>
-      <button type="button" class="btn btn--primary" id="add-shot" data-glyph="plus" hidden>添加镜头</button>
+      <div class="sb-list-actions"><button type="button" class="btn btn--primary" id="plan-shots" data-glyph="plus" hidden>写分镜</button><button type="button" class="btn" id="add-shot" data-glyph="film" hidden>从素材开始</button></div>
     </div>
+    <div class="sb-plan-save"><button id="save-plan" class="btn btn--primary" type="button" data-glyph="save" hidden>保存草稿</button></div>
+    <section id="production-readiness" hidden aria-label="制作进度"></section>
     <ul class="sb-shots" id="shot-list"></ul>
   </section>
 
@@ -87,6 +91,7 @@
 
       <div class="sb-detail__scroll" id="detail-scroll">
       <details id="versions" class="sb-versions" hidden><summary id="version-summary" data-glyph="film">候选版本</summary><div id="version-grid"></div></details>
+      <section id="shot-review" hidden></section>
       <details id="shot-generation" hidden><summary data-glyph="spark">生成候选视频</summary><div class="generation-body"></div></details>
       <form id="editor" novalidate>
         <div class="sb-sec-head">

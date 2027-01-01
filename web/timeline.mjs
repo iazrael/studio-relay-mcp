@@ -29,7 +29,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   function paintButton() {
     if (!refs?.playBtn) return;
     const end = view ? view.end : 0;
-    refs.playBtn.disabled = end <= 0;
+    refs.playBtn.disabled = end <= 0 || Boolean(view?.unbound?.length);
     const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
     refs.playBtn.firstChild.textContent = label;
     refs.playBtn.setAttribute('aria-label',label);
@@ -82,7 +82,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   function play() {
     const m = view || model();
-    if (m.end <= 0) return;
+    if (m.end <= 0 || m.unbound?.length) return;
     if (blocked) { blocked = ''; render(); }
     if (head >= m.end - 1e-9) head = 0; // 终点再按一次从零重播
     player.startAudio(m);
@@ -228,6 +228,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const m = model();
     head = Math.min(head, m.end);
     view = m;
+    if(m.unbound?.length && playing){playing=false;cancelAnimationFrame(raf);player.reset();}
     if (root.hidden) return;
     const previous = root.querySelector('.timeline-scroll');
     const oldTop = previous?.scrollTop ?? 0;
@@ -328,6 +329,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const alertText = error
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
+      || (mode === 'draft' && m.unbound?.length ? m.unbound.length+' 个待准备镜头未绑定画面。补齐后预览及导出。' : '')
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
       || (mode === 'draft' && m.notes?.length ? m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':'') : '');
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
@@ -344,7 +346,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
       const inspector=node('div','timeline-inspector');
-      if(onRenderJobs){const open=button('导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open','btn--primary');open.dataset.glyph='export';exportArea.append(open);}
+      if(onRenderJobs){const open=button('导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');if(!m.exportBlock&&!error)open.classList.add('btn--primary');else open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph='export';exportArea.append(open);}
       if(editHost.edits?.authored && editHost.dirty && editHost.editable && project?.save){const save=button('保存草稿',project.save);save.dataset.glyph='save';save.classList.add('timeline-save-draft');exportArea.prepend(save);}
       inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
@@ -426,6 +428,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
         clip.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        if(kind==='picture' && item.draftAdded && !item.source)clip.classList.add('timeline-clip--planned');
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
           attachTrimHandles(clip,item,{scale,pause,snapping:()=>snap,anchors:edgesFor(item),getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
             commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
@@ -915,6 +918,7 @@ function createPlayer({onBlocked} = {}) {
     const activeCaptions = model.captions.filter(c => c.start <= head && head < c.end);
     const captionText=activeCaptions.map(c=>c.text).join('；');
     const parts = [];
+    const plannedMissing=Boolean(missingSeg&&seg?.draftAdded&&!seg.source);
     if (blocked) parts.push(blockedMsg);
     else if (decodeBroken && media) parts.push(`${media.shotId} 无法解码`);
     else if (missingSeg) parts.push(`${missingSeg} 缺少素材`);
@@ -938,7 +942,8 @@ function createPlayer({onBlocked} = {}) {
       if(observedMedia)sizing?.observe(observedMedia);captionY=y;captionSize=size;alignCaption();
     }
     if (view.note.textContent !== noteText) { view.note.textContent = noteText; view.note.hidden = !noteText; }
-    view.root.classList.toggle('timeline-preview--error', Boolean(blocked || decodeBroken || missingSeg));
+    view.root.classList.toggle('timeline-preview--error', Boolean(blocked || decodeBroken || missingSeg&&!plannedMissing));
+    view.root.classList.toggle('timeline-preview--planned',plannedMissing);
     view.root.classList.toggle('timeline-preview--loading', Boolean(stalled && playing && !blocked));
     if (media) media.el.hidden = Boolean(decodeBroken) || (!seg && !beyond);
     lastModel = model; lastSig = sig; lastAssets = assets; lastHead = head; lastPlaying = playing;

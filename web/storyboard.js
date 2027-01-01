@@ -1,3 +1,6 @@
+import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
+import {createStoryboardReadiness} from './storyboard-readiness.mjs';
+import {createShotReview} from './storyboard-review.mjs';
 import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
 // - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
@@ -269,7 +272,7 @@ const currentShot = () => {
 };
 const displayShot = (shot,index) => shot.draftAdded ? `镜头 ${index+1}` : shot.id || '（缺编号）';
 const currentIndex = () => (state.session ? shotIndexByKey(state.selectedKey) : -1);
-const sourceHint = shot => shot.source === null ? state.sourceHints.get(shot.id) ?? '来源缺失' : null;
+const sourceHint = shot => shot.source === null && !shot.adoptedCandidate ? shot.draftAdded ? '待准备' : state.sourceHints.get(shot.id) ?? '来源缺失' : null;
 // 与落盘内容比对的基线：真实模式用最近一次落盘草稿；首存基线与模拟模式用载入原稿。
 const baselineShots = () => (MODE === 'real' && state.disk.doc ? state.disk.doc.shots : state.originalDoc?.shots) ?? [];
 const isModified = shot => {
@@ -1199,6 +1202,7 @@ function renderDetail() {
 function renderEmptyDetail() {
   $('versions').hidden=true;
   generation?.update(null);
+  review?.update(null);
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
@@ -1227,9 +1231,53 @@ function isShotSource(asset){
     asset.path.startsWith('制作/assets/') && /\.(?:png|jpe?g|webp|mp4|mov|webm)$/i.test(asset.path));
 }
 function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
+function canPlan(){return MODE==='real'&&!!state.session&&!readOnlyNow()&&!state.saving&&!state.lastConflict;}
+function canBind(shot){return canPlan()&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate&&!state.disk.doc?.shots.find(s=>s.id===shot.id)?.adoptedCandidate;}
+function syncBinding(){const b=$('bind-source');if(b)b.disabled=!canBind(currentShot());}
+function syncPlanningSave(){
+  const b=$('save-plan');b.hidden=!canPlan()||!needPersist()||formDirty();b.disabled=!canPlan();
+  $('plan-shots').classList.toggle('btn--primary',b.hidden);
+}
 function syncAddShot(){
+  syncPlanningSave();
+  $('plan-shots').hidden=MODE!=='real'||readOnlyNow();
+  $('plan-shots').disabled=!canPlan();
+  syncBinding();
   $('add-shot').hidden=MODE!=='real'||readOnlyNow();
   $('add-shot').disabled=readOnlyNow()||state.saving||!state.assetsReady||!!state.lastConflict||!hasShotSource();
+}
+$('save-plan').onclick=()=>{if(canPlan()&&needPersist()&&!formDirty())void onSave({preventDefault(){}});};
+$('plan-shots').onclick=()=>{
+  if(!canPlan())return;
+  const revision=state.session.revision;
+  const fresh=()=>canPlan()&&state.session.revision===revision;
+  openPlanning({canEdit:fresh,append:async shots=>{
+    if(!fresh()||!await confirmDiscard('加入剧本分镜')||!fresh())return false;
+    try{
+      const position=state.session.doc.shots.length;
+      const out=applyCommand(state.session,{type:'insertMany',shots,toIndex:position,baseRevision:revision});
+      state.session=out.session;state.selectedKey=rowKeyOf(shots[0],position);state.formRevision=out.session.revision;renderAll();
+      if(phoneMedia.matches)document.body.dataset.view='list';
+      announce('已追加 '+shots.length+' 个待准备镜头，保存后保留。');return true;
+    }catch(e){handleCommandError(e);throw e;}
+  }});
+};
+function startBinding(shot){
+  if(!canBind(shot))return;
+  const revision=state.session.revision,key=state.selectedKey;
+  const fresh=()=>canBind(currentShot())&&state.selectedKey===key&&state.session.revision===revision;
+  openSourceBinding({shot,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
+    importMedia:async file=>{
+      if(!fresh())throw Error('镜头已变化，请重新打开。');
+      if(file.size>100*1024*1024)throw Error('文件超过 100 MiB。');
+      await api('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/assets/import?name='+encodeURIComponent(file.name),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+      await loadAssets(timelineDataEpoch);
+      return '制作/assets/'+file.name;
+    },
+    bind:async source=>{
+      if(!fresh())throw Error('镜头已变化，请重新打开。');
+      return editDraft({type:'bindSource',shotId:shot.id,source},source?'已绑定画面，保存后生效。':'已解除画面绑定。');
+    }});
 }
 $('add-shot').onclick=async()=>{
   if($('add-shot').disabled||!state.session)return;
@@ -1270,12 +1318,10 @@ function renderList() {
   const list = $('shot-list');
   list.textContent = '';
   if (!doc.shots.length) {
-    const recovery = '当期没有分镜镜头。请返回素材库或重读最新。';
-    const canMake = MODE==='real' && !readOnlyNow() && !state.lastConflict && !state.saving;
-    const instruction = canMake && state.assetsReady
-      ? hasShotSource() ? '选择「添加镜头」，从项目素材开始制作。' : '可先导入图片或视频素材。'
-      : '';
-    list.append(el('li','sb-empty',recovery+instruction));
+    const empty=el('li','sb-empty sb-plan-empty');
+    if(canPlan()){empty.append(icon('#i-image-off'),el('strong','','从一个剧本开始'),el('span','','先写分镜，画面可以稍后准备。'));}
+    else empty.append(el('span','','当期没有分镜镜头。请返回素材库或重读最新。'));
+    list.append(empty);
     return;
   }
   doc.shots.forEach((shot, index) => {
@@ -1290,7 +1336,7 @@ function renderList() {
     const art = MODE === 'sim' ? shotArt(shot) : shotThumbReal(shot);
     if (art) thumb.append(art);
     else {
-      thumb.classList.add('sb-thumb--missing');
+      thumb.classList.add(shot.draftAdded&&!shot.source&&!shot.adoptedCandidate?'sb-thumb--planning':'sb-thumb--missing');
       thumb.append(icon('#i-image-off'), el('span', 'visually-hidden', '无来源，无画面'));
     }
     const order = el('span', 'sb-shot__order', String(index + 1));
@@ -1298,7 +1344,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', displayShot(shot,index)),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || '无来源'}`),
+        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || (shot.draftAdded ? (shot.prompt||shot.narration||'待准备') : '无来源')}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
@@ -1313,9 +1359,9 @@ function shotBadges(shot) {
   const badges = [];
   if (shot.duration === 0) badges.push(['warn', '#i-alert', '未知时长']);
   const hint = sourceHint(shot);
-  if (hint) badges.push(['danger', '#i-alert', hint]);
+  if (hint) badges.push([shot.draftAdded?'warn':'danger', '#i-alert', hint]);
   if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用']);
-  if (!candidateIdsFor(shot).length) badges.push(['neutral', '#i-image-off', '无候选']);
+  if (!candidateIdsFor(shot).length && !(shot.draftAdded&&!shot.source)) badges.push(['neutral', '#i-image-off', '无候选']);
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;
@@ -1380,7 +1426,17 @@ function renderMedia(shot) {
   const media = $('media');
   media.textContent = '';
   media.className = 'sb-media';
-  if (MODE === 'real') return renderMediaReal(shot, media);
+  if (MODE === 'real') {
+    if(shot.draftAdded && !shot.source && !shot.adoptedCandidate){
+      media.classList.add('sb-media--planning');
+      const holder=el('div','sb-planning-placeholder');holder.append(icon('#i-image-off'),el('strong','','待准备'),el('span','',''+shot.duration+' 秒'));media.append(holder);
+    }else renderMediaReal(shot,media);
+    if(shot.draftAdded&&!shot.adoptedCandidate){
+      const b=el('button','btn '+(shot.source?'sb-source-change':'btn--primary sb-source-bind'),shot.source?'更换画面':'绑定画面');
+      b.id='bind-source';b.type='button';b.dataset.glyph='plus';b.disabled=!canBind(shot);b.onclick=()=>startBinding(shot);media.append(b);
+    }
+    return;
+  }
   const art = shotArt(shot);
   if (!art) {
     media.classList.add('sb-media--missing');
@@ -1505,7 +1561,22 @@ function renderForm(shot) {
 }
 
 // 轻量刷新：不重绘表单，只更新版本绑定徽标、脏徽标与重读按钮。
-let generation;
+let generation,readiness,review;
+function reviewContext(){
+  const shot=currentShot();return shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()}:null;
+}
+function refreshProductionPanels(){
+  if(MODE!=='real'||!state.session)return;
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,onSelectShot:shotId=>{
+    const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
+    if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));
+  }});
+  if(state.disk.revision===null)readiness.clear();
+  else void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving});
+  review??=createShotReview($('shot-review'),{projectId:PROJECT_ID,api,getContext:reviewContext});
+  review.update(reviewContext());
+}
+
 function updateShotGeneration(){
   if(MODE!=='real')return;
   generation??=createShotGeneration($('shot-generation'),{projectId:PROJECT_ID,api,getContext:()=>{
@@ -1513,6 +1584,8 @@ function updateShotGeneration(){
   },onCandidate:candidate=>{
     state.candidates=[...state.candidates.filter(c=>c.id!==candidate.id),candidate];
     void loadAssets(timelineDataEpoch);renderList();if(currentShot())renderVersions(currentShot());
+    if(review)void review.refresh();
+    if(readiness)void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()},{force:true});
   }});
   const shot=currentShot();generation.update(shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null);
 }
@@ -1527,6 +1600,8 @@ function updateFormState() {
   $('form-dirty').hidden = !formDirty();
   timelineExportAvailability();
   updateShotGeneration();
+  syncPlanningSave();
+  refreshProductionPanels();
   // 缺号/重号、草稿损坏与空列表是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
   const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable' || empty;
   $('reread').hidden = MODE === 'real'
