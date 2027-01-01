@@ -12,12 +12,25 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   for(const name of ['draft','project','production'])await writeFile(join(base,name+'.json'),JSON.stringify({shots:[],captions:[]}));
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
   const wb=createWorkbench({projectsRoot:projects,dbPath:join(dir,'unused.sqlite'),port:0,host:'127.0.0.1'});
-  let browser;t.after(async()=>{await browser?.close();await wb.close();await rm(dir,{recursive:true,force:true});if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;});
+  let browser,p;
+  t.after(async()=>{
+    // Page routes may still be buffering media after the last UI assertion.
+    // Drain them before their Request context is destroyed; the context route
+    // below blocks any newly issued requests instead of falling through to DNS.
+    try {await p?.unrouteAll({behavior:'wait'});}
+    finally {
+      await browser?.close();
+      await wb.close();
+      await rm(dir,{recursive:true,force:true});
+      if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;
+    }
+  });
   await wb.start();const origin='http://127.0.0.1:'+wb.server.address().port;
-  browser=await chromium.launch();const p=await browser.newPage({viewport:{width:393,height:852},hasTouch:true});p.setDefaultTimeout(5000);
+  browser=await chromium.launch();p=await browser.newPage({viewport:{width:393,height:852},hasTouch:true});p.setDefaultTimeout(5000);
   // A real insecure HTTP browser origin, backed only by the loopback fixture.
   // LAN access control has separate server tests; don't open a LAN listener here.
   const lanOrigin='http://workbench-http.test';
+  await p.context().route('**/*',r=>r.abort());
   await p.route('**/*',async r=>{
     const url=r.request().url();
     if(!url.startsWith(lanOrigin+'/'))return r.abort();
@@ -26,7 +39,8 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
     if(headers.origin===lanOrigin)headers.origin=origin;
     if(headers.referer?.startsWith(lanOrigin+'/'))headers.referer=origin+headers.referer.slice(lanOrigin.length);
     const response=await r.fetch({url:origin+url.slice(lanOrigin.length),headers});
-    await r.fulfill({response});
+    try {await r.fulfill({response});}
+    finally {await response.dispose();}
   });
   const btn=(parent,name)=>parent.getByRole('button',{name,exact:true});
   const snap=async name=>{const out=process.env.WORKBENCH_PLANNING_CAPTURE;if(out){await mkdir(out,{recursive:true});await p.screenshot({path:join(out,name+'.png'),animations:'disabled'});}};
@@ -68,7 +82,7 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   });
   assert.equal(visible,true,'320px 至少完整呈现第一行选择卡和文件名');
   await snap('binding-320');await p.setViewportSize({width:393,height:852});await p.locator('#bind-source-dialog').getByRole('button',{name:'应用画面',exact:true}).click();
-  await p.locator('#media img').waitFor();assert.equal(await p.locator('#shot-list .sb-shot:has-text("待准备")').count(),2);
+  await p.locator('#media img').waitFor();await p.locator('#media img').evaluate(img=>img.decode());assert.equal(await p.locator('#shot-list .sb-shot:has-text("待准备")').count(),2);
   await p.locator('#save').click();await p.waitForFunction(()=>document.body.textContent.includes('已落盘版本 2'));
   const saved=await p.request.get(origin+'/api/projects/'+encodeURIComponent(project)+'/storyboard-draft').then(r=>r.json());assert.equal(saved.draft.shots[0].source,'assets/picture.jpg');assert.equal(saved.draft.shots[1].source,null);
   await p.locator('#shot-review summary').click();await p.locator('#shot-review details[open]').waitFor();
