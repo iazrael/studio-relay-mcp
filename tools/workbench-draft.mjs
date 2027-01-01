@@ -36,6 +36,8 @@ import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, open, readdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { readTimeline } from './workbench-timeline.mjs';
+import { assertTimelineLocks } from '../web/timeline-model.mjs';
 import { buildStoryboard } from './workbench-storyboard.mjs';
 import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
 
@@ -51,7 +53,7 @@ const DISK_FIELDS = ['format', 'version', 'projectId', 'savedAt', 'sources', 'do
 const IMMUTABLE_LABELS = {
   source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
 };
-const EDITABLE_OF = shot => ({duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
+const EDITABLE_OF = shot => ({adoptedCandidate:shot.adoptedCandidate ?? null,duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
 const WRITE_LOCKED = {writable: {enabled: false, reason: 'write_locked'}};
 const DRIFT_MESSAGE = '工程来源文件已变化，草稿转为只读冲突：请人工比较旧草稿与最新来源，刷新或重试都不会恢复保存，服务不会自动覆盖或改基线。';
 
@@ -98,7 +100,7 @@ function validateSources(sources) {
 function validateDiskEnvelope(raw, projectId) {
   if (!object(raw)) throw new Error('草稿文件不是对象');
   for (const key of Object.keys(raw)) if (!DISK_FIELDS.includes(key)) throw new Error(`草稿文件含未知字段：${key}`);
-  if (raw.format !== DRAFT_FORMAT) throw new Error('草稿文件格式版本不受支持');
+  if (![1,2].includes(raw.format)) throw new Error('草稿文件格式版本不受支持');
   if (!safeInteger(raw.version) || raw.version < 1) throw new Error('草稿文件版本号非法');
   if (raw.projectId !== projectId) throw new Error('草稿文件不属于该项目');
   if (typeof raw.savedAt !== 'string' || !raw.savedAt) throw new Error('草稿文件缺保存时间');
@@ -164,7 +166,7 @@ async function readState(rootReal, projectId) {
     catch { parsed[key] = undefined; notices.push(`${name} 无法解析，按缺失处理`); }
   }
   const built = buildStoryboard({projectId, draft: parsed.draft, project: parsed.project, production: parsed.production});
-  const storyboard = {projectId, shots: built.shots, warnings: [...notices, ...built.warnings]};
+  const storyboard = {projectId, shots: built.shots, warnings: [...notices, ...built.warnings], ...(built.candidates ? {candidates:built.candidates} : {})};
 
   let draft = null;
   let corrupt = false;
@@ -488,7 +490,7 @@ function checkGroundShots(groundShots, doc, enforceLocks) {
 // 改名前最后复核写锁仍在手（双重复核之二）：丢失即放弃，磁盘保持上一版。
 async function persist(rootReal, projectId, version, baselineSources, doc, ownedToken) {
   const envelope = {
-    format: DRAFT_FORMAT,
+    format: doc.timeline || doc.shots.some(s=>s.adoptedCandidate) ? 2 : DRAFT_FORMAT,
     version,
     projectId,
     savedAt: new Date().toISOString(),
@@ -520,6 +522,22 @@ async function persist(rootReal, projectId, version, baselineSources, doc, owned
   return envelope;
 }
 
+async function checkMediaAndCaptions(root, projectId, storyboard, doc) {
+  // Indices address the same filtered source caption list that the UI displays.
+  if (Object.keys(doc.timeline?.captions ?? {}).length) {
+    const {captions} = await readTimeline(root,projectId);
+    if (Object.keys(doc.timeline.captions).some(index=>Number(index)>=captions.length)) fail(400,'字幕索引已失效，请重读时间轴。');
+  }
+  for(const shot of doc.shots) {
+    const c=shot.adoptedCandidate;
+    if(!c) continue;
+    if(!storyboard.candidates?.some(row=>row.shotId===shot.id && row.id===c.id && row.source===c.source))
+      fail(400,`分镜 ${shot.id} 的候选没有唯一的项目媒体关联。`);
+    const path=join(root,projectId,DRAFT_DIR,c.source);
+    const safe=await realpath(path).catch(()=>null);
+    if(safe!==path || !(await lstat(path).catch(()=>null))?.isFile()) fail(400,'候选媒体已缺失或路径不安全，请重新选择。');
+  }
+}
 async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc}) {
   const dirState = await checkDirWritable(rootReal, projectId);
   if (dirState === 'missing') fail(400, '该期没有制作目录，无法保存草稿。');
@@ -537,6 +555,8 @@ async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc})
     }
     assertSameSources(state.draft.sources, state.sources, state.draft.version);
     checkGroundShots(state.draft.doc.shots, doc, true);
+    try {assertTimelineLocks(state.draft.doc,doc);} catch(e){fail(400,e.message);}
+    await checkMediaAndCaptions(rootReal,projectId,state.storyboard,doc);
     const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId));
     return {draft: envelope.doc, version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
   }
@@ -548,6 +568,7 @@ async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc})
   try { validateDoc({projectId, shots: state.storyboard.shots, warnings: state.storyboard.warnings}); }
   catch (err) { fail(400, `当前分镜不能保存草稿（缺号、重号保持只读）：${err.message}`); }
   checkGroundShots(state.storyboard.shots, doc, false);
+  await checkMediaAndCaptions(rootReal,projectId,state.storyboard,doc);
   const envelope = await persist(rootReal, projectId, 1, state.sources, doc, store.heldLocks.get(projectId));
   return {draft: envelope.doc, version: 1, sources: state.sources, writable: {enabled: true, reason: null}};
 }

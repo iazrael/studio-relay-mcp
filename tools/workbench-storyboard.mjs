@@ -121,6 +121,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
   // production 记录：接受 {videos:[…]} 或顶层数组。候选编号只认非空显式 id/video_id
   // （冲突即弃，缺失告警不挂接）；候选按编号分组后挂接：同一编号指向不同镜头属歧义，
   // 全部不挂接并告警；同镜同编号去重，不同候选按记录顺序保留。
+  const candidates = [];
   let records = null;
   if (Array.isArray(production)) records = production;
   else if (object(production)) {
@@ -137,7 +138,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
       const explicit = candidateId || videoId;
       if (!explicit) { warnings.push(`视频记录缺编号：第 ${index + 1} 项`); return; } // shot 是镜头引用，不当编号，也不按 episode/shot/attempt 拼号
       if (!shotRef) { warnings.push(`视频记录缺镜头引用：${explicit}`); return; }
-      resolved.push({candidateId: explicit, shotRef});
+      resolved.push({candidateId: explicit, shotRef, source: field('source')});
     });
     const groups = new Map();
     for (const item of resolved) {
@@ -157,6 +158,10 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
       if (!targets.length) { warnings.push(`视频记录引用未知镜头：${refLabel(candidateId, ref)}`); continue; }
       if (targets.length > 1) { warnings.push(`镜头编号重复，视频记录未挂接：${refLabel(candidateId, ref)}`); continue; }
       targets[0].candidateIds.push(candidateId);
+      // A manifest record must name the media itself; an ID is never a filename.
+      const paths = [...new Set(group.map(item => item.source).filter(Boolean))];
+      if (paths.length === 1 && validCandidatePath(paths[0])) candidates.push({shotId:ref,id:candidateId,source:paths[0]});
+      else if (paths.length) warnings.push(`候选媒体路径不明确或不可用：${candidateId}`);
       for (let extra = group.length - 1; extra > 0; extra--) warnings.push(`视频记录重复，已去重：${refLabel(candidateId, ref)}`);
     }
     shots.forEach((shot, index) => {
@@ -164,5 +169,12 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     });
   }
 
-  return {projectId, shots, warnings};
+  return {projectId, shots, warnings, ...(candidates.length ? {candidates} : {})};
+}
+
+// A production source is relative to 制作/, never an external URL or filesystem root.
+export function validCandidatePath(path) {
+  return typeof path === 'string' && !/[\\:\x00-\x1f]/u.test(path)
+    && path.split('/').every(part => part && !part.startsWith('.'))
+    && /\.(?:mp4|webm|mov|png|jpe?g|webp)$/i.test(path);
 }
