@@ -131,6 +131,7 @@ export function createShotReview(host,{projectId,api,getContext}){
     const actions=el('div',undefined,'sb-review__actions');
     const approved=el('button','通过','btn'),changes=el('button','需修改','btn');
     const message=el('p','', 'sb-review__message');message.setAttribute('role','status');
+    note.oninput=()=>{if(message.textContent==='请填写具体修改意见。')message.textContent='';};
     for(const b of [approved,changes])b.type='button';
     repaint=()=>{
       const live=getContext();
