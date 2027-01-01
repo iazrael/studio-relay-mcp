@@ -19,7 +19,8 @@
     "test:all": "node tools/test-suites.mjs all",
     "test:workbench-phase2": "node tools/test-suites.mjs phase2",
     "test:workbench-visual": "node tools/test-suites.mjs visual",
-    "test:workbench-phase3": "node tools/test-suites.mjs phase3"
+    "test:workbench-phase3": "node tools/test-suites.mjs phase3",
+    "test:workbench-phase4": "node tools/test-suites.mjs phase4"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
