@@ -1,3 +1,4 @@
+import {workbenchCandidates} from './workbench-generation-ledger.mjs';
 // 制作工作台 · 分镜草稿持久化（第四批 4A3，按 main bf49c04 已批准的 4A2 方案实现）。
 // 本模块只做逻辑与请求体解析，返回 {status, body, allow?} 由 workbench.mjs 统一发送。
 // 契约（docs/实施/制作工作台.md 4A2 独立草稿方案）：
@@ -171,7 +172,8 @@ async function readState(rootReal, projectId) {
   }
   const built = buildStoryboard({projectId, draft: parsed.draft, project: parsed.project, production: parsed.production});
   const native = await nativeCandidates(dir,parsed.project,built.shots);
-  const all = [...native,...(built.candidates ?? [])];
+  const workbench = await workbenchCandidates(dir,projectId);
+  const all = [...native,...workbench,...(built.candidates ?? [])];
   const candidates = all.filter((c,index)=>!all.some(other=>other.id===c.id && (other.shotId!==c.shotId || other.source!==c.source)) && all.findIndex(other=>other.id===c.id)===index);
   // Old manifests report 'no video record' when the actual Flow evidence lives
   // only in the project/receipt pair; don't contradict the verified catalog.
@@ -269,7 +271,7 @@ async function checkDirWritable(rootReal, projectId) {
 
 // 写前复核：本实例必须确实持有锁文件（内容含自己的 token）。
 // 失效（被替换/链接化）→ 停止写；消失＝无人持有 → 原子重取。
-async function verifyLockOwnership(store, rootReal, projectId) {
+export async function verifyLockOwnership(store, rootReal, projectId) {
   const token = store.heldLocks.get(projectId);
   if (token === undefined) return ensureLock(store, rootReal, projectId);
   const path = lockPathOf(rootReal, projectId);
@@ -455,7 +457,7 @@ async function ensureLock(store, rootReal, projectId) {
   return false;
 }
 
-function runExclusive(store, projectId, job) {
+export function runExclusive(store, projectId, job) {
   const prev = store.chains.get(projectId);
   const run = (prev ?? Promise.resolve()).then(job, job); // 前任成败不阻塞后续
   store.chains.set(projectId, run);
