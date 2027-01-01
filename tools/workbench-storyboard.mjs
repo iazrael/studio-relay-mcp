@@ -111,7 +111,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     const seconds = flow?.duration_seconds;
     const duration = finite(seconds) && seconds > 0 ? seconds : end - start;
     const prompt = textOf(flow?.prompt) ? flow.prompt : '';
-    const referenceIds = textOf(flow?.start_frame) ? [flow.start_frame.trim()] : [];
+    const referenceIds = [...new Set([flow?.start_frame, flow?.end_frame].filter(textOf).map(v => v.trim()))];
     const captionTexts = captions
       .filter(caption => Math.min(end, caption.end) - Math.max(start, caption.start) > 0)
       .map(caption => caption.text);
