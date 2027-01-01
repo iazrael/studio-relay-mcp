@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flowPlan, flowRecipe, flowUrl, runFlow } from '../src/flow.mjs';
-import { nativeRoute, timecodeFrames } from '../src/flow-native.mjs';
+import { nativeRoute, nativeSubUrl, timecodeFrames } from '../src/flow-native.mjs';
 const url='https://flow.google.com/project/approved';
 const options=Object.fromEntries(['mode','model','aspect_ratio','duration','outputs'].map(k=>[k,{type:'select',control:k}]));
 const video={calibrated:true,projectUrl:url,ready:'ready',blocker:'blocker',prompt:'prompt',run:'run',
@@ -122,6 +122,8 @@ test('native Flow URL, recipe, plan, route and timecode validation',()=>{
   const r={url};
   assert.equal(nativeRoute({url:()=>url+'/scene/sc-1'},r,'scene'),'sc-1');
   assert.equal(nativeRoute({url:()=>url+'/edit/ed-2'},r,'edit'),'ed-2');
+  assert.equal(nativeSubUrl({url:url+'/?hl=en#frag'},'edit','ed-2'),url+'/edit/ed-2?hl=en');
+  assert.equal(nativeSubUrl({url:url+'?hl=en&pli=1'},'scene','sc-1'),url+'/scene/sc-1?hl=en&pli=1');
   assert.throws(()=>nativeRoute({url:()=>'https://accounts.google.com/signin'},r,'scene'),/手动登录/);
   assert.throws(()=>nativeRoute({url:()=>'https://flow.google.com/project/other/scene/sc-1'},r,'scene'),/未打开指定项目/);
   assert.throws(()=>nativeRoute({url:()=>url+'/edit/ed-2'},r,'scene'),/未打开指定项目/);

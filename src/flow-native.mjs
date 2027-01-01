@@ -82,6 +82,12 @@ async function until(callback,{timeoutMs=wait,signal,error}={}) {
 const item=(page,name)=>page.getByRole('menuitem',{name});
 const button=(page,name)=>page.getByRole('button',{name,exact:true});
 function projectPath(r) { return new URL(r.url).pathname.replace(/\/$/,''); }
+export function nativeSubUrl(r,kind,id) {
+  const url=new URL(r.url);
+  url.pathname=projectPath(r)+'/'+kind+'/'+id;
+  url.hash='';
+  return url.href;
+}
 export function nativeRoute(page,r,kind) {
   const url=URL.parse(page.url());
   if (url?.hostname==='accounts.google.com') throw new Error('请在专用 Chrome 手动登录 Flow。');
@@ -312,7 +318,7 @@ async function openAsset(page,r,tile) {
   await dblclick(tile,'素材卡片');
   await page.waitForURL(url=>url.origin===new URL(r.url).origin && url.pathname.startsWith(projectPath(r)+'/edit/'),{timeout:wait});
   const id=nativeRoute(page,r,'edit');
-  await one(page,download);
+  await one(page,download,readyWait);
   await checkBlocker(page);
   return id;
 }
@@ -351,8 +357,8 @@ async function findTracked(page,r,rows,expected) {
   }
   if(!match) throw new Error('Flow 未找到本轮标记。');
   if(nativeRoute(page,r,'edit')!==match) {
-    await page.goto(new URL(projectPath(r)+'/edit/'+match,r.url).href,{waitUntil:'domcontentloaded',timeout:20000});
-    await one(page,download);
+    await page.goto(nativeSubUrl(r,'edit',match),{waitUntil:'domcontentloaded',timeout:20000});
+    await one(page,download,readyWait);
     if(nativeRoute(page,r,'edit')!==match) throw new Error('Flow 候选视频已改变。');
   }
 }
@@ -375,8 +381,8 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   if(recovery) {
     await assertProject(page,r);
     if(recovery.clip_id) {
-      await page.goto(new URL(projectPath(r)+'/edit/'+recovery.clip_id,r.url).href,{waitUntil:'domcontentloaded',timeout:20000});
-      await one(page,download);
+      await page.goto(nativeSubUrl(r,'edit',recovery.clip_id),{waitUntil:'domcontentloaded',timeout:20000});
+      await one(page,download,readyWait);
     } else {
       if(!recovery.tag) throw new Error('原任务缺少唯一核对标记。');
       await vis(page,card).first().waitFor({timeout:readyWait});
@@ -881,9 +887,9 @@ async function recoverScene(context,frames) {
     throw new Error('Flow 原裁剪任务、帧率或副本版本证据不匹配。');
   await assertProject(page,r);
   signal?.throwIfAborted();
-  await page.goto(new URL(projectPath(r)+'/scene/'+id,r.url).href,{waitUntil:'domcontentloaded',timeout:15000});
+  await page.goto(nativeSubUrl(r,'scene',id),{waitUntil:'domcontentloaded',timeout:20000});
   if(nativeRoute(page,r,'scene')!==id) throw new Error('Flow 未打开原裁剪副本。');
-  await vis(page,timeline+' '+clipBody).first().waitFor({timeout:10000});
+  await vis(page,timeline+' '+clipBody).first().waitFor({timeout:readyWait});
   await until(async()=>await playhead(page,r.fps,'Total duration')>0,
     {signal,timeoutMs:10000,error:'Flow 未加载原裁剪副本时长。'});
   return downloadScene(context,id,titleHash,frames);
@@ -929,7 +935,7 @@ export async function runNativeTrim(context) {
     try { await page.waitForURL(url=>url.origin===new URL(r.url).origin&&url.pathname.startsWith(projectPath(r)+'/scene/'),{timeout:2500}); return true; }
     catch { return onScene(); }
   },{timeoutMs:15000,signal,error:'Flow 未能打开新建的裁剪副本。'});
-  const id=nativeRoute(page,r,'scene'), sceneUrl=page.url();
+  const id=nativeRoute(page,r,'scene'), sceneUrl=nativeSubUrl(r,'scene',id);
   const name=await one(page,'input[aria-label="Editable text"]');
   if(await name.inputValue()!==title) throw new Error('Flow 打开的场景不是新建的裁剪副本。');
   await one(page,timeline+' '+clipBody);
@@ -945,8 +951,8 @@ export async function runNativeTrim(context) {
   let confirmed=false;
   for(let attempt=0;attempt<3 && !confirmed;attempt++){
     if(attempt>0) await sleep(1800,undefined,{signal});
-    await page.goto(sceneUrl,{waitUntil:'domcontentloaded',timeout:15000});
-    await vis(page,timeline+' '+clipBody).first().waitFor({timeout:10000});
+    await page.goto(sceneUrl,{waitUntil:'domcontentloaded',timeout:20000});
+    await vis(page,timeline+' '+clipBody).first().waitFor({timeout:readyWait});
     const d=await until(async()=>{
       if(nativeRoute(page,r,'scene')!==id) throw new Error('Flow 重开场景后地址不匹配。');
       await checkBlocker(page);
