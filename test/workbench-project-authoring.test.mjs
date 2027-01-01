@@ -56,6 +56,7 @@ test(`浏览器 ${viewport.width} 空目录→导入媒体→添加/撤回/保�
   const p=await browser.newPage({viewport});p.setDefaultTimeout(10000);
   const errors=[];p.on('pageerror',e=>errors.push(e.message));
   await p.goto(origin);await p.locator('#create-project').click();
+  assert.equal(await p.locator('#project-write-note').textContent(),'本机 · 可制作');
   await p.locator('#project-number').fill('1');await p.locator('#project-name').fill('新片');
   await p.getByRole('button',{name:'创建项目',exact:true}).click();
   await p.locator('#current-project',{hasText:id}).waitFor();
@@ -118,4 +119,28 @@ test('新增镜头经草稿版本校验；伪造路径、移动锁镜和并发�
   const current=await (await fetch(url)).json();
   assert.equal(current.draft.shots.length,2);
   assert.deepEqual(current.draft.shots[0],locked);
+});
+
+test('首页写入状态：未回执不显示可写，兼容只读与读取失败',async t=>{
+  const {origin}=await author(t,false);
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:1440,height:900}});
+  await p.goto(origin);
+  await p.locator('#project-write-note',{hasText:'本机 · 只读'}).waitFor();
+  assert.equal(await p.locator('#create-project').isHidden(),true);
+  for(const response of [{status:200,body:JSON.stringify({projects:[]})},{status:503,body:JSON.stringify({error:'测试目录暂不可用'})}]){
+    let finish;
+    const hold=new Promise(resolve=>{finish=resolve;});
+    await p.route('**/api/projects',async route=>{await hold;await route.fulfill({...response,contentType:'application/json'});});
+    await p.reload({waitUntil:'domcontentloaded'});
+    try{
+      assert.equal(await p.locator('#project-write-note').textContent(),'本机 · 正在读取');
+      assert.equal(await p.locator('#create-project').isHidden(),true);
+    }finally{finish();}
+    const expected=response.status===200?'本机 · 只读':'本机 · 权限未确认';
+    await p.locator('#project-write-note',{hasText:expected}).waitFor();
+    assert.equal(await p.locator('#create-project').isHidden(),true);
+    assert.equal(await p.locator('#import-assets').isHidden(),true);
+    await p.unroute('**/api/projects');
+  }
 });

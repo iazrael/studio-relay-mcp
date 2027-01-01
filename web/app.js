@@ -184,6 +184,13 @@ function renderProjectsError(message) {
   box.hidden = false;
 }
 
+// Do not advertise authoring until the workbench confirms its write switch.
+function setProjectWriteState(writable, note) {
+  state.writable = writable;
+  $('#project-write-note').textContent = note;
+  $('#create-project').hidden = !writable;
+  $('#import-assets').hidden = !writable || !state.projectId;
+}
 let projectsToken = 0;
 let projectsAbort = null;
 async function loadProjects() {
@@ -191,13 +198,13 @@ async function loadProjects() {
   projectsAbort?.abort();
   projectsAbort = new AbortController();
   renderProjectsSkeleton();
+  setProjectWriteState(false, '本机 · 正在读取');
   try {
     const data = await fetchJson('/api/projects', projectsAbort.signal);
     if (token !== projectsToken) return;
     state.projects = Array.isArray(data.projects) ? data.projects : [];
-    state.writable = data.writable===true;
-    $('#create-project').hidden = !state.writable;
-    $('#import-assets').hidden = !state.writable || !state.projectId;
+    const writable = data.writable === true;
+    setProjectWriteState(writable, writable ? '本机 · 可制作' : '本机 · 只读');
     if (!state.projects.length) {
       renderProjects();
       const box = $('#projects-state');
@@ -217,6 +224,7 @@ async function loadProjects() {
     }
   } catch (err) {
     if (err.name === 'AbortError' || token !== projectsToken) return;
+    setProjectWriteState(false, '本机 · 权限未确认');
     renderProjects();
     renderProjectsError(err.message);
     announce(`期数列表加载失败：${err.message}`);
