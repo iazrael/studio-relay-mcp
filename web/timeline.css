@@ -423,3 +423,39 @@
  .timeline-picture .timeline-clip{top:0;height:44px}
  .timeline-picture .timeline-thumb{height:28px}
 }
+/* Transport follows the monitor; output actions live in the contextual nav.
+   Compact widths retain actual 44px targets with a two-part clock. */
+@media(max-width:767px),(max-height:500px) and (orientation:landscape){
+ .timeline-bar{display:grid;grid-template-columns:44px minmax(48px,1fr) 88px 88px 44px;grid-template-rows:44px;gap:0;padding:2px 4px}
+ .timeline-bar .timeline-play{grid-column:1;grid-row:1}
+ .timeline-bar .timeline-clock{grid-column:2;grid-row:1;display:grid;justify-items:center;min-width:0;line-height:1.15;font-size:11px}
+ .timeline-bar .sb-transport{display:flex;grid-column:3;grid-row:1;height:44px;padding:0;gap:0;margin:0}
+ .timeline-bar .sb-transport .btn{min-width:44px;width:44px;padding:0;font-size:0}
+ .timeline-bar .sb-transport .btn .icon{width:18px;height:18px}
+ .timeline-bar .sb-transport #shot-range{display:none}
+ .timeline-bar .sb-transport .timeline-edit:not([hidden]){position:absolute;right:8px;bottom:100%;width:auto;font-size:12px;background:var(--surface);padding-inline:10px}
+ .timeline-bar .timeline-modes{grid-column:4;grid-row:1;display:flex;padding:0;gap:0;justify-self:stretch;margin:0}
+ .timeline-bar .timeline-modes .btn{width:44px;min-width:44px;padding-inline:0}
+ .timeline-bar .timeline-modes .btn[data-focus=draft] span{max-width:24px;overflow:hidden}
+ .timeline-bar .timeline-settings{grid-column:5;grid-row:1;display:block}
+ .timeline-bar .timeline-settings-toggle{display:flex;min-width:44px;width:44px;min-height:44px;padding:0}
+ .timeline-bar .timeline-settings-toggle>span{display:none}
+ .timeline-bar .timeline-settings-panel{display:none;position:fixed;inset-inline:8px;bottom:calc(var(--inspector-bottom,44dvh) + 4px);z-index:16}
+ .timeline-bar .timeline-settings[data-open=true] .timeline-settings-panel{display:flex;flex-wrap:wrap}
+ .timeline-settings-panel>.timeline-editor{flex:1 0 100%;border-top:1px solid var(--hairline)}
+ .timeline-settings-panel .timeline-editor summary{min-height:44px;padding:6px;font-size:13px}
+ .timeline-settings-panel .timeline-edit-controls{bottom:calc(var(--inspector-bottom,44dvh) + 4px);z-index:30}
+ .timeline-note--info,.timeline-note--position{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;margin:0}
+ .timeline-ruler,.timeline-units{height:44px}
+ .timeline-units{line-height:44px}
+ .timeline-scroll{scroll-padding-top:44px}
+ .timeline-picture .timeline-clip{top:0;height:44px}
+ .timeline-settings-hint{display:block;flex-basis:100%}
+}
+@media(max-height:500px) and (orientation:landscape){
+ .timeline{display:flex;flex-direction:column}
+ .timeline-bar .timeline-settings-panel{left:auto;right:8px;top:52px;bottom:auto;width:min(450px,60vw);max-height:calc(100dvh - 110px);overflow:auto}
+ .timeline-bar .timeline-settings-panel .timeline-edit-controls{top:50px;bottom:50px;max-height:none;width:min(450px,60vw)}
+ .timeline-tracks{flex:1;min-height:0}
+ .timeline-note--alert{max-height:28px}
+}

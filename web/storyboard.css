@@ -759,3 +759,94 @@ body.sb-page .topbar__note { margin-left: auto; }
 @media(max-width:767px){
  .sb-transport .timeline-edit{width:auto;min-width:60px;padding-inline:6px;white-space:nowrap}
 }
+
+/* Contextual editing navigation: the active work surface owns one nav row,
+   not parallel toolbars for the same action. */
+.sb-nav-more,#timeline-nav-actions,#compact-progress{display:none}
+.sb-readiness-dialog{border:1px solid var(--line-strong);border-radius:16px;background:var(--surface);color:var(--text);max-height:80dvh;padding:0;margin:auto}
+.sb-readiness-dialog::backdrop{background:#09131b77}
+.sb-readiness-dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;border-bottom:1px solid var(--hairline)}
+.sb-readiness-dialog h2{font-size:16px}
+.sb-readiness-dialog header .btn{min-width:44px;min-height:44px}
+.sb-readiness-dialog #production-readiness{display:block;border:0;margin:0;padding:12px}
+.sb-readiness-dialog #production-readiness[hidden]{display:none}
+@media(max-width:767px),(max-height:500px) and (orientation:landscape){
+ .sb-page .topbar{position:relative;display:flex;flex-wrap:nowrap;gap:4px;padding:2px max(6px,env(safe-area-inset-right)) 2px max(6px,env(safe-area-inset-left));padding-top:calc(2px + env(safe-area-inset-top));min-height:48px}
+ .sb-page .topbar__title{flex:1;min-width:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .sb-page .topbar .btn{min-height:44px;min-width:44px;padding-inline:6px;font-size:12px}
+ .sb-page .topbar__title::before{display:none}
+ .sb-nav-more{position:relative;display:block;flex:none}
+ .sb-nav-more[hidden]{display:none}
+ .sb-nav-more>summary{display:grid;place-items:center;list-style:none;width:44px;height:44px;font-size:22px;font-weight:700;border-radius:9px;cursor:pointer;color:var(--text)}
+ .sb-nav-more>summary::-webkit-details-marker{display:none}
+ .sb-nav-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:50;min-width:170px;padding:6px;background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
+ .sb-nav-menu .btn{width:100%;justify-content:start}
+ .sb-nav-context{font-size:12px;padding:6px;overflow-wrap:anywhere;color:var(--text-3)}
+ .sb-page:has(.timeline:not([hidden])) #back-to-library,.sb-page:has(.timeline:not([hidden])) #timeline-open{display:none}
+ .sb-page:has(.timeline:not([hidden])) #timeline-nav-actions:not([hidden]){display:contents}
+ .sb-page:has(.timeline:not([hidden])) .topbar__title{order:2}
+ .sb-page:has(.timeline:not([hidden])) #timeline-nav-actions>.timeline-close{order:1;width:44px;min-width:44px;font-size:0}
+ .sb-page:has(.timeline:not([hidden])) #timeline-nav-actions>.timeline-close svg{width:20px;height:20px;transform:rotate(90deg)}
+ .sb-page:has(.timeline:not([hidden])) #timeline-nav-actions .timeline-export-action{order:3;display:flex;flex:none;gap:4px;align-items:center}
+ .sb-page:has(.timeline:not([hidden])) #storyboard-more{order:4}
+ .sb-page:has(.timeline:not([hidden])) .timeline-export-action .btn{min-height:44px;min-width:44px;padding-inline:6px;white-space:nowrap}
+ .sb-page:has(.timeline:not([hidden])) .timeline-export-status:not(:empty){position:absolute;top:100%;right:6px;max-width:calc(100% - 12px);z-index:8;background:var(--surface);border:1px solid var(--line-strong);padding:6px;border-radius:8px}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])){min-height:44px;padding:0 6px}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])) .sb-count{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .sb-list-actions{display:flex;grid-column:auto;gap:4px}
+ .sb-list-actions .btn{min-height:44px;min-width:44px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #compact-progress:not([hidden]){display:inline-flex;font-weight:650;color:var(--accent);background:var(--accent-fill)}
+ #compact-progress[data-critical=true]{color:var(--orange);background:var(--orange-fill)}
+ .sb-list:has(#prepare-next:not([hidden])) .sb-list__head #compact-progress:not([data-critical=true]){display:none}
+ .sb-list:has(#compact-progress[data-critical=true]) .sb-prepare-next{display:none}
+ .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);gap:0}
+ .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-list__head{grid-row:1;grid-column:1}
+ .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-prepare-next{grid-row:1;grid-column:2;padding:0 6px 0 0}
+ .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-shots{grid-row:2;grid-column:1/-1}
+ .sb-prepare-next .btn{font-size:12px;padding-inline:3px}
+ .sb-readiness-dialog{width:100%;max-width:none;max-height:calc(92dvh - env(safe-area-inset-top));margin:auto 0 0;border-bottom:0;border-radius:16px 16px 0 0;padding-bottom:env(safe-area-inset-bottom)}
+ .sb-readiness-dialog #production-readiness{display:grid;grid-template-columns:1fr 44px;gap:8px}
+ .sb-readiness-dialog #production-readiness .readiness-filters{grid-column:1/-1;grid-row:2}
+ .sb-readiness-dialog #production-readiness .readiness-top{display:contents}
+ .sb-readiness-dialog #production-readiness .readiness-refresh{grid-column:2;grid-row:1}
+ .sb-readiness-dialog #production-readiness .readiness-top strong{position:static;width:auto;height:auto;clip-path:none;align-self:center;grid-column:1;grid-row:1}
+ .sb-readiness-dialog #production-readiness .readiness-bar{grid-row:3}
+ .sb-readiness-dialog #production-readiness .readiness-footer{grid-row:auto}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor{display:flex;min-height:0;height:100%;flex:1;justify-content:center}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor__head{display:none}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor .timeline-preview{margin:0 6px;flex:1}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor .sb-meta{top:0;max-height:100%}
+}
+@media(max-width:767px){
+ .sb-page:has(.timeline:not([hidden])) .sb-statusbar{padding-block:3px max(3px,env(safe-area-inset-bottom))}
+}
+@media(max-height:500px) and (orientation:landscape){
+ /* Horizontal split: monitor and vertically scrollable tracks use the same
+    workspace, not 2 competing vertical panels. */
+ .sb-page:has(.timeline:not([hidden])){display:grid;grid-template-columns:minmax(0,36fr) minmax(0,64fr);grid-template-rows:auto auto minmax(0,1fr) auto;height:100dvh}
+ .sb-page:has(.timeline:not([hidden])) .topbar,.sb-page:has(.timeline:not([hidden])) .sb-banner,.sb-page:has(.timeline:not([hidden])) .sb-statusbar{grid-column:1/-1}
+ .sb-page:has(.timeline:not([hidden])) .topbar{grid-row:1}
+ .sb-page:has(.timeline:not([hidden])) .sb-banner:not([hidden]){grid-row:2}
+ .sb-page:has(.timeline:not([hidden])) .sb-shell{grid-column:1;grid-row:3;min-height:0;overflow:hidden}
+ .sb-page:has(.timeline:not([hidden])) .timeline{grid-column:2;grid-row:3;min-height:0;height:100%;max-height:none;border-left:1px solid var(--hairline)}
+ .sb-page:has(.timeline:not([hidden])) .sb-statusbar{grid-row:4}
+ .sb-page:has(.timeline:not([hidden])) .sb-list,.sb-page:has(.timeline:not([hidden])) .sb-detail__bar,.sb-page:has(.timeline:not([hidden])) .sb-detail__scroll{display:none}
+ .sb-page:has(.timeline:not([hidden])) .sb-detail,.sb-page:has(.timeline:not([hidden])) .sb-workspace{width:100%;height:100%;min-height:0;display:flex;overflow:hidden}
+}
+@media(max-width:767px),(max-height:500px) and (orientation:landscape){
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) #back-to-library,
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-detail__bar{display:none}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .topbar #back-to-list{display:flex;min-width:44px;min-height:44px}
+ .sb-page .topbar .sb-nav-more{display:block}
+}
+@media(max-width:767px){
+ /* The three contextual disclosures behave like one grouped operations list,
+    retaining 44px rows instead of three separate padded cards. */
+ .sb-detail__scroll>.sb-versions,.sb-detail__scroll>#shot-generation,
+ .sb-detail__scroll>#shot-review:has(.sb-review:not([open])){padding-block:0}
+ .sb-detail__scroll>#shot-review:has(.sb-review:not([open])){padding-inline:16px}
+ #shot-review .sb-review:not([open]){border:0;border-radius:0;margin:0}
+ #shot-review .sb-review:not([open])>summary{display:flex;align-items:center;gap:8px;list-style:none;padding:0;min-height:44px;color:var(--text-2);font-size:13px}
+ #shot-review .sb-review:not([open])>summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
+ #shot-review .sb-review:not([open])>summary::-webkit-details-marker{display:none}
+}

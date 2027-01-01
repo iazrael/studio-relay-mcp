@@ -9,15 +9,27 @@ const matches=(shot,key)=>groups[key]?.states.includes(shot.state);
 const renderNames={none:'未生成',current:'当前版本',historical:'历史记录',in_progress:'进行中',unknown:'待核对'};
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!=null)node.textContent=text;return node;};
 
-export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl=fetch}){
+export function createStoryboardReadiness({root,projectId,onSelectShot,compactButton,onOpen=()=>{},fetchImpl=fetch}){
   let disposed=false,token=0,model=null,selected=null,last={revision:null,dirty:false},inflight=null;
   const endpoint='/api/projects/'+encodeURIComponent(projectId)+'/readiness';
   const refreshButton=el('button','readiness-refresh','↻');
   refreshButton.type='button';refreshButton.title='刷新制作进度';refreshButton.setAttribute('aria-label','刷新制作进度');
   refreshButton.addEventListener('click',()=>refresh(last,{force:true}));
+  function showCompact(message){
+    if(!compactButton)return;
+    compactButton.hidden=false;
+    const order=['reconcile','unknown','prepare','generate','review','pending'];
+    const state=order.find(k=>model?.shots?.some(s=>s.state===k));
+    const matching=model?.shots?.filter(s=>s.state===state)??[];
+    const target=matching[0];
+    const text=message||model?.conflict?'进度待核对':state?names[state]+' '+matching.length:model?'已采用 '+(model.counts.adopted??0):'制作进度';
+    compactButton.textContent=text;
+    compactButton.dataset.critical=String(state==='reconcile'||state==='unknown'||!!model?.conflict);
+    compactButton.onclick=()=>!message&&!last.dirty&&!model?.conflict&&target?.shotId?onSelectShot(target.shotId):onOpen();
+  }
   function show(message=null){
     if(disposed)return;
-    root.hidden=false;
+    root.hidden=false;showCompact(message);
     const top=el('div','readiness-top');
     top.append(el('strong',null,'制作进度'));
     if(model)top.append(el('span','readiness-version',model.revision?'v'+model.revision:'未保存'));
@@ -87,7 +99,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl
     })();
     inflight=work;return work;
   }
-  function clear(){token++;inflight=null;model=null;selected=null;last={revision:null,dirty:false};refreshButton.disabled=false;root.replaceChildren();root.hidden=true;}
+  function clear(){token++;inflight=null;model=null;selected=null;last={revision:null,dirty:false};refreshButton.disabled=false;root.replaceChildren();root.hidden=true;if(compactButton)compactButton.hidden=true;}
   function dispose(){clear();disposed=true;}
   const onVisibility=()=>{if(document.visibilityState==='visible'&&!root.hidden&&!last.dirty)refresh(last,{force:true});};
   document.addEventListener('visibilitychange',onVisibility);

@@ -227,7 +227,7 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   await page.screenshot({path: '/tmp/workbench-timeline-mute-desktop.png'});
 
   // ── 8 · 收起再展开：本页会话内保留；重载后还原（不持久化） ──
-  await page.locator('#timeline button', {hasText: '收起'}).click();
+  await page.locator('.timeline-close').click();
   await page.locator('#timeline').waitFor({state: 'hidden'});
   await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();

@@ -252,7 +252,7 @@ try{
   assert.ok(!(await panel.locator('[data-side="A"]').isVisible())&&await panel.locator('[data-side="B"]').isVisible(),'mobile must not show two tiny videos');
   // Switching visible footage must switch the actual target, not let a user
   // who just watched B inadvertently judge hidden A.
-  assert.equal(await panel.getByLabel('审片对象',{exact:true}).inputValue(),'B');
+  if(await panel.locator('.sb-review__target').count())assert.match(await panel.locator('.sb-review__target').textContent(),/^B ·/);else assert.equal(await panel.getByLabel('审片对象',{exact:true}).inputValue(),'B');
   await snap('review-B');
   await matrix('review-ab','#shot-review button,#shot-review select,#shot-review summary');
   await page.setViewportSize({width:393,height:852});
@@ -262,7 +262,7 @@ try{
   reviewInput=rejected.request;assert.equal(reviewInput.candidateId,candidate.id);assert.ok(Math.abs(reviewInput.time-t)<.15);assert.equal(reviewInput.status,'changes');
   let review=(await cleanRead()).reviews;assert.equal(review.history.length,1);assert.equal(review.history[0].status,'changes');assert.equal((await readDraft()).draft.shots[1].adoptedCandidate??null,null);assert.equal((await readDraft()).version,revision);
   assert.equal((await request(apiBase+'/reviews',reviewInput)).status,409,'same head replay must not append');
-  await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
+  await panel.locator('.sb-review__pair').waitFor();if(await panel.getByRole('button',{name:'查看候选 B'}).isVisible())await panel.getByRole('button',{name:'查看候选 B'}).click();else await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
   const readinessRefresh=page.waitForResponse(r=>new URL(r.url()).pathname===apiBase+'/readiness'&&r.request().method()==='GET');
   const approved=await uiResponse(apiBase+'/reviews',()=>panel.getByRole('button',{name:'通过',exact:true}).click());
   const refreshed=await readinessRefresh;assert.ok(refreshed.ok(),'review recording must automatically refresh readiness');
@@ -284,7 +284,7 @@ try{
   }
   assert.equal((await cleanRead()).reviews.history.length,2);
   const panel=page.locator('#shot-review .sb-review');if(!await panel.evaluate(d=>d.open))await panel.locator('summary').first().click();
-  await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
+  await panel.locator('.sb-review__pair').waitFor();if(await panel.getByRole('button',{name:'查看候选 B'}).isVisible())await panel.getByRole('button',{name:'查看候选 B'}).click();else await panel.getByLabel('审片对象',{exact:true}).selectOption('B');
   await uiResponse(apiBase+'/reviews',()=>panel.getByRole('button',{name:'通过',exact:true}).click());
   review=(await cleanRead()).reviews;assert.equal(review.history.length,3);assert.equal(current().status,'approved');
   await snap('review-history');
@@ -299,7 +299,7 @@ try{
   assert.equal(Object.values(progress.counts).reduce((n,v)=>n+v,0),3);
   assert.equal(progress.shots.find(s=>s.shotId===shots[1]).adopted,true);
   assert.ok(!progress.export.blocked,JSON.stringify(progress));
-  const ready=page.locator('#production-readiness');await ready.getByRole('button',{name:'刷新制作进度',exact:true}).click();
+  const ready=page.locator('#production-readiness');if(!await ready.isVisible()){await page.locator('#storyboard-more summary').click();await page.getByRole('button',{name:'制作进度',exact:true}).click();}await ready.getByRole('button',{name:'刷新制作进度',exact:true}).click();
   const adoptedBtn=ready.getByRole('button',{name:/采用 [1-3]/});await adoptedBtn.click();
   await matrix('readiness-filter','#production-readiness button');
   const target=ready.getByRole('button',{name:/镜头 2/});await target.click();

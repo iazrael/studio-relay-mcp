@@ -88,7 +88,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.equal(await a.isVisible(),false);assert.equal(await b.isVisible(),true);
   await b.evaluate(v=>v.readyState?null:new Promise(r=>v.addEventListener('loadedmetadata',r,{once:true})));
   assert.ok(Math.abs(await b.evaluate(v=>v.currentTime)-.8)<.05);
-  assert.equal(await page.getByLabel('审片对象').inputValue(),'B');
+  assert.match(await page.locator('.sb-review__target').textContent(),/^B ·/);assert.equal(await page.locator('select[aria-label=审片对象]').count(),0);
   assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'B');
   await page.evaluate(()=>window.scrollTo(0,0));
   const monitor=await b.boundingBox(),controls=await page.locator('.sb-review__controls').boundingBox();
@@ -112,10 +112,12 @@ ui('mobile Chromium compares real clips at one time and records review without a
 
   await page.setViewportSize({width:1200,height:844});
   assert.equal(await a.isVisible(),true);assert.equal(await b.isVisible(),true);
-  await page.getByLabel('审片对象').selectOption('A');
+  await page.locator('select[aria-label=审片对象]').waitFor();
+  await page.locator('select[aria-label=审片对象]').selectOption('A');
   assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'A');
-  await page.getByLabel('审片对象').selectOption('B');
+  await page.locator('select[aria-label=审片对象]').selectOption('B');
   await page.setViewportSize({width:390,height:844});
+  await page.locator('.sb-review__target').waitFor();
   assert.equal(await b.isVisible(),true);assert.equal(await a.isVisible(),false);
   await page.getByRole('button',{name:'需修改',exact:true}).click();
   assert.match(await page.locator('.sb-review__message').innerText(),/请填写/);
@@ -138,7 +140,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await requested;
   try{
     assert.equal(await page.getByLabel('查看候选 A').isDisabled(),true);
-    assert.equal(await page.getByLabel('审片对象').isDisabled(),true);
+    assert.equal(await page.locator('select[aria-label=审片对象]').count(),0);
     assert.equal(await page.getByLabel('B 候选',{exact:true}).isDisabled(),true);
   }finally{releaseRequest();}
 

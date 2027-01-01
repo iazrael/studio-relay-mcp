@@ -233,6 +233,38 @@ new MutationObserver(() => {
   if (!open) restoreTimelineEntry();
 }).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
 document.querySelector('.sb-state-summary').prepend(editShotLine);
+const mobileNav=matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
+const progressRoot=$('production-readiness'),progressDialog=$('readiness-dialog'),progressHome=progressRoot.parentElement;
+const progressBefore=$('shot-list');
+const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=document.querySelector('.topbar');
+function updateMobileNav(){
+  const compact=mobileNav.matches,detail=compact&&document.body.dataset.view==='detail'&&!timelineOpen();
+  if(detail&&backToList.parentElement!==navBar)navBar.prepend(backToList);
+  if(!detail&&backToList.parentElement!==detailBar)detailBar.prepend(backToList);
+  more.hidden=!compact||!state.session;
+  if(!compact&&progressDialog.open)progressDialog.close();
+  if(compact&&progressRoot.parentElement!==$('readiness-dialog-body'))$('readiness-dialog-body').append(progressRoot);
+  if(!compact&&progressRoot.parentElement!==progressHome)progressHome.insertBefore(progressRoot,progressBefore);
+  $('storyboard-nav-title').textContent=compact?(timelineOpen()?'时间轴':'分镜 · '+(state.session?.doc.shots.length??0)):'分镜制作';
+  $('project-context').textContent=state.session?.doc.projectId??'项目';
+  $('project-context').title=state.session?.doc.projectId??'项目';
+}
+let progressReturn=null;
+function openProgress(){
+  progressReturn=more.open?more.querySelector('summary'):document.activeElement;
+  more.open=false;
+  if(mobileNav.matches&&!progressDialog.open)progressDialog.showModal();
+}
+$('progress-open').onclick=openProgress;
+$('readiness-close').onclick=()=>progressDialog.close();
+progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&document.body.dataset.view==='list')progressReturn?.focus({preventScroll:true});progressReturn=null;});
+more.addEventListener('toggle',()=>{if(more.open)$('progress-open').disabled=progressRoot.hidden;});
+document.addEventListener('pointerdown',e=>{if(more.open&&!e.target.closest?.('#storyboard-more'))more.open=false;},true);
+more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
+mobileNav.addEventListener('change',updateMobileNav);
+new MutationObserver(updateMobileNav).observe($('timeline'),{attributes:true,attributeFilter:['hidden']});
+new MutationObserver(updateMobileNav).observe(document.body,{attributes:true,attributeFilter:['data-view']});
+
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -1356,6 +1388,7 @@ function renderList() {
   const { doc } = state.session;
   $('list-title').textContent = `${doc.projectId}`;
   $('shot-count').textContent = `${doc.shots.length} 个镜头`;
+  updateMobileNav();
   const list = $('shot-list');
   list.textContent = '';
   if (!doc.shots.length) {
@@ -1606,7 +1639,8 @@ function reviewContext(){
 }
 function refreshProductionPanels(){
   if(MODE!=='real'||!state.session)return;
-  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,onSelectShot:shotId=>{
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+    if(progressDialog.open)progressDialog.close();
     const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
     if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));
   }});

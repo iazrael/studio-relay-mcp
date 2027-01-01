@@ -150,6 +150,18 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     if (keyboard) refs.ruler.focus({preventScroll:true});
   }
   const toggle = document.getElementById('timeline-open');
+  const compactTimeline=matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
+  const navSlot=document.getElementById('timeline-nav-actions');
+  const monitor=document.querySelector('.sb-monitor'),transport=document.querySelector('.sb-transport');
+  const meta=document.getElementById('meta'),metaHead=document.querySelector('.sb-monitor__head'),showMeta=document.getElementById('show-meta');
+  const navMenu=document.querySelector('.sb-nav-menu');
+  function restoreChrome(){
+    if(transport&&transport.parentElement!==monitor)monitor.insertBefore(transport,meta);
+    if(showMeta&&showMeta.parentElement!==metaHead)metaHead.append(showMeta);
+    if(navSlot){navSlot.replaceChildren();navSlot.hidden=true;}
+  }
+  compactTimeline.addEventListener('change',()=>{if(!root.hidden)render();else restoreChrome();});
+
   const paths = {
     picture:'M3 5h18v14H3z M4 16l5-5 4 4 3-3 5 5 M15 9h1',
     captions:'M3 5h18v14H3z M6 11h4m3 0h4M6 15h11',
@@ -218,6 +230,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   };
   function close() {
     settingsOpen=false;
+    restoreChrome();
     if (dragPointer !== null) { head = dragStart; dragPointer = null; }
     pause();
     cancelMetadata();waveObserver?.disconnect();
@@ -250,6 +263,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const focus = root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     waveObserver?.disconnect();
     waveObserver=null;
+    restoreChrome();
     root.replaceChildren();
     const bar = node('div','timeline-bar');
     const playBtn = button('', togglePlay);
@@ -259,7 +273,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const time = node('span','timeline-clock');
     time.setAttribute('role','timer');
     time.setAttribute('aria-label','播放进度');
-    time.append(node('b','',clock(head)), node('span','timeline-total',' / ' + clock(m.end)));
+    time.append(node('b','',clock(head)), node('span','timeline-total',(compactTimeline.matches?'':' / ') + clock(m.end)));
     const modes = node('div','timeline-modes');
     for (const [id,label] of [['original','原稿'],['draft','草稿预排']]) {
       const b = button(label, () => {
@@ -346,13 +360,18 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     settingsButton.setAttribute('aria-label','缩放与监听');
     settingsButton.setAttribute('aria-expanded',String(settingsOpen));
     settingsButton.setAttribute('aria-controls','timeline-settings-panel');
-    settingsButton.title='缩放与监听';
+    settingsButton.title='调整（缩放与监听）';
     settingsButton.replaceChildren(glyph('settings'),node('span','','缩放与监听'));
     settingsPanel.id='timeline-settings-panel';
     settings.dataset.open=String(settingsOpen);
     settingsPanel.append(muteBox,zoom);
     settings.append(settingsButton,settingsPanel);
-    bar.append(node('strong','','时间轴'),playBtn,time,modes,settings,collapse);
+    if(compactTimeline.matches&&navSlot){
+      navSlot.hidden=false;
+      navSlot.append(collapse);
+      bar.append(playBtn,time,transport,modes,settings);
+      if(navMenu)navMenu.append(showMeta);
+    }else bar.append(node('strong','','时间轴'),playBtn,time,modes,settings,collapse);
 
     root.append(bar);
     const alertText = error
@@ -382,7 +401,15 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         open.classList.add('timeline-render-open');open.classList.toggle('btn--primary',mayExport());open.dataset.timelineBlocked=String(blocked);
         if(!mayExport())open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph=m.unbound?.length?'clock':'export';exportArea.append(open);
       }
-      inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
+      if(compactTimeline.matches&&navSlot){
+        settingsPanel.append(ed);
+        for(const b of exportArea.querySelectorAll('button')){
+          b.setAttribute('aria-label',b.textContent);
+          b.textContent=b.classList.contains('timeline-export-button')?'校样':b.dataset.glyph==='clock'?'成片':'导出';
+        }
+        navSlot.append(exportArea);
+        anchorInspector();
+      }else{inspector.append(ed,exportArea);root.append(inspector);anchorInspector();}
     }
     const tracks = node('div','timeline-tracks');
     const rail = node('div','timeline-rail');

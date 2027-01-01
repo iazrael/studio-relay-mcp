@@ -69,3 +69,7 @@
  .sb-review__media{height:200px}
 }
 @media(max-width:767px){.sb-review__controls input[type=range]{min-height:44px}}
+.sb-review__target{font-weight:650;color:var(--text-2)}
+@media(max-width:600px){
+ .sb-review__form>label:has(.sb-review__target){display:flex;gap:8px;min-height:24px;font-size:12px;color:var(--text-3)}
+}
