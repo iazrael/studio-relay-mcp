@@ -173,7 +173,10 @@ async function readState(rootReal, projectId) {
   const native = await nativeCandidates(dir,parsed.project,built.shots);
   const all = [...native,...(built.candidates ?? [])];
   const candidates = all.filter((c,index)=>!all.some(other=>other.id===c.id && (other.shotId!==c.shotId || other.source!==c.source)) && all.findIndex(other=>other.id===c.id)===index);
-  const storyboard = {projectId,shots:built.shots,warnings:[...notices,...built.warnings],...(candidates.length?{candidates}:{})};
+  // Old manifests report 'no video record' when the actual Flow evidence lives
+  // only in the project/receipt pair; don't contradict the verified catalog.
+  const superseded = new Set(native.map(c=>'无视频记录：'+c.shotId));
+  const storyboard = {projectId,shots:built.shots,warnings:[...notices,...built.warnings.filter(w=>!superseded.has(w))],...(candidates.length?{candidates}:{})};
 
   let draft = null;
   let corrupt = false;

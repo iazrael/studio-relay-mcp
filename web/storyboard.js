@@ -400,7 +400,7 @@ function applyDraftResponse(body) {
 function applyModeChrome() {
   $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
   $('sim-block').hidden = true;
-  $('memory-note').textContent = '保存只更新本期工作台草稿，原稿与媒体不变。';
+  $('memory-note').textContent = '保存只更新本期 workbench-draft.json 草稿，原稿与媒体不变。';
   $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
 }
 
@@ -1229,7 +1229,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', shot.id || '（缺编号）'),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${shot.candidateIds.length ? shot.candidateIds.join('、') : shot.source?.split('/').pop() || '无来源'}`),
+        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || '无来源'}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
@@ -1339,15 +1339,16 @@ function renderMeta(shot) {
   addMeta('目标时长', textNode(shot.duration === 0 ? '未知（0 占位）' : `${shot.duration} 秒`));
   const hint = sourceHint(shot);
   if (shot.source) {
-    const asset = assetOf(shot);
+    const asset = state.assets.get(`制作/${shot.source}`);
     const nodes = [code(shot.source)];
     if (!asset) nodes.push(badge(['orange', '#i-alert', state.assetsReady ? '未收录' : '素材列表不可用']));
     addMeta('来源', ...nodes);
   } else {
     addMeta('来源', badge(['danger', '#i-alert', hint ?? '来源缺失']));
   }
-  addMeta('候选', shot.candidateIds.length
-    ? textNode(shot.candidateIds.join('、'))
+  const ids=candidateIdsFor(shot);
+  addMeta('候选', ids.length
+    ? textNode(ids.join('、'))
     : badge(['orange', '#i-alert', '无候选']));
   addMeta('字幕', textNode(shot.captionTexts.length ? shot.captionTexts.join('；') : '—'));
 }
