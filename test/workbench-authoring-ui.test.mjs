@@ -151,6 +151,8 @@ test('移动端选中画面后一键精剪，错误留焦，应用后焦点稳�
  assert.equal(await apply.evaluate(el=>el===document.activeElement),true);
  assert.equal(await out.inputValue(),'5');assert.match(await p.locator('.timeline-picture .timeline-clip').first().innerText(),/4.8秒/);
  await button(p,'完成').tap();await edit.evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));assert.equal(await edit.evaluate(el=>el===document.activeElement),true);
+ await p.setViewportSize({width:1440,height:920});await edit.click();await entry.fill('6');await apply.click();
+ assert.equal(await entry.getAttribute('aria-invalid'),'true');await button(p,'完成').click();
 });
 
 test('选择音频前仅展示素材入口，读取后可精确调节并展开淡化',async t=>{

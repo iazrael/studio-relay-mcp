@@ -27,7 +27,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   // Ignore a modal listener sheet; its existing close handler returns focus
   // to the listener control inside this disclosure.
   document.addEventListener('pointerdown',e=>{
-    if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, dialog[open]'))setSettingsOpen(false);
+    if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, .timeline-editor, dialog[open]'))setSettingsOpen(false);
   },true);
   const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
@@ -607,7 +607,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   // 空格仅在时间轴非表单区域切换播放；按钮和输入保留原生行为。
   root.addEventListener('keydown', e => {
-    if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings')){setSettingsOpen(false,true);return;}
+    if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings,.timeline-editor')){setSettingsOpen(false,true);return;}
     if (e.key !== ' ' && e.key !== 'Spacebar') return;
     if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
     e.preventDefault();
