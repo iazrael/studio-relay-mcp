@@ -428,7 +428,8 @@ function aiBridge() {
       document.getElementById('f-narration').value,
       document.getElementById('f-prompt').value,
       document.getElementById('f-duration').value,
-      JSON.stringify(state.refs),
+      $('f-ref').value,
+      state.refs,
     ]),
     onShotChange: callback => { aiNotify = callback; },
     async applySuggestionFields(shotId, changes) {
@@ -452,8 +453,11 @@ function aiBridge() {
         if (error instanceof WorkbenchEditError) return { ok: false, error: error.message };
         throw error;
       }
+      // 待添加编号不属于已确认放弃的编辑字段，重绘后仍留在输入框。
+      const pendingRef = $('f-ref').value;
       state.session = session;
       renderAll();
+      $('f-ref').value = pendingRef;
       return { ok: true };
     },
   };

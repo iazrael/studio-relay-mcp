@@ -574,6 +574,30 @@ test('确认后第二次复核断线：以当前单据提示断线、输入保�
   assert.deepEqual(failures, []);
 });
 
+test('最终复核时新填的待添加编号阻止覆盖，重试后仍保留且不自动添加', async t => {
+  const demo = createStoryboardDemo();
+  t.after(() => demo.close());
+  await demo.start();
+  const { page, failures } = await openPage(t, `http://127.0.0.1:${demo.server.address().port}`, demoPath);
+  await waitAiReady(page);
+  await selectShot02(page);
+  await runSuggestion(page);
+  const startBring = await interceptSecondRecheck(page, p => p.fill('#f-ref', 'pending.png'));
+  startBring();
+  await page.click('#ai-bring');
+  await page.waitForFunction(() => /不能覆盖|已保留/.test(document.getElementById('ai-status').textContent), null, {timeout:8000});
+  assert.equal(await promptValue(page), PROMPT_ORIGINAL);
+  assert.equal(await page.inputValue('#f-ref'), 'pending.png');
+  await page.unroute('**/api/ai/suggestions/*');
+  await page.click('#ai-bring');
+  await page.waitForFunction(() => document.getElementById('ai-status').textContent.includes('已把建议'), null, {timeout:8000});
+  assert.equal(await promptValue(page), '近景');
+  assert.equal(await page.inputValue('#f-ref'), 'pending.png');
+  assert.doesNotMatch(await page.innerText('#refs-list'), /pending\.png/);
+  assert.equal(readDraft(demo.demoDir), null);
+  assert.deepEqual(failures, []);
+});
+
 test('确认后新增参考素材不被旧建议覆盖', async t => {
   const demo = createStoryboardDemo();
   t.after(() => demo.close());
@@ -618,6 +642,8 @@ test('正常分镜页不显示 AI 面板；演示页桌面与手机无横向溢�
   for (const width of [1280, 800]) {
     await wide.page.setViewportSize({ width, height: 860 });
     assert.ok(await wide.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${width}px 无横向溢出`);
+    const cards = wide.page.locator('.sb-ai__card');
+    assert.ok((await cards.first().boundingBox()).width >= 240, '建议按编辑栏宽度排版');
     await shotPath(wide.page, `ai-panel-desktop-${width}.png`);
   }
   const mobile = await openPage(t, origin, demoPath, { width: 390, height: 844 });
