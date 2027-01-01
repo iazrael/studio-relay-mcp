@@ -124,6 +124,10 @@ npm run test:integration                             # 双进程协议验收
 
 端到端用例由官方 MCP 客户端经本机 HTTP 发起；另有独立的本地队列回归。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。
 
+## 视频工作区
+
+工作台进程的 `STUDIO_WORKBENCH_PROJECTS_ROOT` 指向既有科普区，`STUDIO_WORKBENCH_WORKSPACES_ROOT` 指向其他工作区的集合目录。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
+
 ## 本机工作台与 PM2
 
 在仓库根目录运行 `pm2 startOrReload ecosystem.config.cjs --update-env`，启动或重新加载两个独立服务。旧版本先按上文迁移。打开工作台 <http://127.0.0.1:6888/>。MCP 只监听本机 `http://127.0.0.1:6889/mcp`；工作台通过 `STUDIO_MCP_URL` 连接。未设置环境令牌时，MCP 首次启动创建（或读取已有）权限 600 的 `~/.config/studio-relay/mcp.token`，工作台只读此文件。也可安全地在两个服务进程环境中设置相同 `STUDIO_MCP_TOKEN`。不公开 MCP 端口或令牌；工作台的 LAN 选项不改变 MCP 监听范围。

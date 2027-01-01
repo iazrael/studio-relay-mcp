@@ -10,10 +10,10 @@ import subprocess
 import tempfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from videokit import (FF, PRESETS, WATERMARK_CONFIG, is_image, number, probe, require, save, sha256_file, shot_timing,
+from videokit import (FF, PRESETS, empty_project, watermark_config, is_image, number, probe, require, save, sha256_file, shot_timing,
                       still_timing, subtitles, validate, validate_bgm_drops, validate_sfx_list, watermark_plan)
 
-EPISODE_DIR_RE = re.compile(r'^第(\d{2,})期-\S')
+from workspace import EPISODE_DIR_RE, episode_workspace
 ALLOWED_ROOT_ENTRIES = {'策划', '策划稿.md', '复盘分析.md', '制作', '发布', '归档'}
 FORBIDDEN_SCRIPT_EXTS = {'.mjs', '.js', '.py', '.sh'}
 LOOSE_RENDER_RE = re.compile(r'^(?:preview|final|check)-\d+$')
@@ -242,12 +242,24 @@ def records(root, create=False):
 def init_episode(episode):
     episode = episode.resolve()
     require(bool(EPISODE_DIR_RE.match(episode.name)), '期目录名须符合「第NN期-标题」（两位补零且无前导空格）')
+    _, ws = episode_workspace(episode)
+    number = EPISODE_DIR_RE.match(episode.name)[1]
+    if ws and any(p != episode and p.is_dir() and (m := EPISODE_DIR_RE.match(p.name)) and int(m[1]) == int(number)
+                  for p in episode.parent.iterdir()):
+        raise ValueError('工作区已有相同期号，不创建重复原号')
+    # A planning-only directory may be promoted; never replace historical files or attach new IDs to old jobs.
+    work = episode/'制作'
+    fresh = ws and not work.exists()
+    project = empty_project(episode) if fresh else None
     if not (episode/'策划稿.md').is_file():
         prompts = episode/'策划'/'提示词'
         require(prompts.resolve().is_relative_to(episode), '策划/提示词 不得指向期目录外')
         prompts.mkdir(parents=True, exist_ok=True)
     for sub in ('制作/assets', '制作/renders', '发布/封面素材'):
         (episode/sub).mkdir(parents=True, exist_ok=True)
+    if fresh:
+        save(work/'production.json', dict(episode=f"{ws['id']}_ep{number}", steps=[]))
+        save(work/'project.json', project)
     records(episode, create=True)
     pub_log = episode/PUBLISH_RECORD_PATH
     if not pub_log.exists():
@@ -292,10 +304,10 @@ def stage_master(episode, render):
 
 def check_watermarks(master, preview_dir, videos_dir, config, base=None):
     if config is None:
-        config = WATERMARK_CONFIG
-        if not config.exists() and not any(d.exists() for d in (preview_dir, videos_dir)):
+        config = watermark_config(master)
+        if config is None and not any(d.exists() for d in (preview_dir, videos_dir)):
             return {}
-    require(config.is_file(), '缺少平台配置')
+    require(config is not None and config.is_file(), '缺少本期工作区平台配置；也可指定 --config')
     require((preview_dir/'seed.txt').is_file() and (videos_dir/'seed.txt').is_file(), '缺少水印预览或正式导出种子')
     seed = int((preview_dir/'seed.txt').read_text())
     require(int((videos_dir/'seed.txt').read_text()) == seed, '水印预览和正式导出种子不一致')
@@ -762,7 +774,9 @@ def doctor(episode, stage='auto'):
                 errors.append('制作/production.json 必须是 JSON 对象')
             else:
                 ep_id = prod.get('episode', '')
-                if not isinstance(ep_id, str) or not re.fullmatch(rf'ep{re.escape(ep_num)}(?:r\d+)?', ep_id):
+                _, ws = episode_workspace(episode)
+                prefix = rf"(?:{re.escape(ws['id'])}_)?" if ws else ''
+                if not isinstance(ep_id, str) or not re.fullmatch(rf'{prefix}ep{re.escape(ep_num)}(?:r\d+)?', ep_id):
                     warnings.append(f'制作/production.json 的 episode={ep_id!r} 与期号 ep{ep_num} 不一致')
         except (OSError, ValueError, TypeError) as exc:
             errors.append(f'无法解析 制作/production.json：{exc}')

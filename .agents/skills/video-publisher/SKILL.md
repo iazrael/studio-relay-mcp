@@ -5,7 +5,9 @@ description: 把已验收成片发布到多平台（小红书、B站、视频号
 
 # 多平台视频发布
 
-只做"验收通过 → 平台上线"这一段。目录布局遵循[项目目录与工程规范](../../../projects/工程规范.md)。**本技能只读写 `$ep/发布/`，绝不进入 `$ep/制作/`。** 输入是 `$ep/发布/` 中的已验收交付包（`母版/`、`平台版/`、`封面*.jpg`、`发布文案.md`、`验收/交付清单.json`），输出是各平台已发布内容 + `$ep/发布/发布记录.md`。制作和验收不在本技能范围内，缺验收产物时先停下发回制作流程。
+先确认本次操作的工作区（下文 `$ws` 为该目录的绝对路径）。读取其 `workspace.json` 与 `AGENTS.md`，按入口链接读取工程/创作规范；只使用本区素材和本期记录。多个工作区时先确定主题，不以仓库路径或上次使用的科普区代替。
+
+只做"验收通过 → 平台上线"这一段。目录布局遵循工作区 `AGENTS.md` 引用的项目目录与工程规范。**本技能只读写 `$ep/发布/`，绝不进入 `$ep/制作/`。** 输入是 `$ep/发布/` 中的已验收交付包（`母版/`、`平台版/`、`封面*.jpg`、`发布文案.md`、`验收/交付清单.json`），输出是各平台已发布内容 + `$ep/发布/发布记录.md`。制作和验收不在本技能范围内，缺验收产物时先停下发回制作流程。
 
 ## 环境
 
@@ -17,7 +19,7 @@ description: 把已验收成片发布到多平台（小红书、B站、视频号
 
 ## 发布前必保项
 
-每期每平台逐项过，任何一项没过不得执行发布命令。示例变量 `$ep` 为期目录的绝对路径（在仓库根目录执行 `ep="$(realpath projects/第01期-示例标题)"`），避免切换工作目录后相对路径失效。
+每期每平台逐项过，任何一项没过不得执行发布命令。示例变量 `$ep` 为期目录的绝对路径（在仓库根目录执行 `ep="$(realpath "$ws/第01期-示例标题")"`），避免切换工作目录后相对路径失效。
 
 ### 1. 交付清单与母版确认
 
@@ -30,10 +32,10 @@ ffmpeg -y -v error -ss 10 -i "$ep/发布/母版/film.mp4" -frames:v 1 /tmp/maste
 
 ### 2. 平台水印（有水印需求时必须生成，不得直接发母版）
 
-配置在 `projects/watermarks.json`（不入 Git，示例见 [projects/watermarks.example.json](../../../projects/watermarks.example.json)），平台键需 ASCII 小写。
+平台配置由本区 `workspace.json.watermarkConfig` 指定，平台键需 ASCII 小写。
 
 - **已有验收平台版**：优先直接使用 `$ep/发布/验收/交付清单.json` 中 `watermarks.platforms.<platform>` 指向的 `$ep/发布/平台版/videos/<file>.mp4`，并核对其 SHA-256 与清单一致。
-- **后续新增平台补导**：当 `projects/watermarks.json` 新增了验收时未包含的平台（如后补 `xiaohongshu`、`douyin`），基于同一份已锁定的 `$ep/发布/母版/film.mp4`（同级自带 `film.ass` 自动避让字幕）使用 `--merge` 增量补导到 `$ep/发布/平台版/`，**严禁在期根另建 `小红书-1/`、`双平台-1/` 等散装目录**：
+- **后续新增平台补导**：当 本区水印配置 新增了验收时未包含的平台（如后补 `xiaohongshu`、`douyin`），基于同一份已锁定的 `$ep/发布/母版/film.mp4`（同级自带 `film.ass` 自动避让字幕）使用 `--merge` 增量补导到 `$ep/发布/平台版/`，**严禁在期根另建 `小红书-1/`、`双平台-1/` 等散装目录**：
 
 ```sh
 # 已有发布/平台版/ 时用 --merge 增量补导（若尚无任何平台版则去掉 --merge 并用 --seed "$(cat .../seed.txt)"）
@@ -52,7 +54,7 @@ python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/fil
 
 - 标题：按平台字数上限改写，**不得依赖工具截断**（小红书上限 20 字，上传器 `title[:20]` 静默截断，超长会变成病句）。
 - 正文：平台是纯文本，去掉 Markdown 加粗等符号；换行保留。
-- 话题：`--tags` 传，逗号分隔、不带 `#`，小红书最多 10 个；按对应系列规范补齐常驻标签（如 `projects/反常识科普.md` 规定必带 `一分钟学知识,反常识科普`）。
+- 话题：`--tags` 传，逗号分隔、不带 `#`，小红书最多 10 个；按对应系列规范补齐常驻标签（如 `科普区的反常识科普.md` 规定必带 `一分钟学知识,反常识科普`）。
 - 置顶评论工具发不了，列入发布后人工项。
 
 ### 5. 原创声明
@@ -72,7 +74,7 @@ cd /Users/azrael/workspaces/social-auto-upload
 发布命令模板（确保 `$ep` 为绝对路径；放后台跑，上传 60MB 约 1–2 分钟）：
 
 ```sh
-ep="$(realpath projects/第01期-示例标题)"
+ep="$(realpath "$ws/第01期-示例标题")"
 (cd /Users/azrael/workspaces/social-auto-upload && \
   .venv/bin/sau xiaohongshu upload-video --account guantouyu \
     --file "$ep/发布/平台版/videos/xiaohongshu.mp4" \
@@ -103,4 +105,4 @@ ep="$(realpath projects/第01期-示例标题)"
 - cookie 过期：`check` 返回 invalid 就重新 `login`，别反复试上传。
 - 上传中别关浏览器窗口（headless 除外）。
 - 各平台登录方式不同：小红书/抖音/快手/视频号浏览器扫码；B站建议用户在真实终端跑 login 扫二维码（终端显示不全时打开工具目录下 `qrcode.png`）。
-- 新增平台前查 `projects/watermarks.json` 是否已有该平台键，没有先加配置再做 `--merge` 预览与导出。
+- 新增平台前查 本区水印配置 是否已有该平台键，没有先加配置再做 `--merge` 预览与导出。
