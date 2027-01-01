@@ -5,7 +5,7 @@ import {chromium} from 'playwright';
 import {createWorkbench} from '../workbench.mjs';
 import {Store} from '../../src/store.mjs';
 import {makeFixture,issue} from './workbench-fixture.mjs';
-import {mkdtempSync,mkdirSync,copyFileSync,statSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,copyFileSync,statSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
@@ -233,7 +233,7 @@ async function longNamesAndKeyboard(){
  }finally{await ctx.close();}
 }
 try{
- browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||'chrome'});
+ browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||(!existsSync(chromium.executablePath())?'chrome':undefined)});
  for(const [width,height] of viewports)await runViewport(width,height);
  if(scope!=='shell'&&!only){
   // Preference check, not a claim of an implemented dark theme. The

@@ -130,7 +130,7 @@ function verify(path,preset){
  return {info,rgb,tones:{a,b,tail}};
 }
 try{
- console.log('Evidence: '+evidence);await start();browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||'chrome'});await newPage(true);
+ console.log('Evidence: '+evidence);await start();browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||(!existsSync(chromium.executablePath())?'chrome':undefined)});await newPage(true);
  await page.goto(origin+'/');
  await step('Create original 30-second project and import local calibration pictures and audio',async()=>{
   await page.locator('#create-project').tap();await page.locator('#project-number').fill('96');await page.locator('#project-name').fill('原创短片试作');
