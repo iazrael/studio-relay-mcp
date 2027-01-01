@@ -33,6 +33,11 @@ const STATIC_FILES = new Map([
   ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
   ['/storyboard-ai.js', 'storyboard-ai.js'],
+  ['/storyboard-planning.mjs', 'storyboard-planning.mjs'],
+  ['/storyboard-readiness.mjs', 'storyboard-readiness.mjs'],
+  ['/storyboard-readiness.css', 'storyboard-readiness.css'],
+  ['/storyboard-review.mjs', 'storyboard-review.mjs'],
+  ['/storyboard-review.css', 'storyboard-review.css'],
   ['/storyboard-generation.js', 'storyboard-generation.js'],
   ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
@@ -55,6 +60,11 @@ const STATIC_TYPES = {
   'timeline-model.mjs': 'text/javascript; charset=utf-8',
   'timeline.css': 'text/css; charset=utf-8',
   'storyboard-ai.js': 'text/javascript; charset=utf-8',
+  'storyboard-planning.mjs': 'text/javascript; charset=utf-8',
+  'storyboard-readiness.mjs': 'text/javascript; charset=utf-8',
+  'storyboard-readiness.css': 'text/css; charset=utf-8',
+  'storyboard-review.mjs': 'text/javascript; charset=utf-8',
+  'storyboard-review.css': 'text/css; charset=utf-8',
   'storyboard-generation.js': 'text/javascript; charset=utf-8',
   'storyboard-generation.css': 'text/css; charset=utf-8',
 };
@@ -796,6 +806,43 @@ async function handleGeneration(req,res,ctx,segments,url){
     readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true}),method:req.method,body,settings:Object.fromEntries(url.searchParams)});
   return sendJson(res,out.status,out.body);
 }
+async function handleReviewsRoute(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+  if(url.search)return sendError(res,400,'审片操作不接受地址参数。');
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res);
+    if(body===undefined)return;
+  }
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root:rootReal,projectId}=project;
+  const {handleReviews}=await import('./workbench-reviews.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const out=await handleReviews({rootReal,projectId,method:req.method,body,draftStore:ctx.draft,
+    readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
+  return sendJson(res,out.status,out.body);
+}
+async function handleReadiness(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(req.method!=='GET')return methodError(res,'GET');
+  if(url.search)return sendError(res,400,'进度查询不接受地址参数。');
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root:rootReal,projectId}=project;
+  const snapshot=(await handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})).body;
+  const {readProjectReadiness}=await import('./workbench-readiness.mjs');
+  const {readProjectReviews}=await import('./workbench-reviews.mjs');
+  let db;try{db=openTaskDb(ctx.dbPath);}catch(e){if(!(e instanceof TaskDbError))throw e;}
+  try{
+    const manager=await getRenderManager(ctx);
+    return sendJson(res,200,await readProjectReadiness({rootReal,projectId,snapshot,db,
+      readReviews:()=>readProjectReviews({rootReal,projectId,snapshot}),
+      readRenderJobs:async()=>Promise.all((await manager.list(projectId)).map(j=>publicRenderJob(rootReal,projectId,j)))}));
+  }finally{db?.close();}
+}
 async function handleNarrations(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
   if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
@@ -906,6 +953,8 @@ async function handle(req, res, ctx) {
       } finally { ctx.busy.delete(id.value); }
     }
     if (segments[1] === 'projects') {
+      if (segments.length === 4 && segments[3] === 'reviews') return handleReviewsRoute(req,res,ctx,segments,url);
+      if (segments.length === 4 && segments[3] === 'readiness') return handleReadiness(req,res,ctx,segments,url);
       if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
       if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
       if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);

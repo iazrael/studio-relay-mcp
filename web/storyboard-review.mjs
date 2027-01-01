@@ -1,0 +1,157 @@
+// Independent review panel. No mutation of draft, adoption, or render.
+const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+const labelFor=m=>m.candidateId??'原始素材';
+const judgment=r=>r.status==='approved'?'通过':'需修改';
+const displayTime=n=>Number(n).toFixed(2)+' 秒';
+export function createShotReview(host,{projectId,api,getContext}){
+  const url='/api/projects/'+encodeURIComponent(projectId)+'/reviews';
+  let context=null,epoch=0,view=null,pending=false,closed=false,cleanup=()=>{},repaint=()=>{};
+  let aId=null,bId=null,reviewSide='A';
+  const panel=el('details',undefined,'sb-review');panel.open=false;
+  const summary=el('summary','候选对比与审片');panel.append(summary);
+  const content=el('div',undefined,'sb-review__body');panel.append(content);host.replaceChildren(panel);
+  function stop(){cleanup();cleanup=()=>{};}
+  function appendHistory(){
+    const history=(view.history??[]).filter(r=>r.shotId===context.shotId).reverse();
+    if(history.length){
+      const details=el('details',undefined,'sb-review__history');details.append(el('summary','审片历史 · '+history.length));
+      for(const r of history){const line=el('p',undefined,'sb-review__entry');
+        line.append(el('strong',(r.candidateId??'原始素材')+' · '+judgment(r)+(r.stale?' · 历史版本':'')));
+        line.append(el('small','v'+r.revision+' · '+new Date(r.createdAt).toLocaleString()+(r.time===null?'':' · '+displayTime(r.time))));
+        if(r.note)line.append(el('span',r.note));
+        details.append(line);}
+      content.append(details);
+    }
+  }
+  function draw(){
+    stop();content.replaceChildren();repaint=()=>{};
+    if(!context)return;
+    const row=view?.shots?.find(r=>r.shotId===context.shotId),items=row?.media??[];
+    summary.textContent='候选对比与审片'+(row?.effectiveReview?' · '+judgment(row.effectiveReview):'');
+    if(!items.length){content.append(el('p','暂无可信可播放素材。'));appendHistory();return;}
+    const pick=id=>items.find(m=>m.candidateId===id);
+    if(!pick(aId))aId=items[0].candidateId;
+    if(!pick(bId)||bId===aId)bId=items.find(x=>x.candidateId!==aId)?.candidateId??aId;
+    const cards=el('div',undefined,'sb-review__pair'),players=[],sides=[];
+    const mobile=matchMedia('(max-width: 600px)');let visibleSide='A';
+    const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
+    const slider=el('input');slider.type='range';slider.min='0';slider.step='.01';slider.setAttribute('aria-label','共同播放时间');
+    const elapsed=el('output','0.00 秒'),play=el('button','同时播放','btn');play.type='button';
+    let time=0,playing=false,raf=0,startWall=0,startTime=0;
+    function pause(){playing=false;cancelAnimationFrame(raf);players.forEach(({video})=>video.pause());play.textContent='同时播放';}
+    function seek(t){
+      time=Math.max(0,Math.min(t,Number(slider.max)||0));slider.value=String(time);elapsed.textContent=displayTime(time);
+      for(const {video,m} of players){if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.03)video.currentTime=m.sourceIn+time;}
+    }
+    const makeCard=(side,id)=>{
+      const m=pick(id),card=el('div',undefined,'sb-review__card'),heading=el('label',side+' · '),select=el('select');
+      card.dataset.side=side;
+      select.setAttribute('aria-label',side+' 候选');
+      items.forEach((entry,i)=>{const opt=el('option',labelFor(entry));opt.value=String(i);opt.selected=entry===m;select.append(opt);});
+      select.onchange=()=>{if(side==='A')aId=items[+select.value].candidateId;else bId=items[+select.value].candidateId;draw();};
+      heading.append(select);card.append(heading);
+      const media=el('div',undefined,'sb-review__media');
+      const n=el(m.kind==='image'?'img':'video');n.src=m.url;
+      if(m.kind==='video'){
+        n.playsInline=true;n.muted=true;n.preload='metadata';players.push({video:n,m,side});
+        n.onloadedmetadata=()=>seek(time);
+        n.onerror=()=>{pause();play.disabled=true;};
+      }else n.alt=labelFor(m);
+      media.append(n);card.append(media);
+      const badge=el('small',m.currentReview?judgment(m.currentReview):'待审片');badge.className=m.currentReview?.status??'';
+      card.append(badge);sides.push({side,m});
+      return card;
+    };
+    cards.append(makeCard('A',aId));
+    if(items.length>1)cards.append(makeCard('B',bId));else reviewSide='A';
+    if(items.length>1){
+      const switcher=el('div',undefined,'sb-review__switch');
+      for(const side of ['A','B']){
+        const button=el('button',side,'btn');button.type='button';button.setAttribute('aria-label','查看候选 '+side);
+        button.setAttribute('aria-pressed',String(side===visibleSide));
+        button.onclick=()=>{pause();visibleSide=side;cards.dataset.visibleSide=side;seek(time);for(const b of switcher.children)b.setAttribute('aria-pressed',String(b.textContent===side));};
+        switcher.append(button);
+      }
+      cards.dataset.visibleSide=visibleSide;content.append(switcher);
+    }
+    content.append(cards);
+    slider.max=String(Math.min(...sides.map(({m})=>m.sourceOut-m.sourceIn)));
+    slider.value='0';slider.oninput=()=>{pause();seek(+slider.value);};
+    function tick(now){
+      if(!playing)return;
+      time=Math.min(Number(slider.max),startTime+(now-startWall)/1000);
+      elapsed.textContent=displayTime(time);slider.value=String(time);
+      for(const {video,m} of playingPlayers())if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.15)video.currentTime=m.sourceIn+time;
+      if(time>=Number(slider.max)){pause();seek(time);return;}
+      raf=requestAnimationFrame(tick);
+    }
+    play.disabled=!players.length;
+    const resize=()=>{pause();seek(time);};mobile.addEventListener('change',resize);
+    play.onclick=async()=>{
+      if(playing){pause();return;}
+      if(time>=Number(slider.max))seek(0);
+      seek(time);playing=true;play.textContent='同时暂停';
+      try{await Promise.all(playingPlayers().map(({video})=>video.play()));}
+      catch{pause();return;}
+      if(!playing)return;
+      startWall=performance.now();startTime=time;raf=requestAnimationFrame(tick);
+    };
+    const controls=el('div',undefined,'sb-review__controls');controls.append(play,slider,elapsed);content.append(controls);
+    const form=el('div',undefined,'sb-review__form'),target=el('select');
+    target.setAttribute('aria-label','审片对象');
+    for(const {side,m} of sides){const opt=el('option',side+' · '+labelFor(m));opt.value=side;opt.selected=side===reviewSide;target.append(opt);}
+    target.onchange=()=>{reviewSide=target.value;};
+    const note=el('textarea');note.maxLength=2000;note.rows=2;note.placeholder='备注（可选）';note.setAttribute('aria-label','审片备注');
+    const mark=el('input');mark.type='checkbox';mark.setAttribute('aria-label','记录当前时间点');
+    const markLabel=el('label','记录当前时间点');markLabel.prepend(mark);
+    const actions=el('div',undefined,'sb-review__actions');
+    const approved=el('button','通过','btn'),changes=el('button','需修改','btn');
+    const message=el('p','', 'sb-review__message');message.setAttribute('role','status');
+    for(const b of [approved,changes])b.type='button';
+    repaint=()=>{
+      const live=getContext();
+      const writable=!pending&&view?.version===live?.revision&&live?.canWrite&&live.shotId===context?.shotId;
+      approved.disabled=changes.disabled=note.disabled=mark.disabled=!writable;
+      if(!writable&&!pending)message.textContent='先保存当前草稿，再记录审片意见。';
+      else if(message.textContent==='先保存当前草稿，再记录审片意见。')message.textContent='';
+    };
+    async function submit(status){
+      const live=getContext(),m=sides.find(s=>s.side===target.value)?.m;
+      if(pending||!m||!live?.canWrite||live.shotId!==context?.shotId||view.version!==live.revision)return;
+      pause();const seq=epoch;
+      const body={baseRevision:live.revision,head:view.head,shotId:live.shotId,candidateId:m.candidateId,stageDigest:m.stageDigest,status,note:note.value,time:mark.checked?time:null};
+      pending=true;repaint();
+      try{await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
+      catch(err){if(seq===epoch)message.textContent=err.message;return;}
+      finally{pending=false;repaint();}
+      if(seq===epoch)await refresh();
+    }
+    approved.onclick=()=>submit('approved');changes.onclick=()=>submit('changes');
+    actions.append(approved,changes);form.append(target,note,markLabel,actions,message);content.append(form);
+    appendHistory();
+    cleanup=()=>{pause();mobile.removeEventListener('change',resize);for(const {video} of players){video.removeAttribute('src');video.load();}};
+    repaint();
+  }
+  async function refresh(){
+    if(closed||!context||!panel.open)return;
+    const seq=++epoch;stop();content.replaceChildren(el('p','正在核对本机候选…'));
+    try{
+      const result=await api(url);
+      if(seq!==epoch||closed)return;
+      view=result;draw();
+    }catch(err){if(seq===epoch)content.replaceChildren(el('p',err.message));}
+  }
+  panel.ontoggle=()=>{if(panel.open)void refresh();else{++epoch;stop();content.replaceChildren();}};
+  return {
+    update(next){
+      host.hidden=!next;
+      const changed=next?.shotId!==context?.shotId||next?.revision!==context?.revision;
+      if(next?.shotId!==context?.shotId){aId=bId=null;reviewSide='A';}
+      context=next;
+      if(changed){++epoch;stop();view=null;content.replaceChildren();if(context&&panel.open)void refresh();}
+      else repaint();
+    },
+    refresh,
+    destroy(){closed=true;++epoch;stop();host.replaceChildren();}
+  };
+}
