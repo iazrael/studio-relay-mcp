@@ -654,6 +654,7 @@ const exactFields = (body, fields) => jsonObject(body) && Object.keys(body).leng
 const positiveRevision = n => Number.isSafeInteger(n) && n > 0;
 const renderError = (res, err) => {
   if (err?.code === 'LOCAL_RENDER_CONFLICT') return sendError(res, 409, '已采用的候选文件或工程来源已变化，请重新核对后再保存。');
+  if (err?.code === 'LOCAL_RENDER_UNAVAILABLE') return sendError(res, 503, '本地渲染依赖不可用，请确认 Python、FFmpeg 和 ffprobe 已安装。');
   if (err?.code === 'LOCAL_RENDER_NOT_FOUND') return sendError(res, 404, '导出任务不存在。');
   if (err?.code === 'LOCAL_RENDER_BUSY') return sendError(res, 409, '该项目正在导出，请等待本次完成。');
   if (err?.code === 'LOCAL_RENDER_INVALID') return sendError(res, 422, '请检查素材是否可用、字幕是否超出画面或音轨是否会被截断。');
@@ -746,9 +747,13 @@ async function publicRenderJob(root,projectId,job) {
       if(typeof job.result.sha256==='string'&&/^[0-9a-f]{64}$/.test(job.result.sha256))out.result.sha256=job.result.sha256;
       if(job.result.report)out.result.report=job.result.report; // locally generated fixed QC fields only (manager owns schema)
     }
-    catch { return {...out,status:'failed',stage:'failed',error:'成片文件已不可用，请重新导出。'}; }
+    catch { return {...out,status:'failed',stage:'done',error:{code:'LOCAL_RENDER_OUTPUT_MISSING',message:'成片文件已不可用，请重新导出。'}}; }
   }
-  if(error) out.error='本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。';
+  if(error) {
+    const messages={LOCAL_RENDER_CONFLICT:'已采用素材指纹或工程来源已变化，请重新核对。',LOCAL_RENDER_INVALID:'请核对素材是否存在、时间点、字幕或音轨范围。',LOCAL_RENDER_INTERRUPTED:'渲染已中断，未自动重试。',LOCAL_RENDER_CANCELLED:'渲染已取消，未发布新成片。',LOCAL_RENDER_FAILED:'本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。'};
+    const code=Object.hasOwn(messages,error.code)?error.code:'LOCAL_RENDER_FAILED';
+    out.error={code,message:messages[code]};
+  }
   return out;
 }
 async function handleRenders(req,res,ctx,segments) {
@@ -778,10 +783,12 @@ async function handleRenders(req,res,ctx,segments) {
   const {root,projectId}=project;
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
   if(req.method==='GET'){
-    const manager=await getRenderManager(ctx);
-    if(collection)return sendJson(res,200,{jobs:await Promise.all((await manager.list(projectId)).map(job=>publicRenderJob(root,projectId,job)))});
-    const job=await manager.get(projectId,id.value);
-    return job?sendJson(res,200,await publicRenderJob(root,projectId,job)):sendError(res,404,'导出任务不存在。');
+    try{
+      const manager=await getRenderManager(ctx);
+      if(collection)return sendJson(res,200,{jobs:await Promise.all((await manager.list(projectId)).map(job=>publicRenderJob(root,projectId,job)))});
+      const job=await manager.get(projectId,id.value);
+      return job?sendJson(res,200,await publicRenderJob(root,projectId,job)):sendError(res,404,'导出任务不存在。');
+    }catch(err){return renderError(res,err);}
   }
   if(cancel) {
     try{
@@ -817,7 +824,8 @@ async function handleGeneration(req,res,ctx,segments,url){
        !(exactFields(body,['action','confirmed','requestId'])&&body.action==='collect'&&body.confirmed===true&&typeof body.requestId==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(body.requestId)))return sendError(res,400,'生成操作参数无效。');
   }
   const queryKeys=[...url.searchParams.keys()];
-  if(new Set(queryKeys).size!==queryKeys.length||(req.method==='POST'&&queryKeys.length))return sendError(res,400,'生成操作参数无效。');
+  const settingsFields=['model','aspectRatio','startFrame','endFrame'];
+  if(new Set(queryKeys).size!==queryKeys.length||(req.method==='POST'&&queryKeys.length)||queryKeys.some(k=>!settingsFields.includes(k)||url.searchParams.get(k).length>(k==='model'?128:400)))return sendError(res,400,'生成操作参数无效。');
   const shot=decodeSegment(segments[4]);
   if(!shot.ok||!shot.value||shot.value.length>128||/[\\/\x00-\x1f]/.test(shot.value))return sendError(res,400,'镜头编号无效。');
   const project=await knownProjectFor(res,ctx,segments[2]);
