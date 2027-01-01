@@ -88,6 +88,7 @@ async function fillAudio(d,{asset,start,lo,hi,gain,fi,fo}){
  await d.locator('canvas[data-wave-asset]').waitFor();
  await field(d,'开始（秒）').fill(String(start));await field(d,'源入点（秒）').fill(String(lo));await field(d,'源出点（秒）').fill(String(hi));
  await field(d,'增益（dB）').fill(String(gain));await field(d,'淡入（秒）').fill(String(fi));await field(d,'淡出（秒）').fill(String(fo));
+ if(asset===media.voice)await snap('voice-editor');
  await d.getByRole('button',{name:'应用',exact:true}).click();await d.waitFor({state:'hidden'});
 }
 async function addAudio(role,args){await fillAudio(await sheet(role),args);}
@@ -141,6 +142,8 @@ async function matrix(name,selectors){
  const old=page.viewportSize();
  for(const width of [320,393,1440]){
   await page.setViewportSize({width,height:width===320?640:width===1440?1000:852});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await delay(120);
   const sizes=await page.evaluate(selectors=>{
    const controls=selectors.flatMap(sel=>[...document.querySelectorAll(sel)]).map(e=>{const r=e.getBoundingClientRect();return {name:e.getAttribute('aria-label')||e.innerText,rect:[r.x,r.y,r.width,r.height]};}).filter(c=>c.rect[2]>0&&c.rect[3]>0);
    return {scroll:document.documentElement.scrollWidth,width:document.documentElement.clientWidth,controls};
@@ -191,7 +194,7 @@ try{
    await save();await enterTimeline();assert.equal(calls.length,0);
    d=await sheet('旁白');await d.locator('.timeline-narration summary').click();const path=api+'/narrations';
    await d.getByRole('button',{name:'查看生成选项',exact:true}).click();
-   const confirm=d.getByRole('button',{name:'确认生成语音',exact:true});await confirm.waitFor();assert.equal(calls.length,0);
+   const confirm=d.getByRole('button',{name:'确认生成语音',exact:true});await confirm.waitFor();assert.equal(calls.length,0);await snap('tts-confirmation');
    page.once('dialog',async dialog=>{await dialog.dismiss();});await confirm.click();assert.equal(calls.length,0);
    page.once('dialog',async dialog=>{await dialog.accept();});
    const sent=await ui(path,()=>confirm.click());assert.equal(calls.length,1);
@@ -221,7 +224,7 @@ try{
    await page.waitForFunction(()=>[...document.querySelectorAll('audio[data-clip-id]')].every(a=>a.paused));
  });
  await step('Actual preview 720p and standard 1080p exports keep frame count, cue pixels, separate frequencies and fades',async()=>{
-   const quick=await ui(api+'/export',()=>page.getByRole('button',{name:'快速预览',exact:true}).click());const pv=await fileFromReceipt(quick.body,'preview.mp4');report.previewFilm=verifyAuthoredMedia(pv.path,'preview');
+   const quick=await ui(api+'/export',()=>page.getByRole('button',{name:'成片校样',exact:true}).click());const pv=await fileFromReceipt(quick.body,'preview.mp4');report.previewFilm=verifyAuthoredMedia(pv.path,'preview');
    await enterTimeline();await page.getByRole('button',{name:'导出成片',exact:true}).click();
    await page.getByLabel('输出规格').selectOption('standard');
    const started=await ui(api+'/renders',()=>page.getByRole('button',{name:'开始本地导出',exact:true}).click());const job=await renderTerminal(started.body.id);assert.equal(job.status,'completed',JSON.stringify(job));
