@@ -25,11 +25,25 @@ const unit=[
  'workbench-shot-generation-memory','workbench-shot-review','workbench-storyboard-edit','workbench-storyboard-integration',
  'workbench-storyboard','workbench-tasks','workbench-timeline','workbench',
 ];
+// Discover by package, not by filename prefix. Every .test.mjs must still
+// be explicitly assigned to a real-resource profile; a new test cannot silently
+// disappear from CI after a rename. Cross-entrypoint tests live in test/integration.
 const suites={unit,workbench,media,flow,video};
+const testFiles=new Map();
+for(const dir of ['packages/mcp/test','packages/workbench/test','test']){
+ if(!existsSync(join(root,dir))) continue;
+ for(const file of readdirSync(join(root,dir),{recursive:true}).filter(f=>f.endsWith('.test.mjs'))){
+  const name=file.split(/[\\/]/).at(-1).slice(0,-'.test.mjs'.length);
+  if(testFiles.has(name))throw Error('Duplicate test basename: '+name);
+  testFiles.set(name,{path:join(dir,file),owner:dir==='test'?'integration':dir.split('/')[1]});
+ }
+}
 const covered=new Set(Object.values(suites).flat());
-const found=readdirSync(join(root,'test')).filter(f=>f.endsWith('.test.mjs')).map(f=>f.replace(/\.test\.mjs$/,''));
-const mismatch=[...found.filter(f=>!covered.has(f)),...[...covered].filter(f=>!found.includes(f))];
+const mismatch=[...[...testFiles.keys()].filter(f=>!covered.has(f)),...[...covered].filter(f=>!testFiles.has(f))];
 if(mismatch.length) throw Error('Classify every test file in tools/test-suites.mjs: '+mismatch.join(', '));
+const unitGroups=Object.fromEntries([['mcp-unit','mcp'],['workbench-unit','workbench'],['integration','integration']].map(
+ ([profile,owner])=>[profile,unit.filter(f=>testFiles.get(f).owner===owner)]
+));
 const env={...process.env,TEST_BROWSER:'0',FLOW_BROWSER_TEST:'0',STUDIO_SLOT_CDP_TEST:'0'};
 delete env.FLOW_TEST_CHROMIUM;
 const selected=process.argv[2]??'unit';
@@ -43,7 +57,7 @@ function requireNative() {
 }
 
 if (selected==='list') {
- console.log(JSON.stringify(suites,null,2));
+ console.log(JSON.stringify({...suites,...unitGroups},null,2));
 } else if(selected==='phase5') {
  requireNative();
  const layout=await run(process.execPath,['tools/acceptance/workbench-phase5-layout.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000);
@@ -54,7 +68,9 @@ if (selected==='list') {
  const script=selected==='phase6'?'tools/acceptance/workbench-phase6.mjs':selected==='phase4'?'tools/acceptance/workbench-phase4.mjs':selected==='phase3'?'tools/acceptance/workbench-phase3.mjs':selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
  if(!await run(process.execPath,[script],{...env,STUDIO_TEST_PROFILE:selected},selected==='phase2'||selected==='phase3'||selected==='phase4'||selected==='phase6'||selected==='visual'?600_000:480_000))process.exitCode=1;
 } else {
- if (!suites[selected] && selected!=='all') throw Error('Use unit/workbench/media/flow/video/all/list');
+ const filesByProfile={...suites,...unitGroups};
+ if (!Object.hasOwn(filesByProfile,selected) && selected!=='all') throw Error('Unknown test suite: '+selected);
+ if(Object.hasOwn(unitGroups,selected) && !unitGroups[selected].length) throw Error('Empty unit suite: '+selected);
  // Run one file at a time, with its name printed immediately. Node buffers
  // concurrent files' TAP; a stuck later worker can otherwise look like the
  // last printed file is stalled. Also avoid concurrent Chromium/FFmpeg startup.
@@ -62,9 +78,9 @@ if (selected==='list') {
  let failed=false;
  if(profiles.includes('media')||profiles.includes('video')) requireNative();
  for(const profile of profiles){
-  for(const file of suites[profile]){
+  for(const file of filesByProfile[profile]){
    if(stopped)break;
-   const testEnv={...env,STUDIO_TEST_PROFILE:profile};
+   const testEnv={...env,STUDIO_TEST_PROFILE:Object.hasOwn(unitGroups,profile)?'unit':profile};
    const args=['--test','--test-concurrency=1','--test-timeout=120000'];
    if(profile==='flow'){
     if(file==='flow-browser'){testEnv.FLOW_BROWSER_TEST='1';if(process.env.FLOW_TEST_CHROMIUM)testEnv.FLOW_TEST_CHROMIUM=process.env.FLOW_TEST_CHROMIUM;}
@@ -72,7 +88,7 @@ if (selected==='list') {
     if(file==='e2e'){testEnv.TEST_BROWSER='1';args.push('--test-name-pattern=^Neon High');}
     if(file==='tab-slots'){testEnv.TEST_BROWSER='1';args.push('--test-name-pattern=^临时会话旧正文');}
    }
-   args.push('test/'+file+'.test.mjs');
+   args.push(testFiles.get(file).path);
    const deadline=file==='flow-browser'?600_000:file==='workbench-storyboard-e2e'?480_000:360_000;
    if(!await run(process.execPath,args,testEnv,deadline))failed=true;
   }

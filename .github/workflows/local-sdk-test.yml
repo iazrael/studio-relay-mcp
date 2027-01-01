@@ -1,13 +1,36 @@
-name: Deterministic MCP and workbench contracts
+name: StudioRelay CI
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  test:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mcp: ${{ steps.scope.outputs.mcp }}
+      workbench: ${{ steps.scope.outputs.workbench }}
+      native: ${{ steps.scope.outputs.native }}
+      integration: ${{ steps.scope.outputs.integration }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --experimental-vm-modules --test tools/ci/*.test.mjs
+      - run: node --experimental-vm-modules tools/ci/boundaries.mjs
+      - id: scope
+        run: node tools/ci/impact.mjs
+  mcp-unit:
+    needs: plan
+    if: needs.plan.outputs.mcp == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -17,8 +40,36 @@ jobs:
           node-version: '24'
       - run: npm install --ignore-scripts
       # No Chromium, FFmpeg, production accounts or remote generation.
-      - run: npm test
+      - run: node tools/test-suites.mjs mcp-unit
+  workbench-unit:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      # No Chromium, FFmpeg, production accounts or remote generation.
+      - run: node tools/test-suites.mjs workbench-unit
+  integration:
+    needs: plan
+    if: needs.plan.outputs.integration == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      # No Chromium, FFmpeg, production accounts or remote generation.
+      - run: node tools/test-suites.mjs integration
   workbench-browser:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -32,6 +83,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm run test:workbench
   workbench-media:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -65,6 +118,8 @@ jobs:
           if-no-files-found: ignore
 
   workbench-phase4:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -92,6 +147,8 @@ jobs:
 
 
   workbench-phase5:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -119,6 +176,8 @@ jobs:
           if-no-files-found: ignore
 
   workbench-phase6:
+    needs: plan
+    if: needs.plan.outputs.workbench == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -145,3 +204,53 @@ jobs:
           name: workbench-phase6
           path: ${{ runner.temp }}/workbench-phase6-evidence
           if-no-files-found: warn
+
+  flow-browser:
+    needs: plan
+    if: needs.plan.outputs.mcp == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:flow-browser
+
+  video-release:
+    needs: plan
+    if: needs.plan.outputs.native == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - run: python -m pip install 'Pillow>=10,<14' 'numpy>=2,<3'
+      - run: PYTHONPATH=packages/mcp/tools python -m unittest discover -s packages/mcp/test -p '*_test.py' -v
+      - run: npm run test:video
+
+  required:
+    name: StudioRelay CI gate
+    if: always()
+    needs: [plan, mcp-unit, workbench-unit, integration, workbench-browser, workbench-media, workbench-phase4, workbench-phase5, workbench-phase6, flow-browser, video-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node tools/ci/impact.mjs gate
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
