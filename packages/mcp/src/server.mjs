@@ -1,5 +1,6 @@
 import { isSafeError } from './errors.mjs';
-import { resolve,join } from 'node:path';
+import {join} from 'node:path';
+import {existsSync,realpathSync} from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -187,4 +188,4 @@ export async function start(){
   process.once('SIGTERM',stop);
   return service;
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await start();
+if(process.argv[1]&&existsSync(process.argv[1])&&realpathSync(process.argv[1])===fileURLToPath(import.meta.url))await start();
