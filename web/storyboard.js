@@ -179,6 +179,11 @@ if (MODE === 'sim') {
 // 「编辑此镜」在手机确认成功后会自行收起，selectShot 只需把入口记录让位到表单。
 const phoneMedia = window.matchMedia('(max-width: 767px)');
 let timelineEntry = null;
+let reviewReturn=null;
+function closeMobileReview(){
+  if(!phoneMedia.matches)return;
+  reviewReturn=null;const d=$('shot-review').querySelector('details.sb-review');if(d?.open)d.open=false;
+}
 const timelineOpen = () => !$('timeline').hidden;
 // 编辑镜号：播放镜与编辑镜分开编号，编辑侧标题与状态栏行始终指向编辑镜。
 const editorTitle = document.querySelector('#editor .sb-sec-head .sb-sec-title');
@@ -218,7 +223,7 @@ function syncToggleLabel(open) {
   }
 }
 $('timeline-open').addEventListener('click', () => {
-  if ($('timeline').hidden) { saveTimelineEntry(); timeline.open(); }
+  if ($('timeline').hidden) { closeMobileReview();saveTimelineEntry(); timeline.open(); }
   else timeline.close();
 });
 new MutationObserver(() => {
@@ -620,8 +625,17 @@ function bind() {
     if (timelineOpen()) timeline.selectFromList(button.dataset.rowKey);
     else selectShot(button.dataset.rowKey);
   });
+  $('shot-review').addEventListener('click',event=>{
+    if(!phoneMedia.matches||timelineOpen())return;const summary=event.target.closest('summary');const panel=summary?.parentElement;
+    if(panel?.matches('details.sb-review')&&!panel.open)reviewReturn={key:state.selectedKey,scroll:document.querySelector('.sb-workspace').scrollTop};
+  });
+  $('shot-review').addEventListener('toggle',event=>{
+    const d=event.target;if(!phoneMedia.matches||!d.matches('details.sb-review'))return;
+    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open)d.querySelector('summary')?.scrollIntoView({block:'nearest'});});}
+    else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&document.body.dataset.view==='detail')requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())document.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
+  },true);
   $('back-to-list').addEventListener('click', () => {
-    document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
+    closeMobileReview();document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
   });
   $('editor').addEventListener('submit', onSave);
@@ -681,7 +695,7 @@ async function selectShot(key) {
   if (switched) {
     if (!(await confirmDiscard('切换镜头'))) return; // 取消：选中、版本、输入全部保留
     const hadInput = formDirty();
-    state.selectedKey = key;
+    closeMobileReview();state.selectedKey = key;
     renderAll();
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
     aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
@@ -1234,8 +1248,11 @@ function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
 function canPlan(){return MODE==='real'&&!!state.session&&!readOnlyNow()&&!state.saving&&!state.lastConflict;}
 function canBind(shot){return canPlan()&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate&&!state.disk.doc?.shots.find(s=>s.id===shot.id)?.adoptedCandidate;}
 function syncBinding(){const b=$('bind-source');if(b)b.disabled=!canBind(currentShot());}
+function nextUnbound(){return state.session?.doc.shots.find(s=>!s.source&&canBind(s));}
 function syncPlanningSave(){
-  const b=$('save-plan');b.hidden=!canPlan()||!needPersist()||formDirty();b.disabled=!canPlan();
+  const b=$('save-plan'),dirty=needPersist(),prepare=!dirty&&Boolean(nextUnbound());
+  b.hidden=!canPlan()||formDirty()||(!dirty&&!prepare);b.disabled=!canPlan();
+  b.textContent=prepare?'准备画面':'保存草稿';b.dataset.glyph=prepare?'film':'save';
   $('plan-shots').classList.toggle('btn--primary',b.hidden);
 }
 function syncAddShot(){
@@ -1246,7 +1263,13 @@ function syncAddShot(){
   $('add-shot').hidden=MODE!=='real'||readOnlyNow();
   $('add-shot').disabled=readOnlyNow()||state.saving||!state.assetsReady||!!state.lastConflict||!hasShotSource();
 }
-$('save-plan').onclick=()=>{if(canPlan()&&needPersist()&&!formDirty())void onSave({preventDefault(){}});};
+$('save-plan').onclick=async()=>{
+  if(!canPlan()||formDirty())return;
+  if(needPersist()){void onSave({preventDefault(){}});return;}
+  const next=nextUnbound();if(!next)return;
+  await selectShot(next.id);
+  if(currentShot()?.id===next.id&&canBind(currentShot()))startBinding(currentShot());
+};
 $('plan-shots').onclick=()=>{
   if(!canPlan())return;
   const revision=state.session.revision;

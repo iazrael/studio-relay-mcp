@@ -25,6 +25,9 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   if(await p.locator('#back-to-list').isVisible())await p.locator('#back-to-list').click();await open();
   await snap('planned-list');await p.locator('#save-plan').click();await p.waitForFunction(()=>document.body.textContent.includes('已落盘版本 1'));
   await p.reload();await p.getByText('3 个镜头',{exact:true}).first().waitFor();assert.equal(await p.locator('#shot-list .sb-shot:has-text("待准备")').count(),3);
+  await btn(p,'准备画面').click();await p.locator('#bind-source-dialog').waitFor();
+  assert.equal(await p.locator('#plan-shots').evaluate(b=>b.classList.contains('btn--primary')),false);
+  await btn(p.locator('#bind-source-dialog'),'关闭').click();
   await p.locator('#timeline-open').click();await p.getByRole('button',{name:'草稿预排',exact:true}).click();
   assert.equal(await p.locator('.timeline-play').isDisabled(),true);assert.match(await p.locator('.timeline-note--alert').innerText(),/未绑定画面/);
   assert.equal(await p.locator('.timeline-picture .timeline-clip').count(),3);await snap('timeline-blocked');
@@ -38,8 +41,22 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   const file=fileURLToPath(new URL('../examples/demo/jiangnan-portrait.jpg',import.meta.url));
   const r=await p.request.post(origin+'/api/projects/'+encodeURIComponent(project)+'/assets/import?name=picture.jpg',{headers:{origin,'content-type':'application/octet-stream'},data:await import('node:fs/promises').then(f=>f.readFile(file))});assert.ok(r.ok());
   await p.reload();await p.locator('#shot-list button[data-id]').first().click();
-  await p.locator('#bind-source').click();await p.locator('#bind-source-dialog').getByRole('button',{name:'picture.jpg',exact:true}).click();await p.locator('.planning-binding-preview img').waitFor();await snap('binding');await p.locator('#bind-source-dialog').getByRole('button',{name:'应用画面',exact:true}).click();
+  await p.locator('#bind-source').click();await p.locator('#bind-source-dialog').getByRole('button',{name:'picture.jpg',exact:true}).click();await p.locator('.planning-binding-preview img').waitFor();await p.locator('.planning-binding-preview img').evaluate(img=>img.decode());await snap('binding');
+  await p.setViewportSize({width:320,height:640});
+  const visible=await p.locator('.planning-asset-grid').evaluate(grid=>{
+    const rect=grid.getBoundingClientRect(),card=grid.querySelector('button[data-path="制作/assets/picture.jpg"]').getBoundingClientRect();
+    return card.top>=rect.top&&card.bottom<=rect.bottom+1&&card.bottom<=innerHeight;
+  });
+  assert.equal(visible,true,'320px 至少完整呈现第一行选择卡和文件名');
+  await snap('binding-320');await p.setViewportSize({width:393,height:852});await p.locator('#bind-source-dialog').getByRole('button',{name:'应用画面',exact:true}).click();
   await p.locator('#media img').waitFor();assert.equal(await p.locator('#shot-list .sb-shot:has-text("待准备")').count(),2);
   await p.locator('#save').click();await p.waitForFunction(()=>document.body.textContent.includes('已落盘版本 2'));
   const saved=await p.request.get(origin+'/api/projects/'+encodeURIComponent(project)+'/storyboard-draft').then(r=>r.json());assert.equal(saved.draft.shots[0].source,'assets/picture.jpg');assert.equal(saved.draft.shots[1].source,null);
+  await p.locator('#shot-review summary').click();await p.locator('#shot-review details[open]').waitFor();
+  assert.equal(await p.locator('.sb-monitor').isVisible(),false,'手机审片时仅保留一个监看区域');
+  await p.setViewportSize({width:1440,height:900});assert.equal(await p.locator('.sb-monitor').isVisible(),true,'桌面保留原监看');
+  await p.setViewportSize({width:393,height:852});await p.locator('#shot-review summary').click();assert.equal(await p.locator('.sb-monitor').isVisible(),true);
+  await p.locator('#shot-review summary').click();await p.locator('#back-to-list').click();
+  await p.locator('#shot-list button[data-id]').nth(1).click();assert.equal(await p.locator('.sb-monitor').isVisible(),true,'返回列表/切镜不继承上镜审片布局');
+
 });

@@ -125,15 +125,15 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit}){
     if(found?.kind==='image'){const img=element('img');img.alt='所选画面';img.src=found.url;preview.append(img);}
     else if(found?.kind==='video'){const video=element('video');video.src=found.url;video.controls=true;video.playsInline=true;video.preload='metadata';preview.append(video);}
     else preview.append(element('span','','暂无画面'));
-    for(const button of grid.children)button.setAttribute('aria-pressed',String(button.dataset.path===picker.value));
+    for(const button of grid.children)if(button.dataset.path!==undefined)button.setAttribute('aria-pressed',String(button.dataset.path===picker.value));
   };
   function paintGrid(){
-    grid.replaceChildren();
+    grid.replaceChildren(importButton);
     const term=search.value.trim().toLocaleLowerCase();
     for(const a of [{path:'',name:'待准备',kind:null},...assets().filter(a=>a.path.toLocaleLowerCase().includes(term)).slice(0,48)]){
       const b=action('',()=>{picker.value=a.path;showPreview();});b.dataset.path=a.path;b.classList.add('planning-asset-choice');b.setAttribute('aria-label',a.name);b.title=a.path;
       if(a.kind==='image'){const img=element('img');img.src=a.url;img.loading='lazy';img.alt='';b.append(img);}
-      else {const badge=element('span','planning-asset-type',a.kind==='video'?'▶':'＋');b.append(badge);}
+      else {const badge=element('span','planning-asset-type',a.kind==='video'?'▶':'−');b.append(badge);}
       b.append(element('span','planning-asset-name',a.name));b.setAttribute('aria-pressed',String(a.path===picker.value));grid.append(b);
     }
   }
@@ -148,8 +148,8 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit}){
   };
   picker.onchange=showPreview;
   const file=element('input');file.type='file';file.accept='.png,.jpg,.jpeg,.webp,.mp4,.mov,.webm';file.hidden=true;
-  const importButton=action('导入画面',()=>file.click());
-  body.append(preview,search,grid,list,importButton,file);
+  const importButton=action('',()=>file.click());importButton.classList.add('planning-asset-choice','planning-asset-import');importButton.setAttribute('aria-label','导入画面');importButton.append(element('span','planning-asset-type','＋'),element('span','planning-asset-name','导入画面'));
+  body.append(preview,search,grid,list,file);
   let busy=false;
   const commit=action('应用画面',async()=>{
     if(busy||!canEdit()){status.textContent='当前镜头不可修改。';return;}

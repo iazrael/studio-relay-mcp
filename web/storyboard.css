@@ -665,3 +665,21 @@ body.sb-page .topbar__note { margin-left: auto; }
 .planning-is-preview .planning-actions{display:grid;grid-template-columns:1fr 1fr}
 .planning-is-preview .planning-count{grid-column:1/-1;font-size:14px}
 .planning-is-preview .planning-actions .btn{width:100%;margin:0}
+/* Bind dialog keeps one entire thumbnail row in view on short mobile screens;
+   allow the body (not its grid tracks) to scroll if the keyboard is open. */
+#bind-source-dialog .planning-body{display:flex;flex-direction:column;gap:8px}
+#bind-source-dialog .planning-body>*{flex:none}
+#bind-source-dialog .planning-binding-preview{height:clamp(110px,24dvh,200px);min-height:110px;max-height:200px}
+#bind-source-dialog .planning-binding-preview :is(img,video){max-height:100%;height:100%;min-height:0}
+#bind-source-dialog .planning-asset-grid{min-height:86px;max-height:184px}
+#bind-source-dialog .planning-source-list summary{min-height:44px}
+#bind-source-dialog .planning-asset-import{border-style:dashed;color:var(--accent)}
+@media(max-height:700px){
+ #bind-source-dialog .planning-binding-preview{height:clamp(100px,19dvh,140px);min-height:100px}
+}
+/* Phone review owns the viewport while expanded; desktop keeps split monitors.
+   The timeline uses the original workspace and is never hidden by review. */
+@media(max-width:767px){
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-workspace:has(#shot-review:not([hidden]) details.sb-review[open])>.sb-monitor{display:none}
+}
+.sb-monitor #media.sb-media--planning{background:var(--raised);color:var(--text-3)}
