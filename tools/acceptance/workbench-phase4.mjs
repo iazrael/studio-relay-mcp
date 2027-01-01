@@ -319,7 +319,7 @@ try{
   const saved=await readDraft();assert.equal(saved.draft.shots[1].adoptedCandidate.id,candidate.id);
   const forged=structuredClone(saved.draft);forged.shots[1].source='assets/'+basename(media.red);assert.ok((await request(apiBase+'/storyboard-draft',{baseRevision:revision,doc:forged},'PUT')).status>=400);
   assert.equal((await request(apiBase+'/storyboard-draft',{baseRevision:revision-1,doc:saved.draft},'PUT')).status,409);
-  // An actual different regular file under the same name cannot inherit a 
+  // An actual different regular file under the same name cannot inherit a
   // candidate's accepted bytes, a review, or a current movie's identity.
   const selected=join(projectDir,generatedSource),parked=join(scratch,'candidate-original.mp4');
   renameSync(selected,parked);try{
