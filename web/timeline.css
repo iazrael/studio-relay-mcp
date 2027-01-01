@@ -299,3 +299,7 @@
  .timeline-bar{display:flex;gap:3px;flex-wrap:wrap}
  .timeline-bar::after{display:none}
 }
+@media(max-width:767px){
+ .timeline-bar .timeline-modes .btn{min-width:44px}
+ .timeline-bar .timeline-zoom .btn{min-width:44px}
+}
