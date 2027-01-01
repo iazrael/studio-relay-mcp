@@ -494,3 +494,24 @@ body[data-native-tasks=true] .task-context .sse-chip[data-status=unsupported]::a
 #task-more-content #topbar-note{white-space:normal;max-width:none;width:fit-content;text-align:left}
 #task-more-content #task-origin{white-space:normal;overflow-wrap:anywhere}
 #task-more-content #task-origin:empty{display:none}
+/* A task can be 'in progress' in a historical database while its service is
+   stopped. Keep that fact in the live context; reveal full details on tap. */
+.task-service-state{display:none}
+body[data-native-tasks=true] .task-service-state{
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  min-width:44px;min-height:44px;height:44px;border:0;border-radius:8px;
+  padding:0 3px;font:600 11px/1 var(--font-ui);white-space:nowrap;background:transparent;color:var(--orange);cursor:pointer;
+}
+body[data-native-tasks=true] .task-service-state:active{background:var(--orange-fill)}
+@media(max-width:360px){
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .task-context__scope{font-size:0}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .task-context__scope::after{content:"全局";font-size:12px}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .task-service-state{font-size:0}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .task-service-state::after{content:attr(data-compact);font-size:11px}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .recovery .chip{border-width:6px 1px;gap:1px}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .chip__label::after{content:attr(data-tiny)}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)):has(#sse-status:not([hidden])) .chip__label::after{content:attr(data-narrow)}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .sse-chip .icon{display:none}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count{font-size:0}
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .toolbar__count::after{content:attr(data-compact);font-size:11px}
+}

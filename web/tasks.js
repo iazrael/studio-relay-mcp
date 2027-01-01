@@ -357,16 +357,21 @@ async function loadDetail(id, { silent = false } = {}) {
 /* ── 元信息条：来源与时效 ─────────────────────────────── */
 
 function renderMeta() {
-  const box = $('#meta-text');
-  if (state.tasksStatus === 'loading') { box.textContent = '正在读取任务库…'; return; }
-  if (state.tasksStatus === 'error') { box.textContent = '任务库读取失败，可在下方重试。'; return; }
+  const box = $('#meta-text'),status=$('#task-service-state');
+  const setStatus=(text,full,compact=text)=>{
+    status.hidden=!text;status.textContent=text;status.dataset.compact=compact;
+    status.setAttribute('aria-label',full);status.title=full;
+  };
+  if (state.tasksStatus === 'loading') { box.textContent = '正在读取任务库…';setStatus('读取中',box.textContent);return; }
+  if (state.tasksStatus === 'error') { box.textContent = '任务库读取失败，可在下方重试。';setStatus('读取失败',box.textContent);return; }
   const meta = state.meta;
-  if (!meta) { box.textContent = '—'; return; }
+  if (!meta) { box.textContent = '—';setStatus('状态未知','生成服务状态未知');return; }
   const service = meta.serviceRunning
     ? `生成服务运行中（PID ${meta.servicePid}），数据可能随时变化`
     : '生成服务未运行，页面为历史快照';
   const wal = meta.walBytes > 0 ? ' · 有未合并写入' : '';
   box.textContent = meta.serviceRunning ? '生成服务运行中' : '历史快照 · 生成服务未运行';
+  setStatus(meta.serviceRunning?'':'历史快照',box.textContent,'离线');
   $('#service-diagnostics').textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
 
 }
@@ -388,7 +393,7 @@ function renderRecoveryStrip() {
     chip.setAttribute('aria-label',`${CLASS_LABEL[cls]} ${state.classCounts[cls]}`);
     chip.title=chip.getAttribute('aria-label');
     chip.append(icon(BADGE_ICON[cls]));
-    const label=el('span','chip__label',CLASS_LABEL[cls]);label.dataset.short=cls==='resubmit'?'待确认':CLASS_LABEL[cls];chip.append(label);
+    const label=el('span','chip__label',CLASS_LABEL[cls]);label.dataset.short=cls==='resubmit'?'待确认':CLASS_LABEL[cls];label.dataset.tiny=cls==='review'?'核对':cls==='download'?'下载失败':'待确认';label.dataset.narrow=cls==='review'?'核对':cls==='download'?'下载':'确认';chip.append(label);
     chip.append(el('span', 'chip__count', String(state.classCounts[cls])));
     chip.addEventListener('click', () => {
       setFilter(state.filter === cls ? 'all' : cls);
@@ -572,11 +577,11 @@ function buildTaskRow(task) {
 function renderCount(shown) {
   const box = $('#task-count');
   updateTaskFilterBadge();
-  if (state.tasksStatus !== 'ready') { box.textContent = ''; return; }
+  if (state.tasksStatus !== 'ready') { box.textContent = '';box.dataset.compact='';return; }
   // 服务端模式：matched 是本次查询的真实匹配总数；本地模式：已加载即全部
   const matched = state.serverMode ? state.total : state.tasks.length;
   box.textContent = shown === matched ? `共 ${matched} 个任务` : `显示 ${shown} / ${matched} 个`;
-  box.title=box.textContent;
+  box.title=box.textContent;box.dataset.compact=shown===matched?`共 ${matched}`:`${shown}/${matched}`;
 }
 
 function renderFilterLabels() {
@@ -1221,7 +1226,7 @@ function updateTaskFilterBadge(){
   button.title=count?`任务筛选（${count}项已启用）`:'任务筛选';
   $('#task-filter-clear').disabled=count===0;
 }
-$('#task-filter-toggle').onclick=()=>{taskFilterDialog.showModal();placeSegmentedIndicator(false);};
+$('#task-filter-toggle').onclick=()=>{taskFilterDialog.showModal();placeSegmentedIndicator(false);$('#task-search').focus({preventScroll:true});};
 function flushTaskSearch(){
   clearTimeout(searchTimer);
   if(state.q!==$('#task-search').value){state.q=$('#task-search').value;updateTaskFilterBadge();scheduleList();}
@@ -1229,7 +1234,7 @@ function flushTaskSearch(){
 $('#task-filter-done').onclick=()=>{flushTaskSearch();taskFilterDialog.close();};
 $('#task-filter-clear').onclick=()=>{clearTimeout(searchTimer);clearFilters();updateTaskFilterBadge();};
 taskFilterDialog.addEventListener('close',flushTaskSearch);
-$('#task-more-toggle').onclick=()=>taskMoreDialog.showModal();
+$('#task-more-toggle').onclick=$('#task-service-state').onclick=()=>taskMoreDialog.showModal();
 $('#task-more-close').onclick=()=>taskMoreDialog.close();
 taskMobile.addEventListener('change',syncNativeTaskShell);
 syncNativeTaskShell();

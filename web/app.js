@@ -919,7 +919,7 @@ function updateAssetFilterBadge(){
   $('#asset-filter-clear').disabled=count===0;
 }
 $('#asset-filter-toggle').onclick=()=>{
-  assetFilterDialog.showModal();placeSegmentedIndicator(false);
+  assetFilterDialog.showModal();placeSegmentedIndicator(false);$('#search').focus({preventScroll:true});
 };
 function flushAssetSearch(){
   clearTimeout(searchTimer);

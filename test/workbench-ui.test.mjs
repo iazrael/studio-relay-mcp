@@ -227,6 +227,7 @@ test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛�
     assert.match(await page.locator('#mobile-project-mode').textContent(),/只读/);
     await page.getByRole('button',{name:'搜索与筛选'}).click();
     await page.locator('#asset-filter-dialog[open]').waitFor();
+    assert.equal(await page.locator('#search').evaluate(e=>e===document.activeElement),true);
     for(const sel of ['#back-to-projects','#search','#version','#kind-filter [data-kind="image"]']){
       const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
     }

@@ -187,8 +187,17 @@ test('320px 任务默认两行，异常直接可达，槽位和服务信息可�
   try{
     await gotoTasks();
     assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    const offline=page.getByRole('button',{name:'历史快照 · 生成服务未运行'});
+    assert.ok(await offline.isVisible());
+    const offlineHit=await offline.boundingBox();assert.ok(offlineHit.width>=44&&offlineHit.height>=44);
+    const critical=await page.locator('#recovery-strip button').evaluateAll(chips=>{
+      const parent=chips[0].parentElement.getBoundingClientRect();
+      return chips.map(chip=>{const r=chip.getBoundingClientRect();return {label:chip.getAttribute('aria-label'),fullyVisible:r.left>=parent.left-.5&&r.right<=parent.right+.5,width:r.width,height:r.height};});
+    });
+    assert.equal(critical.length,3);assert.ok(critical.every(c=>c.fullyVisible&&c.width>=44&&c.height>=44),JSON.stringify(critical));
     await page.getByRole('button',{name:'任务筛选'}).click();
     assert.ok(await page.locator('#task-filter-dialog[open]').isVisible());
+    assert.equal(await page.locator('#task-search').evaluate(e=>e===document.activeElement),true);
     await page.locator('#task-search').fill('t-review-proof');
     await page.locator('#state-filter [data-class=review]').click();
     await page.getByRole('button',{name:'完成筛选'}).click();
@@ -200,7 +209,7 @@ test('320px 任务默认两行，异常直接可达，槽位和服务信息可�
     await page.getByRole('button',{name:'清除筛选'}).click();
     await page.getByRole('button',{name:'完成筛选'}).click();
     assert.equal(await page.locator('#task-filter-toggle').evaluate(e=>e===document.activeElement),true);
-    await page.getByRole('button',{name:'更多任务操作'}).click();
+    await offline.click();
     for(const sel of ['#slots-toggle','.task-diagnostics summary','#refresh']){
       const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
     }
