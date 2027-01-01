@@ -777,7 +777,8 @@ body.sb-page .topbar__note { margin-left: auto; }
  .sb-page .topbar__title::before{display:none}
  .sb-nav-more{position:relative;display:block;flex:none}
  .sb-nav-more[hidden]{display:none}
- .sb-nav-more>summary{display:grid;place-items:center;list-style:none;width:44px;height:44px;font-size:22px;font-weight:700;border-radius:9px;cursor:pointer;color:var(--text)}
+ .sb-nav-more>summary{display:grid;place-items:center;list-style:none;width:44px;height:44px;border-radius:9px;cursor:pointer;color:var(--text)}
+ .sb-nav-more>summary>.icon{width:22px;height:22px;fill:currentColor;stroke:none}
  .sb-nav-more>summary::-webkit-details-marker{display:none}
  .sb-nav-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:50;min-width:170px;padding:6px;background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
  .sb-nav-menu .btn{width:100%;justify-content:start}
