@@ -25,6 +25,8 @@ export function buildTimeline({shots = [], captions = [], voice = [], bgm = [], 
 export function createTimeline(root, {select}) {
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', head = 0, scale = 60, error = '', generation = 0;
+  // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
+  const mute = {voice: false, bgm: false};
   // 播放状态：anchor 记录起始游标与单调时钟起点，每帧用实际经过时间换算，不累加步长。
   let playing = false, anchorHead = 0, anchorTime = 0, raf = 0, blocked = '';
   let follow = true, progScroll = 0, dragPointer = null, dragStart = 0;
@@ -63,8 +65,13 @@ export function createTimeline(root, {select}) {
   function syncPlayer() {
     if (root.hidden) return;
     updateTransport();
-    player.sync({model: view || model(), assets, head, playing, mode});
+    player.sync({model: view || model(), assets, head, playing, mode, mute});
   }
+  const setMuted = (key, value) => {
+    mute[key] = value;
+    player.setMuted(key, value); // 立即作用到正在发声的音轨，不等下一帧
+    render();
+  };
   function tick(now) {
     if (!playing) return;
     if (player.waiting()) {
@@ -142,6 +149,8 @@ export function createTimeline(root, {select}) {
     captions:'M3 5h18v14H3z M6 11h4m3 0h4M6 15h11',
     voice:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10a7 7 0 0 0 14 0M12 17v4m-3 0h6',
     bgm:'M9 17V5l11-2v12 M9 17a3 3 0 1 1-3-3h3m11 1a3 3 0 1 1-3-3h3',
+    voiceOff:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10a7 7 0 0 0 14 0M12 17v4m-3 0h6 M4 4l16 16',
+    bgmOff:'M9 17V5l11-2v12 M9 17a3 3 0 1 1-3-3h3m11 1a3 3 0 1 1-3-3h3 M4 4l16 16',
     minus:'M5 12h14', plus:'M5 12h14M12 5v14', close:'M6 9l6 6 6-6',
   };
   const glyph = name => {
@@ -257,6 +266,19 @@ export function createTimeline(root, {select}) {
       b.replaceChildren(node('span', '', label));
       modes.append(b);
     }
+    const muteBox = node('div','timeline-mute');
+    muteBox.setAttribute('role','group');
+    muteBox.setAttribute('aria-label','单轨静音');
+    for (const [key,label,name] of [['voice','配音','静音配音轨'],['bgm','BGM','静音配乐轨']]) {
+      const b = button(name, () => setMuted(key, !mute[key]));
+      b.replaceChildren(glyph(mute[key] ? `${key}Off` : key), node('span','',label));
+      b.dataset.focus = `mute-${key}`;
+      b.setAttribute('aria-pressed',String(mute[key]));
+      b.setAttribute('aria-label',name);
+      b.title = name;
+      b.disabled = !m[key].length; // 没有该音轨时禁用，不提供无效控件
+      muteBox.append(b);
+    }
     const zoom = node('div','timeline-zoom');
     function rescale(value) {
       const offset = head * scale - scroller.scrollLeft;
@@ -286,7 +308,7 @@ export function createTimeline(root, {select}) {
     const collapse = button('收起',close);
     collapse.classList.add('timeline-close');
     collapse.replaceChildren(glyph('close'), node('span', '', '收起'));
-    bar.append(node('strong','','时间轴'),playBtn,time,modes,zoom,collapse);
+    bar.append(node('strong','','时间轴'),playBtn,time,modes,muteBox,zoom,collapse);
     root.append(bar);
     const alertText = error
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
@@ -492,6 +514,12 @@ function createPlayer({onBlocked} = {}) {
   let blocked = false, blockedMsg = '', decodeBroken = false, stalled = false, stallTimer = 0;
   let cur = {seg:null, beyond:false, mode:'original'}; // 最近一帧画面态：供 block 异步落地后立即重绘
   const sound = {voice:null, bgm:null}, audioBroken = {voice:false, bgm:false};
+  const muted = {voice:false, bgm:false}; // 静音镜像：由时间轴传入，重建音轨时沿用，与另一轨互不影响
+  const setMuted = (key, value) => {
+    muted[key] = value;
+    const slot = sound[key];
+    if (slot?.el) slot.el.muted = value;
+  };
   const labelText = (mode, seg, beyond, running) => {
     const modeText = mode === 'draft' ? '草稿预排' : '原稿';
     return beyond
@@ -677,6 +705,7 @@ function createPlayer({onBlocked} = {}) {
         if (live) release(live.el);
         const node = document.createElement('audio');
         node.preload = 'auto';
+        node.muted = muted[key]; // 换素材或收起重开后的新音轨仍沿用静音态
         node.addEventListener('error', () => { if (ticket === gen && sound[key]?.el === node) audioBroken[key] = true; });
         view.root.append(node);
         node.src = item.url;
@@ -734,8 +763,9 @@ function createPlayer({onBlocked} = {}) {
   }
 
   // 每帧调用：换画面、跟字幕、走声音只在这一处；模型与素材不变时不重建媒体节点。
-  function sync({model, assets, head = 0, playing = false, mode = 'original'} = {}) {
+  function sync({model, assets, head = 0, playing = false, mode = 'original', mute} = {}) {
     if (!ensureDom() || !model || !Array.isArray(model.picture)) return;
+    if (mute) { muted.voice = Boolean(mute.voice); muted.bgm = Boolean(mute.bgm); }
     const ticket = gen;
     const sig = model === lastModel ? lastSig : [mode,
       model.picture.map(s => `${segKey(s)}|${s.end}`).join(','),
@@ -800,5 +830,5 @@ function createPlayer({onBlocked} = {}) {
     if (seg) prepareNext(model.picture, segIndex, assets);
   }
 
-  return {sync, reset, waiting: () => stalled};
+  return {sync, reset, setMuted, waiting: () => stalled};
 }

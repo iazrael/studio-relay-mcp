@@ -12,6 +12,11 @@
 .timeline-modes { padding: 3px; border-radius: 8px; background: var(--well); }
 .timeline-modes .btn { border-radius: 6px; padding: 4px 12px; }
 .timeline-modes [aria-pressed=true] { background: var(--surface); color: var(--accent); font-weight: 650; box-shadow: 0 1px 3px #172e501a; }
+/* 单轨静音沿用模式切换的按压语法：图标配斜线 + aria-pressed，缺轨时禁用。 */
+.timeline-mute { display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: var(--well); }
+.timeline-mute .btn { border-radius: 6px; padding: 4px 10px; gap: 6px; }
+.timeline-mute .btn[aria-pressed=true] { background: var(--surface); color: var(--accent); font-weight: 650; box-shadow: 0 1px 3px #172e501a; }
+.timeline-mute .btn:disabled { opacity: .45; }
 .timeline-clock { font: 13px var(--font-mono); color: var(--text-3); white-space: nowrap; }
 .timeline-clock b { color: var(--accent); }
 .timeline-zoom { margin-left: auto; gap: 4px; }
@@ -61,6 +66,7 @@
   .timeline-bar { gap: 4px; flex-wrap: wrap; padding: 6px 8px; }
   .timeline-bar strong, .timeline-zoom input { display:none; }
   .timeline-clock { font-size: 12px; margin-left: auto; }
+  .timeline-mute { order: 1; }
   .timeline-modes .btn { padding: 6px 8px; }
   .timeline-zoom { margin-left: 0; }
   .timeline-close { margin-left: auto; }
