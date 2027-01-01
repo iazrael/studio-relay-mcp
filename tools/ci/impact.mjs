@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 export const jobs = Object.freeze({
-  'mcp-unit':'mcp', 'flow-browser':'mcp', integration:'integration',
+  'mcp-unit':'mcp', 'flow-browser':'flow', integration:'integration',
   'workbench-unit':'workbench', 'workbench-browser':'workbench', 'workbench-media':'workbench',
   'workbench-phase4':'workbench', 'workbench-phase5':'workbench', 'workbench-phase6':'workbench',
   'video-release':'native',
@@ -25,7 +25,8 @@ export function classify(paths) {
     if(commonSource.test(path)) return all();
     if(/^packages\/[^/]+\/(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json)$/.test(path)) return all();
     if(/^packages\/mcp\/tools\/.+\.py$/.test(path) || /^tools\/(?:videokit|overlay_cards|sfx_synth|release)\.py$/.test(path)) {
-      impact.native=impact.workbench=impact.integration=true;
+      // These tools serve both production CLI and timeline export, not the provider browser.
+      impact.native=impact.mcp=impact.workbench=impact.integration=true;
     } else if(/^packages\/mcp\/test\/.+_test\.py$/.test(path) || path==='test/integration/video.test.mjs') {
       impact.native=true;
     } else if(/^packages\/mcp\/test\/(?:double|fixture|start|suite-profile)\.mjs$/.test(path)) {
@@ -33,6 +34,13 @@ export function classify(paths) {
       return all();
     } else if(path.startsWith('packages/mcp/')) {
       impact.mcp=impact.integration=true;
+      // CLI-only tooling never loads Google browser tests; src and test
+      // changes may affect the local fixture provider contract.
+      if(!path.startsWith('packages/mcp/tools/')) impact.flow=true;
+      // The owner is injected through the public runtime port. Its actual
+      // semantics aren't discoverable in static imports of that port.
+      if(/^packages\/mcp\/src\/(?:queue|studio|tab-slots|cdp-download|png-alpha)\.mjs$/.test(path))
+        impact.workbench=true;
     } else if(path.startsWith('packages/workbench/web/')) {
       impact.workbench=true;
     } else if(path.startsWith('packages/workbench/')) {
