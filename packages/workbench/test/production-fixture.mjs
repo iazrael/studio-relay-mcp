@@ -8,9 +8,9 @@ export function fixtureCall(handler,inputs) {
   const output=new Map(), staged=new Map();
   return async (name,args)=>{
     if(name==='job_artifact_read'){
-      const {data,format}=output.get(args.request_id);
+      const {data,format,claimedHash}=output.get(args.request_id);
       const offset=args.offset??0,chunk=data.subarray(offset,offset+1024*1024);
-      return {request_id:args.request_id,sha256:sha(data),format,filename:args.request_id+'.'+format,bytes:data.length,offset,data:chunk.toString('base64'),eof:offset+chunk.length===data.length};
+      return {request_id:args.request_id,sha256:claimedHash,format,filename:args.request_id+'.'+format,bytes:data.length,offset,data:chunk.toString('base64'),eof:offset+chunk.length===data.length};
     }
     if(name==='artifact_stage'){
       const file=args.name??args.sha256+'.'+args.format;
@@ -22,7 +22,7 @@ export function fixtureCall(handler,inputs) {
     const job=await handler(name,args);
     if(job?.status!=='complete'||!job.result?.path)return job;
     const {path,...r}=job.result,data=readFileSync(path),format=r.format??extname(path).slice(1);
-    output.set(job.job_id,{data,format});
+    output.set(job.job_id,{data,format,claimedHash:r.sha256??sha(data)});
     return {...job,result:{...r,format,filename:job.job_id+'.'+format,sha256:r.sha256??sha(data),bytes:r.bytes??data.length}};
   };
 }
