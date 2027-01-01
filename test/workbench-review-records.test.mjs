@@ -102,6 +102,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.evaluate(()=>window.scrollTo(0,0));
   const compactMonitor=await b.boundingBox(),compactTransport=await page.locator('.sb-review__controls').boundingBox();
   const compactPanel=await page.locator('.sb-review').boundingBox();
+  assert.ok((await page.locator('.sb-review>summary').boundingBox()).height>=44);
   assert.ok(compactMonitor.height<=640*.28+1,JSON.stringify(compactMonitor));
   assert.ok(compactTransport.y+compactTransport.height-compactPanel.y<=427,JSON.stringify({compactTransport,compactPanel}));
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);

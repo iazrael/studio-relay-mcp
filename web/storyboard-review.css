@@ -1,5 +1,5 @@
 .sb-review{margin:12px 0;border:1px solid var(--hairline,#dce5f0);border-radius:12px;overflow:hidden}
-.sb-review>summary{padding:13px;cursor:pointer;font-weight:650}
+.sb-review>summary{padding:13px;min-height:44px;cursor:pointer;font-weight:650}
 .sb-review__body{padding:12px;display:grid;gap:12px;min-width:0}
 .sb-review__pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .sb-review__card{min-width:0;display:grid;gap:6px}
