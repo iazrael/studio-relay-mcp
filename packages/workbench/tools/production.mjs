@@ -355,15 +355,19 @@ const seconds=ms=>ms===undefined?'':(ms/1000).toFixed(1);
 export async function ledger(input,call,ownedIds) {
   const {episode}=manifest.parse(input),prefix=episode+'-';
   const rows=[],seen=new Set();
-  for(let offset=0;;) {
+  const add=async id=>{
+    if(!id.startsWith(prefix)||seen.has(id)) return;
+    seen.add(id);
+    const {job}=await call('job_detail',{request_id:id});
+    if(!job && ownedIds) return; // persisted intent without a remote task
+    if(job?.id!==id) throw new Error('驱动台账已变化，请重新查询。');
+    rows.push(job);
+  };
+  if(ownedIds) {
+    for(const id of ownedIds) await add(id);
+  } else for(let offset=0;;) {
     const page=await call('job_list',{q:prefix,limit:100,offset});
-    for(const item of page.tasks) {
-      if(!item.id.startsWith(prefix) || (ownedIds && !ownedIds.has(item.id)) || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const {job}=await call('job_detail',{request_id:item.id});
-      if(job?.id!==item.id) throw new Error('驱动台账已变化，请重新查询。');
-      rows.push(job);
-    }
+    for(const item of page.tasks) await add(item.id);
     offset+=page.tasks.length;
     if(!page.tasks.length || offset>=page.total) break;
   }
@@ -404,8 +408,9 @@ function workspaceScope(plan,dir,mode) {
   if(readdirSync(root,{withFileTypes:true}).filter(p=>p.isDirectory() && Number(/^第([0-9]+)期-/.exec(p.name)?.[1])===Number(number)).length!==1)
     throw Error('工作区有相同期号，请先核对目录');
   const expected=ws.id+'_ep'+number;
-  if(new RegExp('^'+expected+'(?:r[0-9]+)?$').test(plan.episode)) return;
-  if(!new RegExp('^ep'+number+'(?:r[0-9]+)?$').test(plan.episode)) throw Error('本期任务编号应为 '+expected);
+  const scoped=new RegExp('^'+expected+'(?:r[0-9]+)?$').test(plan.episode);
+  if(scoped && mode!=='ledger') return;
+  if(!scoped && !new RegExp('^ep'+number+'(?:r[0-9]+)?$').test(plan.episode)) throw Error('本期任务编号应为 '+expected);
   const {steps,videos}=compile(plan,false),ids=new Set();
   function receipted(folder,id) {
     const file=join(dir,folder,id+'.json');
@@ -414,8 +419,20 @@ function workspaceScope(plan,dir,mode) {
     if((folder==='jobs' ? receipt.args?.request_id : receipt.request_id)!==id) return false;
     ids.add(id);return true;
   }
+  if(mode==='ledger'){
+    // Include old attempts no longer in the current plan, but never enumerate the shared MCP by prefix.
+    for(const folder of ['jobs','jobs/studio']){
+      const path=join(dir,folder);
+      if(!existsSync(path) || realpathSync(path)!==join(realpathSync(dir),folder)) continue;
+      for(const file of readdirSync(path,{withFileTypes:true})){
+        if(!file.isFile() || !file.name.startsWith(plan.episode+'-') || !file.name.endsWith('.json')) continue;
+        receipted(folder,file.name.slice(0,-5));
+      }
+    }
+    return ids;
+  }
   for(const step of steps){
-    if(!receipted('jobs/studio',step.request_id) && mode!=='status' && mode!=='ledger')
+    if(!receipted('jobs/studio',step.request_id) && mode!=='status')
       throw Error('旧任务缺少本期原号凭证，新任务须使用 '+expected);
   }
   for(const id of videos?.map(v=>v.video_id) ?? steps.map(s=>s.video_id).filter(Boolean)){

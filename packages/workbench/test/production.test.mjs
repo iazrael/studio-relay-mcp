@@ -194,6 +194,10 @@ test('ledger 只读汇总本期原号，按工具对账并保留服务端脱敏�
   const text=await ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},wire.call.bind(wire));
   assert.match(text,/共 3 个原号/);
   assert.doesNotMatch(text,/ep04-/);
+  const exact=await ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},
+    (name,args)=>{assert.equal(name,'job_detail');return wire.call(name,args);},new Set(['ep03-tts-voice-a01','ep03-draw-unsubmitted']));
+  assert.match(exact,/共 1 个原号/);
+  assert.doesNotMatch(exact,/ep03-draw-/);
   assert.match(text,new RegExp(`${local.replaceAll('.','\\.')} \\| 33\\.0 \\|`));
   assert.match(text,/\.studio\/debug\/shot\.png\\\|x 换行/);
   assert.match(text,/\| draw \| 1 \| 1 \| 0 \| 1 \| 0 \| 33\.0 \|/);
