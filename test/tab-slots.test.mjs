@@ -635,3 +635,74 @@ test('生图延迟保存但上一张图已变，具名页不能释放',async t=>
   assert.equal(db.tabs().find(row=>row.job_id==='card').phase,'unknown');
   assert.equal(browser.pages().includes(page),true);
 });
+
+test('多轮生图自动保存时上一轮被虚拟滚动卸载，verifyDrawSave 自动滚入视口挂载后正常生成与恢复',async t=>{
+  const {draw,origin}=savedDrawConfig();
+  const selector='ms-chat-turn.user-turn .turn-content ms-text-chunk';
+  let mountedFirst=true;
+  let secondSaved=false;
+  let stallSecond=false;
+  const {run,queue,browser}=await fixture(t,{...config,draw:{...draw,users:selector,timeoutMs:400}});
+  const origNewPage=browser.newPage.bind(browser);
+  browser.newPage=()=>{
+    const page=origNewPage();
+    const origLocator=page.locator.bind(page);
+    page.locator=sel=>{
+      if(sel===config.draw.run) {
+        const btn=origLocator(sel);
+        const origClick=btn.click.bind(btn);
+        btn.click=async opts=>{
+          const res=await origClick(opts);
+          if(origLocator(config.draw.users).count()>=2) {
+            secondSaved=true;
+            mountedFirst=false;
+          }
+          return res;
+        };
+        return btn;
+      }
+      if(sel===config.draw.results && stallSecond) {
+        const base=origLocator(sel);
+        return {
+          filter(){return this;},
+          count:async()=>Math.min(1,await base.count()),
+          nth:i=>base.nth(i),
+        };
+      }
+      if(sel==='ms-chat-turn.user-turn:is(.text-chunk-host,:has(.turn-content ms-text-chunk))') {
+        const base=origLocator(config.draw.users);
+        return {
+          count:()=>base.count(),
+          nth:idx=>{
+            const turn=base.nth(idx);
+            return {
+              scrollIntoViewIfNeeded:async()=>{ if(idx===0) mountedFirst=true; },
+              locator:()=>({
+                filter:()=>({
+                  count:async()=>await turn.count(),
+                  innerText:async opts=>(idx===0 && !mountedFirst) ? '' : await turn.innerText(opts),
+                  evaluate:(fn,arg)=>turn.evaluate(fn,arg),
+                }),
+              }),
+            };
+          },
+        };
+      }
+      return origLocator(sel);
+    };
+    const origUrl=page.url.bind(page);
+    page.url=()=>secondSaved ? origin+'b'.repeat(33) : origUrl();
+    return page;
+  };
+  assert.equal((await run('draw','turn1','multi')).status,'complete');
+  stallSecond=true;
+  assert.equal((await run('draw','turn2','multi')).status,'uncertain');
+  stallSecond=false;
+  mountedFirst=false;
+  const rec=await queue.reconcileStudio('turn2');
+  assert.equal(mountedFirst,true,'应自动滚动挂载首轮再核对提示词');
+  assert.match(rec.fingerprint,/^[0-9a-f]{64}$/);
+  await queue.reconcileStudio('turn2',rec.fingerprint);
+  await queue.worker;
+  assert.equal(queue.status('turn2').status,'complete',queue.status('turn2').error);
+});

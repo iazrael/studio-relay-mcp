@@ -87,6 +87,7 @@ function userTurns(page,r) {
   const turns=shells ? page.locator('ms-chat-turn.user-turn:is(.text-chunk-host,:has(.turn-content ms-text-chunk))') : visible(page,r.users);
   return {
     count:()=>turns.count(),
+    shell:index=>turns.nth(index),
     nth:index=>{
       const loc=shells ? visible(turns.nth(index),'.turn-content ms-text-chunk') : turns.nth(index);
       return new Proxy(loc,{get(target,key){
@@ -517,7 +518,9 @@ async function saveBeforeDeadline(download,tmp,timeout,signal,cleanup) {
 }
 
 async function imageProof(result,r) {
-  const image=await one(result,r.imageViewer?.image ?? 'img');
+  const imgSel=r.imageViewer?.image ?? 'img';
+  await mountTurn(result,async()=>(await visible(result,imgSel).count())===1);
+  const image=await one(result,imgSel);
   const key=await image.evaluate(async el=>{
     const src=el.currentSrc || el.src;
     if (!/^data:image\/|^blob:/.test(src ?? '')) return null;
@@ -532,12 +535,34 @@ async function imageProof(result,r) {
   return key;
 }
 
-async function verifyDrawSave(page,r,previous,prior,count) {
+async function mountTurn(shell,ready) {
+  if(typeof shell?.scrollIntoViewIfNeeded!=='function' || await ready()) return;
+  await shell.scrollIntoViewIfNeeded({timeout:TIME}).catch(()=>{});
+  const deadline=Date.now()+2500;
+  while(Date.now()<deadline && !await ready()) await sleep(100);
+}
+
+async function userPromptReady(loc) {
+  try { return (await loc.count())===1 && norm(await text(loc)).length>0; }
+  catch { return false; }
+}
+
+async function verifyDrawSave(page,r,previous,prior,count,{allowPendingResult=false}={}) {
   const users=userTurns(page,r),results=visible(page,r.results);
-  if(!count || prior.resultIndex!==count-1 || await users.count()!==count+1 ||
-    await results.count()!==count+1 || norm(await text(users.nth(count-1)))!==norm(JSON.parse(previous.args).prompt) ||
-    await imageProof(results.nth(count-1),r)!==prior.imageKey)
+  const uc=await users.count(),rc=await results.count();
+  const validResults=rc===count+1 || (allowPendingResult && rc===count);
+  if(!count || prior.resultIndex!==count-1 || uc!==count+1 || !validResults)
     throw new Error('原对话历史与已确认轮次不一致。');
+  const prevUser=users.nth(count-1);
+  await mountTurn(users.shell(count-1),()=>userPromptReady(prevUser));
+  if((await prevUser.count())!==1 || norm(await text(prevUser))!==norm(JSON.parse(previous.args).prompt))
+    throw new Error('原对话历史与已确认轮次不一致。');
+  const prevTurn=results.nth(count-1),imgSel=r.imageViewer?.image ?? 'img';
+  await mountTurn(prevTurn,async()=>(await visible(prevTurn,imgSel).count())===1);
+  if(await imageProof(prevTurn,r)!==prior.imageKey)
+    throw new Error('原对话历史与已确认轮次不一致。');
+  if(rc>count) await mountTurn(results.nth(count),async()=>(await visible(results.nth(count),imgSel).count())===1);
+  else await mountTurn(users.shell(count),()=>userPromptReady(users.nth(count)));
 }
 
 async function imageViewer(page,result,r,action) {
@@ -833,6 +858,8 @@ export class Studio {
       if(receipts.length!==proof.resultIndex+1) changed();
       for(const [index,receipt] of receipts.slice(0,-1).entries()) {
         const user=users.nth(index),turn=results.nth(index);
+        await mountTurn(users.shell(index),()=>userPromptReady(user));
+        await mountTurn(turn,async()=>(await visible(turn,r.imageViewer?.image ?? 'img').count())===1);
         const prompts=await user.count(),images=await visible(turn,r.imageViewer?.image ?? 'img').count();
         if(prompts>1 || images>1 || (prompts && norm(await text(user))!==norm(JSON.parse(receipt.args).prompt)) ||
           (images && await imageProof(turn,r)!==JSON.parse(receipt.result).browserResult.imageKey)) changed();
@@ -849,7 +876,9 @@ export class Studio {
     if(isAudio(job.kind)) {
       if(draft!==norm(args.prompt) || (await audioProof(result))?.key!==proof.audioKey) changed();
     } else {
-      if(draft || await users.count()!==proof.resultIndex+1 || norm(await text(users.nth(proof.resultIndex)))!==norm(args.prompt)) changed();
+      const lastUser=users.nth(proof.resultIndex);
+      await mountTurn(users.shell(proof.resultIndex),()=>userPromptReady(lastUser));
+      if(draft || await users.count()!==proof.resultIndex+1 || norm(await text(lastUser))!==norm(args.prompt)) changed();
       if(job.kind==='draw' ? await imageProof(result,r)!==proof.imageKey
         : norm(await text(r.output ? await one(result,r.output) : result))!==answer) changed();
     }
@@ -962,8 +991,10 @@ export class Studio {
       }
     } else {
       const users=userTurns(page,r);
+      const userTurn=users.nth(browserResult.resultIndex);
+      await mountTurn(users.shell(browserResult.resultIndex),()=>userPromptReady(userTurn));
       if (await users.count()!==browserResult.resultIndex+1 || await results.count()!==browserResult.resultIndex+1
-        || norm(await text(users.nth(browserResult.resultIndex)))!==norm(args.prompt)) {
+        || norm(await text(userTurn))!==norm(args.prompt)) {
         throw new Error('原对话的图片归属已变化，无法安全补下载。');
       }
       if (await imageProof(result,r)!==browserResult.imageKey) throw new Error('本轮图片内容已变化，无法安全补下载。');
@@ -1104,6 +1135,7 @@ export class Studio {
         throw new Error('音频标签页已被改动，无法安全接续。');
       }
     } else if (prior) {
+      if (beforeUser>=1) await mountTurn(users.shell(beforeUser-1),()=>userPromptReady(users.nth(beforeUser-1)));
       if (beforeUser<1 || beforeUser!==beforeResult || (prior.resultIndex!==undefined && beforeUser!==prior.resultIndex+1)
         || norm(await text(users.nth(beforeUser-1)))!==previousPrompt) throw new Error('原对话历史与已确认轮次不一致。');
     } else if (beforeUser || beforeResult) {
@@ -1256,7 +1288,7 @@ export class Studio {
         if ((prior || audio) && current!==submissionUrl) {
           if(submissionUrl!==r.newUrl || !savedDraw(job,prior,r,row,current))
             throw new Error('生成期间发生了会话跳转。');
-          await verifyDrawSave(page,r,previous,prior,beforeResult);
+          await verifyDrawSave(page,r,previous,prior,beforeResult,{allowPendingResult:true});
           submissionUrl=current;
         }
         const uc=users ? await users.count() : 0;
