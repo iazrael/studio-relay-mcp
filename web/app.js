@@ -445,6 +445,12 @@ function selectProject(id, { initial = false } = {}) {
 function updateStoryboardLink() {
   const link = $('#storyboard-link');
   if (!link) return;
+  const ai = document.documentElement.hasAttribute('data-cloudcli') && document.querySelector('a[href="/ai.html"], #live-ai-link');
+  if (ai) {
+    ai.id = 'live-ai-link';
+    ai.hidden = !state.projectId;
+    ai.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}#suggestions`;
+  }
   if (!state.projectId) { link.hidden = true; return; }
   link.hidden = false;
   link.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}`;

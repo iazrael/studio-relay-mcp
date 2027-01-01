@@ -1,5 +1,4 @@
-// AI 建议面板（第四批 4AI1 隔离演示）。仅由 storyboard.js 在 ?project=…&ai=1 时动态导入：
-// 针对当前选中镜头走第三批模拟服务（/api/ai/*，同 ai.html 演示同一套校验与状态机），
+// 分镜建议面板。真实模式由工作台服务端配置，演示页复用同一套校验。
 // 三条建议带差异展示。「带入编辑区」是显式操作：先重核建议仍 ready（服务端按磁盘最新
 // 镜头重算版本，变化/加锁即 stale），再核对选中镜头、锁与表单脏输入，最后经分镜编辑器
 // 的命令通道（applyCommand）写入内存会话——可撤回、不落盘；保存仍靠编辑器「保存修改」
@@ -25,7 +24,21 @@ async function api(path, body) {
   return response.json();
 }
 
-export async function initAiPanel(bridge, projectDir) {
+export async function initAiPanel(bridge, projectDir, live = false) {
+  if (live) {
+    const panel = $('ai-panel');
+    panel.setAttribute('aria-label', 'AI 建议');
+    panel.querySelector('h2').textContent = 'AI 建议';
+    panel.querySelector('.sb-badge').textContent = 'GLM-5.3-Flash · 消耗额度';
+    $('ai-hint').textContent = '按已保存的镜头生成三条建议。' + (bridge.readonly() ? '当前只读，可比较和复制。' : '带入后需手动保存。');
+    $('ai-send').textContent = '发送给 GLM';
+    $('ai-confirm-label').after($('ai-send'));
+    $('ai-send').hidden = true;
+    $('ai-confirm-label').lastChild.textContent = ' 确认消耗额度。ZCode 可直接执行命令和读写文件（bypassPermissions）。';
+    $('ai-status').textContent = '等待核对发送内容';
+    $('ai-sim-box').hidden = true;
+  }
+  const unknown = live ? '发送结果未确认，请在 CloudCLI 核对原单，避免重复发送。' : '发送结果未确认，无法核对编号；请停止并重启演示后再试。';
   let caps = null, shot = null, job = null, timer, busy = false, preparedIntent, locked = false;
   let revision = 0, preference = null, uncertain = false, needsShot = true, sentShotId = null;
   let sentRevision = null; // 发送时的本地编辑会话版本：带入前必须相等，过期或重读后旧建议不可复用
@@ -34,6 +47,7 @@ export async function initAiPanel(bridge, projectDir) {
   const current = (ticket, id) => ticket === revision && (id === undefined || job?.id === id);
   function invalidate() {
     preparedIntent = undefined;
+    if (live) $('ai-send').hidden = true;
     $('ai-context').hidden = true; $('ai-confirm-label').hidden = true;
     $('ai-confirmed').checked = false; $('ai-send').disabled = true;
   }
@@ -45,12 +59,12 @@ export async function initAiPanel(bridge, projectDir) {
       return false;
     }
     try {
-      const fresh = await api(`demo-shot?project=${encodeURIComponent(projectDir)}&shot=${encodeURIComponent(shotId)}`);
+      const fresh = await api(`${live ? 'shot' : 'demo-shot'}?project=${encodeURIComponent(projectDir)}&shot=${encodeURIComponent(shotId)}`);
       if (!current(ticket)) return false;
       shot = fresh; needsShot = false;
       $('ai-shot').hidden = false;
       $('ai-shot').textContent =
-        `镜头 ${shotId}（只发送别名与版本，不发送工程路径）\n` +
+        `镜头 ${shotId}（磁盘快照）\n` +
         `提示词：${shot.prompt || '（空）'}\n旁白：${shot.narration || '（空）'}\n` +
         `约束：${shot.constraints.length ? shot.constraints.join('、') : '（无）'}\n` +
         `参考版本：${shot.referenceVersions.join('、') || '（无）'}\n镜头版本：${shot.baseVersion}`;
@@ -75,24 +89,29 @@ export async function initAiPanel(bridge, projectDir) {
         option.textContent = `${c.provider} / ${c.model} / ${c.effort}`;
         $('ai-combination').append(option);
       }
-      if (!caps.enabled) panelMessage('模拟服务不可用，未开放 AI 调用。');
-    } catch { panelMessage('模拟服务未启用。请使用隔离演示命令启动。'); }
+      if (!caps.enabled) panelMessage(live ? '额度暂停，请核对 CloudCLI。' : '模拟服务不可用，未开放 AI 调用。');
+    } catch (error) { panelMessage(live ? error.reason || 'CloudCLI 暂不可用，请刷新页面。' : '模拟服务未启用。请使用隔离演示命令启动。'); return; }
     await reloadShot(nextRevision());
   }
   $('ai-prepare').onclick = async () => {
-    if (busy) { panelMessage('正在发送模拟请求，请稍候。'); return; } // 在途作废回执会把 busy 卡死，先挡下
-    if (uncertain) { panelMessage('发送结果未确认，无法核对编号；请停止并重启演示后再试。'); return; }
+    if (busy) { panelMessage(live ? '正在发送给 GLM，请稍候。' : '正在发送模拟请求，请稍候。'); return; } // 在途作废回执会把 busy 卡死，先挡下
+    if (uncertain) { panelMessage(unknown); return; }
     const ticket = nextRevision();
     if (!await reloadShot(ticket)) return;
     if (!current(ticket)) return;
-    if (locked || !shot || !caps?.enabled) { panelMessage('模拟服务不可用或上一次请求未结束，请核对状态。'); return; }
+    if (locked || !shot || !caps?.enabled) { panelMessage('服务不可用或上一次请求未结束，请核对状态。'); return; }
     const intent = $('ai-intent').value.trim();
     if (!intent) { panelMessage('请填写意图。'); return; }
     if (shot.locked) { panelMessage('该镜头已锁定，AI 建议不可用；请先显式解锁。'); return; }
-    if (bridge.readonly()) { panelMessage('当前分镜只读，AI 建议已停用。'); return; }
+    if (!live && bridge.readonly()) { panelMessage('当前分镜只读，AI 建议已停用。'); return; }
+    if (live && bridge.shotLocked()) { panelMessage('镜头已锁定。'); return; }
     preparedIntent = intent;
+    if (live) {
+      $('ai-send').hidden = false;
+      panelMessage('请核对镜头与发送内容。');
+    }
     $('ai-context').textContent =
-      `发送前核对（关联号与临时镜头号由服务端生成；工程路径与真实编号不发送）\n` +
+      (live ? 'CloudCLI 使用工作台目录，提示词中使用临时镜头编号。\n' : '发送前核对（关联号与临时镜头号由服务端生成；工程路径与真实编号不发送）\n') +
       `镜头：${bridge.selectedShotId()}\n意图：${preparedIntent}\n提示词：${shot.prompt}\n` +
       `旁白：${shot.narration}\n约束：${shot.constraints.join('、') || '（无）'}\n镜头版本：${shot.baseVersion}`;
     $('ai-context').hidden = false; $('ai-confirm-label').hidden = false;
@@ -113,7 +132,7 @@ export async function initAiPanel(bridge, projectDir) {
     const ticket = nextRevision(); busy = true; locked = true; job = null; preference = null;
     sentShotId = selected; sentRevision = bridge.sessionRevision();
     invalidate(); $('ai-suggestions').replaceChildren(); $('ai-actions').hidden = true;
-    panelMessage('正在发送模拟请求');
+    panelMessage(live ? '正在发送给 GLM，请稍候。' : '正在发送模拟请求');
     try {
       const result = await api('suggestions', input);
       busy = false; job = result; // 与 catch 同序：回执被在途 prepare 作废时也复位 busy，不卡死面板
@@ -128,23 +147,24 @@ export async function initAiPanel(bridge, projectDir) {
           if (await reloadShot(ticket) && current(ticket)) panelMessage('镜头已变化，原版本已过期，请核对新版后重新确认。');
         } else if (error.status === 503) {
           caps.enabled = false; caps.quotaState = 'unknown'; locked = true;
-          panelMessage('模拟服务拒绝派发，已暂停；请重启演示并核对状态。');
+          panelMessage(live ? '服务拒绝派发，请核对 CloudCLI。' : '模拟服务拒绝派发，已暂停；请重启演示并核对状态。');
         } else panelMessage(`请求被拒绝（${error.status}），请检查输入后重新确认。`);
       } else {
         uncertain = true; locked = true;
-        panelMessage('发送结果未确认，无法核对编号；请停止并重启演示后再试。');
+        panelMessage(unknown);
       }
     }
   };
   async function render(data, id, ticket) {
     if (!current(ticket, id)) return;
-    panelMessage(caps?.quotaState === 'exhausted' ? '额度暂停，禁止继续派发' : states[data.state] || '状态未知，请人工核对');
+    panelMessage(caps?.quotaState === 'exhausted' ? '额度暂停，禁止继续派发' : live && data.state === 'running' ? 'GLM 正在生成建议…' : states[data.state] || '状态未知，请人工核对');
     locked = caps?.quotaState === 'exhausted' || ['pending', 'running', 'paused_quota', 'needs_review', 'waiting_approval'].includes(data.state);
     if (data.state === 'paused_quota') { caps.enabled = false; caps.quotaState = 'exhausted'; invalidate(); }
     if (data.state !== 'ready') preference = null;
     $('ai-actions').hidden = !['running', 'ready', 'paused_quota'].includes(data.state);
     $('ai-abort').hidden = !['running', 'paused_quota'].includes(data.state);
-    $('ai-bring').hidden = data.state !== 'ready';
+    $('ai-bring').hidden = data.state !== 'ready' || (live && bridge.readonly());
+    if (live) $('ai-reject').hidden = data.state !== 'ready';
     $('ai-bring').disabled = !(data.state === 'ready' && preference?.jobId === id);
     $('ai-suggestions').replaceChildren();
     if (data.state === 'stale') {
@@ -164,6 +184,18 @@ export async function initAiPanel(bridge, projectDir) {
         card.append(p);
       }
       const count = document.createElement('p'); count.textContent = `日后预计生成 ${item.generationCount} 次，本次生成 0 次`; card.append(count);
+      if (live) {
+        count.textContent = '预计后续媒体生成 ' + item.generationCount + ' 次';
+        const copy = document.createElement('button');
+        copy.className = 'btn ui-press'; copy.textContent = '复制建议';
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(item.diff.map(d => d.after).join('\n'));
+            panelMessage('已复制建议。');
+          } catch { panelMessage('无法访问剪贴板，请选中文字复制。'); }
+        };
+        card.append(copy);
+      }
       const button = document.createElement('button'); button.className = 'btn ui-press'; button.textContent = selected ? '已标记偏好' : '标记偏好';
       button.setAttribute('aria-pressed', String(selected));
       button.onclick = async () => {
@@ -173,21 +205,21 @@ export async function initAiPanel(bridge, projectDir) {
           if (!current(check, id)) return;
           if (result.state === 'ready' && result.suggestions.some(s => s.id === item.id)) preference = { jobId: id, itemId: item.id };
           await render(result, id, check);
-          if (current(check, id) && result.state === 'ready') panelMessage(`已标记建议 ${item.id} 为偏好；未写入草稿。请点击「带入编辑区」。`);
+          if (current(check, id) && result.state === 'ready') panelMessage(`已标记建议 ${item.id} 为偏好；未写入草稿。${live && bridge.readonly() ? '可复制建议。' : '请点击「带入编辑区」。'}`);
         } catch { if (current(check, id)) { $('ai-suggestions').replaceChildren(); panelMessage('连接中断，无法核对建议；请重新核对状态。'); } }
       };
       card.append(button); $('ai-suggestions').append(card);
     }
   }
   async function refresh() {
-    if (busy && !job) { panelMessage('正在发送模拟请求，请稍候。'); return; }
+    if (busy && !job) { panelMessage(live ? '正在发送给 GLM，请稍候。' : '正在发送模拟请求，请稍候。'); return; }
     const ticket = nextRevision(), id = job?.id;
-    if (!id) { panelMessage(uncertain ? '发送结果未确认，无法核对编号；请停止并重启演示后再试。' : '暂无请求。'); return; }
+    if (!id) { panelMessage(uncertain ? unknown : '暂无请求。'); return; }
     try {
       const data = await api('suggestions/' + id);
       if (!current(ticket, id)) return;
       await render(data, id, ticket);
-      if (current(ticket, id) && data.state === 'running') timer = setTimeout(refresh, 400);
+      if (current(ticket, id) && data.state === 'running') timer = setTimeout(refresh, live ? 1500 : 400);
     } catch { if (current(ticket, id)) { $('ai-suggestions').replaceChildren(); panelMessage('连接中断，请重新核对原单；不会自动重发。'); } }
   }
   $('ai-refresh').onclick = refresh;
@@ -249,7 +281,7 @@ export async function initAiPanel(bridge, projectDir) {
       const result = await bridge.applySuggestionFields(sentShotId, suggestion.diff.map(diff => ({ field: diff.field, before: diff.before, value: diff.after })));
       if (result.ok) {
         panelMessage(`已把建议 ${marked.itemId} 带入编辑区（仅内存，未保存）。请核对后手动「保存修改」落盘，或用状态栏撤回。`);
-        bridge.announce(`AI 建议 ${marked.itemId} 已带入分镜 ${sentShotId}（模拟建议，未保存；点「保存修改」落盘）。`);
+        bridge.announce(`AI 建议 ${marked.itemId} 已带入分镜 ${sentShotId}（未保存，点「保存修改」落盘）。`);
       } else panelMessage(`带入被拒绝：${result.error}`);
     } catch { if (current(ticket, id)) panelMessage('连接中断，无法核对建议；未带入，请重新核对状态。'); }
   };

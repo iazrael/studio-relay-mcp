@@ -89,6 +89,7 @@ const MODE = requestedProject && requestedProject.trim() ? 'real' : 'sim';
 const PROJECT_ID = MODE === 'real' ? requestedProject.trim() : null;
 const DRAFT_URL = MODE === 'real' ? `/api/projects/${encodeURIComponent(PROJECT_ID)}/storyboard-draft` : null;
 // AI 建议面板（4AI1）只在真实模式 + 显式 ?ai=1 时加载；正常分镜页不带该参数，行为不变。
+const LIVE_AI = MODE === 'real' && document.documentElement.hasAttribute('data-cloudcli');
 const AI_DEMO = MODE === 'real' && new URLSearchParams(window.location.search).get('ai') === '1';
 
 class ApiError extends Error {
@@ -437,7 +438,7 @@ async function initReal() {
   const ticket = resetTimelineData();
   void loadAssets(ticket);
   void loadTimeline(ticket);
-  if (AI_DEMO) void initAiDemo();
+  if (LIVE_AI || AI_DEMO) void initAi();
 }
 
 let timelineDataEpoch = 0;
@@ -456,7 +457,7 @@ async function loadTimeline(ticket) {
   } catch { if (ticket === timelineDataEpoch) timeline.setError('时间轴数据读取失败，请重读页面。'); }
 }
 
-// ── AI 演示面板（4AI1）：正常模式不加载，不改既有行为 ────
+// ── AI 建议面板（本机 CloudCLI 或模拟演示） ────
 // 面板只通过 bridge 访问分镜编辑器：选中镜头、锁、脏输入确认、命令通道与状态栏。
 // applySuggestionFields 是「带入」的唯一入口：逐条走 applyCommand（edit），与手动
 // 保存共用版本推进与撤回历史；任何守护不满足都不改会话。
@@ -512,15 +513,23 @@ function aiBridge() {
     },
   };
 }
-async function initAiDemo() {
+async function initAi() {
   $('ai-panel').hidden = false;
-  $('top-note').textContent = 'AI 模拟演示 · 无真实上游 · 建议不自动写入';
-  $('memory-note').textContent += ' AI 建议面板是隔离演示：仅使用模拟上游与模拟镜头核对，建议需手动带入与手动保存，不会自动写入草稿。';
+  if (!LIVE_AI) $('top-note').textContent = 'AI 模拟演示 · 无真实上游 · 建议不自动写入';
+  if (!LIVE_AI) $('memory-note').textContent += ' AI 建议面板是隔离演示：仅使用模拟上游与模拟镜头核对，建议需手动带入与手动保存，不会自动写入草稿。';
   try {
     const { initAiPanel } = await import('./storyboard-ai.js');
-    await initAiPanel(aiBridge(), PROJECT_ID);
+    const ready = initAiPanel(aiBridge(), PROJECT_ID, LIVE_AI);
+    if (LIVE_AI && location.hash === '#suggestions') {
+      if (matchMedia('(max-width: 767px)').matches) document.body.dataset.view = 'detail';
+      $('ai-intent').focus({preventScroll:true});
+      const scroller = document.querySelector(matchMedia('(max-width: 999px)').matches
+        ? '.sb-workspace' : '.sb-detail__scroll');
+      scroller.scrollTop += $('ai-panel').getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    }
+    await ready;
   } catch (error) {
-    announce(`AI 演示面板载入失败：${error.message}`, true);
+    announce(`AI 面板载入失败：${error.message}`, true);
   }
 }
 

@@ -14,6 +14,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableActions, performAction } from './workbench-actions.mjs';
 import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
+import { liveSuggestions } from './workbench-cloudcli.mjs';
 import { readTimeline } from './workbench-timeline.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -590,7 +591,7 @@ async function serveMedia(req, res, rootReal, rawId) {
   stream.pipe(res);
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -602,6 +603,9 @@ async function serveStatic(res, webDir, rawPathname, isHead) {
   try { data = await readFile(join(base, name)); }
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
+  }
+  if (liveAI && (name === 'index.html' || name === 'storyboard.html')) {
+    data = Buffer.from(data.toString().replace('<html lang="zh-CN">', '<html lang="zh-CN" data-cloudcli>'));
   }
   const type = STATIC_TYPES[name] ?? MODULE_TYPES[name];
   res.writeHead(200, { 'Content-Type': type, 'Content-Length': String(data.length) });
@@ -618,7 +622,10 @@ async function handle(req, res, ctx) {
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
-  if (segments[0] === 'api' && segments[1] === 'ai' && ctx.aiDemo) return ctx.aiDemo(req, res);
+  if (segments[0] === 'api' && segments[1] === 'ai' && (ctx.aiDemo || ctx.liveAI)) {
+    res.setHeader('Cache-Control', 'no-store');
+    return (ctx.aiDemo ?? ctx.liveAI)(req, res);
+  }
   if (segments[0] === 'api') {
     if (segments.length === 4 && segments[1] === 'tasks' && segments[3] === 'actions') {
       if (req.method !== 'POST') return methodError(res, 'POST');
@@ -757,7 +764,7 @@ async function handle(req, res, ctx) {
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI);
 }
 
 export function createWorkbench(options = {}) {
@@ -786,6 +793,18 @@ export function createWorkbench(options = {}) {
     closing: false,
     actualPort: () => server.address()?.port ?? port,
   };
+  if (options.cloudCLI && !ctx.aiDemo) {
+    ctx.liveAI = liveSuggestions({
+      projectPath: REPO_ROOT, sendJson, connect: options.cloudCLI.connect,
+      async loadDraft(projectId) {
+        if (!projectId || !ISSUE_RE.test(projectId)) return null;
+        const rootReal = await openRoot(root);
+        const knownProject = (await listProjects(rootReal)).some(project => project.id === projectId);
+        const out = await handleStoryboardDraft({method:'GET'}, ctx.draft, rootReal, {projectId, knownProject});
+        return out.body;
+      },
+    });
+  }
   let closing = null;
   return {
     server, root, webDir, host, port, dbPath, writeEnabled,
@@ -815,7 +834,7 @@ export function createWorkbench(options = {}) {
 }
 
 async function main() {
-  const workbench = createWorkbench();
+  const workbench = createWorkbench({ cloudCLI: process.env.STUDIO_WORKBENCH_CLOUDCLI === '1' });
   try {
     await workbench.start();
   } catch (err) {

@@ -118,4 +118,8 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 
 本机用户的 `~/.config/studio-relay/cloudcli.env` 中填写 `CLOUDCLI_API_KEY=` 右侧的值。文件权限为 600。不要把 key 放进网页、仓库、PM2 配置或命令行。使用工作台专用 key，不复用开发派工凭证。
 
-确认本机 3030 端口由受信任的 CloudCLI 管理后，手动运行 `node tools/workbench-cloudcli-check.mjs`。它只向本机查询 Agent 能力，不发工程数据、不派任务。当前 ZCode 仅提供 bypassPermissions，无法证明禁用工具或固定实际模型。检查会以非零状态退出并给出停用原因。填写 key 不会激活网页真实调用，模拟演示仍使用假上游。
+确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node tools/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
+
+PM2 配置显式启用 `STUDIO_WORKBENCH_CLOUDCLI=1`。从首页选期，点「AI 助手」，选择镜头，填写意图，查看发送内容并勾选确认，点「发送给 GLM」才会消耗模型额度。模型固定为 zcode / GLM-5.3-Flash / max。CloudCLI 以工作台仓库为工作目录，使用 bypassPermissions，可直接读写文件、执行命令。工作台的草稿只读设置仅限制工作台保存接口。只读时可比较和复制建议。
+
+若要关闭真实调用，把 ecosystem.config.cjs 的该开关改为 `'0'`，运行 `pm2 startOrRestart ecosystem.config.cjs --only studio-relay-workbench --update-env` 并更新 PM2 恢复清单。重启前先核对在途任务，重启不会取消已发出的 CloudCLI 任务。模拟演示入口独立，仍使用假上游。

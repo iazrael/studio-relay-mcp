@@ -38,7 +38,7 @@ async function readBody(req, create) {
 }
 
 // 由本机工作台在 Host/Origin 检查后挂接。无默认身份、数据源或客户端。
-export function createWorkbenchAI({ upstream, context, readShot, identify, now = Date.now, timeoutMs = 5000 } = {}) {
+export function createWorkbenchAI({ upstream, context, readShot, identify, allowZcodeBypass = false, now = Date.now, timeoutMs = 5000 } = {}) {
   const requestPrefix = randomUUID() + '.';
   const requests = new Map();
   const jobs = new Map();
@@ -76,9 +76,9 @@ export function createWorkbenchAI({ upstream, context, readShot, identify, now =
     const quota = quotaStates.includes(policy?.quotaState) ? policy.quotaState : 'unknown';
     if (policy && quota !== 'available') pause(quota);
     const safe = context && readShot && identify && policy?.authenticated === true &&
-      policy.isolated === true && policy.exactModel === true && policy.exactEffort === true;
+      (policy.isolated === true || (allowZcodeBypass && policy.permissionMode === 'bypassPermissions')) && policy.exactModel === true && policy.exactEffort === true;
     const combinations = safe && Array.isArray(policy.combinations)
-      ? policy.combinations.filter(c => c && token(c.provider) && token(c.model) && token(c.effort))
+      ? policy.combinations.filter(c => c && (policy.isolated || (c.provider === 'zcode' && c.model === 'GLM-5.3-Flash' && c.effort === 'max')) && token(c.provider) && token(c.model) && token(c.effort))
         .map(({ provider, model, effort }) => ({ provider, model, effort })) : [];
     const reason = !combinations.length ? 'unavailable' : paused ? 'paused_quota' : null;
     return { enabled: !reason, reason, combinations, quotaState: paused ?? quota, requestPrefix };

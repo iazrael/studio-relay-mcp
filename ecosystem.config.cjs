@@ -12,6 +12,6 @@ module.exports = {
     autorestart: true,
     restart_delay: 2000,
     kill_timeout: 10000,
-    env: { STUDIO_WORKBENCH_WRITE: '0' },
+    env: { STUDIO_WORKBENCH_WRITE: '0', STUDIO_WORKBENCH_CLOUDCLI: '1' },
   }],
 };

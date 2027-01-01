@@ -15,10 +15,12 @@ test('只查询本机能力，工具权限或模型不明均停用，不回显�
   const calls = [];
   const result = await checkCloudCLI(path, async (url, opts) => {
     calls.push([url, opts.method, opts.redirect, opts.headers['x-api-key']]);
+    if (url.endsWith('/models')) return Response.json({data:{models:{OPTIONS:[{value:'GLM-5.3-Flash',effort:{values:[{value:'max'}]}}]}}});
     return Response.json({permissionModes:{zcode:['bypassPermissions']}});
   });
-  assert.deepEqual(calls, [['http://127.0.0.1:3030/api/agent/capabilities','GET','error','test-only']]);
-  assert.match(result, /仅支持 bypassPermissions/);
+  assert.deepEqual(calls, [['http://127.0.0.1:3030/api/agent/capabilities','GET','error','test-only'], ['http://127.0.0.1:3030/api/providers/zcode/models','GET','error','test-only']]);
+  assert.equal(result, null);
+  assert.match(await checkCloudCLI(path, async () => Response.json({permissionModes:{zcode:['bypassPermissions']}})), /未找到指定模型/);
   assert.match(await checkCloudCLI(path, async () => Response.json({permissionModes:{zcode:['plan']}})), /未验证/);
   assert.match(await checkCloudCLI(path, async () => new Response('test-only',{status:401})), /拒绝访问/);
   assert.doesNotMatch(await checkCloudCLI(path, async () => { throw Error('test-only'); }), /test-only/);
