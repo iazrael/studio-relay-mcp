@@ -1,28 +1,8 @@
-const validSpan = item => Number.isFinite(item.start) && Number.isFinite(item.end) && item.start >= 0 && item.end > item.start;
-
-// 不修改输入；预排只移动画面，其他轨道仍使用工程时间。
-export function buildTimeline({shots = [], captions = [], voice = [], bgm = [], mode = 'original'} = {}) {
-  const picture = [], unplaced = [];
-  let cursor = 0, blocked = false;
-  for (const shot of shots) {
-    if (mode === 'draft') {
-      if (blocked || !Number.isFinite(shot.duration) || shot.duration <= 0) {
-        blocked = true;
-        unplaced.push(shot);
-      } else {
-        picture.push({...shot, start:cursor, end:cursor + shot.duration});
-        cursor += shot.duration;
-      }
-    } else if (validSpan(shot)) picture.push({...shot});
-    else unplaced.push(shot);
-  }
-  const spans = list => list.filter(validSpan).map(item => ({...item}));
-  const result = {picture, unplaced, captions:spans(captions), voice:spans(voice), bgm:spans(bgm)};
-  result.end = Math.max(0, ...[result.picture, result.captions, result.voice, result.bgm].flat().map(item => item.end));
-  return result;
-}
-
-export function createTimeline(root, {select}) {
+import {buildTimeline,validateTimelineEdits} from './timeline-model.mjs';
+import {makeTimelineEditor,attachTrimHandles} from './timeline-editor.mjs';
+export {buildTimeline};
+export function createTimeline(root, {select,onEdit,onExport}) {
+  let editHost={}, editorOpen=false;
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
@@ -33,7 +13,7 @@ export function createTimeline(root, {select}) {
   let view = null, refs = null;
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const button = (label, action) => { const b = node('button', 'btn ui-press', label); b.type = 'button'; b.onclick = action; return b; };
-  const model = () => buildTimeline({shots: mode === 'original' ? source.map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current, captions:projection.captions, voice, bgm, mode});
+  const model = () => buildTimeline({shots: mode === 'original' ? source.map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current, captions:projection.captions, voice, bgm, mode,edits:editHost.edits??{},timing:projection.timing});
 
   // ── 时钟与播放控件 ──────────────────────────────────────
   const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
@@ -313,8 +293,15 @@ export function createTimeline(root, {select}) {
     const alertText = error
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
-      || (mode === 'draft' ? '预估切点 · 字幕和声音仍按原稿定位，请核对同步。' : '');
+      || (mode === 'draft' ? ['预估切点 · 镜头绑定字幕随画面移动；音轨不拉伸。',m.notes?.length?m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':''):''].filter(Boolean).join(' ') : '');
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
+    if(mode==='draft' && (onEdit||onExport)) {
+      const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
+      const ed=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
+        edits:editHost.edits??{},captions:projection.captions??[],shots:current,editable:Boolean(editHost.editable&&onEdit),
+        canExport:Boolean(editHost.canExport),onExport,onEdit:async next=>{pause();await onEdit(validateTimelineEdits(next,current));}});
+      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected)editorOpen=ed.open;};root.append(ed);
+    }
     const tracks = node('div','timeline-tracks');
     const rail = node('div','timeline-rail');
     rail.append(node('span','timeline-units','秒'));
@@ -377,6 +364,11 @@ export function createTimeline(root, {select}) {
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
         clip.append(node('span', '', kind === 'picture' ? `${item.id || '缺编号'} · ${item.end-item.start}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
+          attachTrimHandles(clip,item,{scale,pause,getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
+            commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
+            onError:message=>{error=message;render();}});
+        }
         if (kind === 'picture' && item.key === selected) clip.setAttribute('aria-current', 'true');
         clip.title = `${name} ${item.start}–${item.end} 秒`; row.append(clip);
       }
@@ -488,7 +480,8 @@ export function createTimeline(root, {select}) {
     setProjection(data) { projection = data; loadAudio(); },
     setError(message) { error = message; render(); },
     setAssets(data) { assets = data; loadAudio(); },
-    update(shots, key) {
+    update(shots, key, options={}) {
+      editHost=options;
       const changed = selected !== key;
       current = shots; selected = key;
       if (changed) {
@@ -668,16 +661,20 @@ function createPlayer({onBlocked} = {}) {
     if (!media || decodeBroken || media.kind !== 'video') return;
     const seg = media.seg, node = media.el;
     if (node.readyState < 1) return;
-    const offset = head - seg.start;
+    const offset = head - seg.start + (seg.localIn??0);
     const dur = Number.isFinite(node.duration) && node.duration > 0 ? node.duration : null;
-    const limit = Math.min(seg.end - seg.start, dur ?? Infinity);
+    const baseIn=seg.source_in??0, knownOut=seg.source_out??dur??Infinity;
+    const sourceSpan=knownOut-baseIn, authored=Object.hasOwn(seg,'source_in')||Object.hasOwn(seg,'source_out')||Object.hasOwn(seg,'hold_end');
+    const rate=authored && Number.isFinite(sourceSpan) ? sourceSpan/Math.max(.2,(seg.duration??(seg.end-seg.start))-(seg.hold_end??0)) : 1;
+    const limit = Math.min((seg.localOut??(seg.end-seg.start)),sourceSpan/rate);
+    if(Number.isFinite(rate)&&rate>=.25&&rate<=4 && Math.abs(node.playbackRate-rate)>.001)node.playbackRate=rate;
     if (offset >= limit) {
       if (!node.paused) node.pause();
-      const hold = Math.max(0, limit - 0.05);
+      const hold = Math.max(0, baseIn+limit*rate - 0.05);
       if (Math.abs(node.currentTime - hold) > 0.05) node.currentTime = hold;
       return;
     }
-    const target = Math.max(0, offset);
+    const target = Math.max(0, baseIn + offset*rate);
     if (!playing) {
       if (!node.paused) node.pause();
       if (Math.abs(node.currentTime - target) > 0.05) node.currentTime = target;

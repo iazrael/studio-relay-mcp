@@ -159,3 +159,15 @@
   .timeline-note--alert { max-height: 28px; padding-block: 4px; }
   .timeline-preview { min-height: 0; }
 }
+
+.timeline-editor{padding:.35rem .7rem;border-top:1px solid var(--line,#485365);max-height:32vh;overflow:auto}
+.timeline-editor summary{cursor:pointer;font-weight:600}
+.timeline-edit-controls{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:.35rem 0}
+.timeline-edit-controls fieldset{min-width:0;max-width:100%;display:flex;align-items:end;flex-wrap:wrap;gap:.35rem;border:1px solid var(--line,#485365);border-radius:6px;padding:.3rem .5rem}
+.timeline-edit-controls label{display:grid;gap:2px;font-size:.78rem}
+.timeline-edit-controls input,.timeline-edit-controls select{font:inherit;max-width:14em;color:inherit;background:var(--surface,#222831);border:1px solid var(--line,#677381);border-radius:4px;padding:.3rem}
+.timeline-edit-controls input[type=number]{width:5em}
+.timeline-edit-status{flex-basis:100%;overflow-wrap:anywhere}
+@media(max-width:600px){.timeline-edit-controls button,.timeline-edit-controls select,.timeline-edit-controls input{min-height:44px}}
+.timeline-clip .timeline-trim-in,.timeline-clip .timeline-trim-out{position:absolute;inset-block:0;width:9px;z-index:2;cursor:ew-resize;touch-action:none;background:color-mix(in srgb,currentColor 28%,transparent)}
+.timeline-trim-in{left:0}.timeline-trim-out{right:0}
