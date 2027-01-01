@@ -757,9 +757,16 @@ input { accent-color: var(--accent); }
 @media(max-width:767px){
  .projects__list{padding:8px 12px 12px;gap:8px}
  .project-item{min-height:64px;border:1px solid var(--hairline);padding:10px 12px;background:var(--surface);border-radius:10px}
- .project-item::after{content:"";margin-left:auto;width:7px;height:7px;flex:none;border-right:1.6px solid currentColor;border-top:1.6px solid currentColor;transform:rotate(45deg);opacity:.65}
+ .project-item::before{content:"";order:2;margin-left:auto;width:7px;height:7px;flex:none;border-right:1.6px solid currentColor;border-top:1.6px solid currentColor;transform:rotate(45deg);opacity:.65}
  .project-number{width:42px;height:42px;border-radius:8px;font-size:15px}
  .project-item[aria-current=true]{border-color:var(--line-strong);box-shadow:none}
  .library__head,.project-list-bar{gap:8px}
  .asset-tabs button[data-glyph]{min-height:44px}
+}
+
+/* Browser viewport-fit=cover: the header owns the physical top inset and the
+   list/preview shell owns the bottom inset without increasing document height. */
+@media(max-width:767px){
+ body[data-preview] .topbar{height:calc(var(--bar-height) + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
+ body[data-preview] .shell{height:calc(100dvh - var(--bar-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:0}
 }

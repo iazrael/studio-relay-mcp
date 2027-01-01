@@ -580,3 +580,7 @@ body.sb-page .topbar__note { margin-left: auto; }
  .sb-detail__scroll #shot-generation summary,.sb-detail__scroll .sb-versions summary{min-height:44px}
  .sb-transport .btn{min-width:44px}
 }
+
+@media(max-width:767px){
+ .sb-page .topbar{padding-top:calc(6px + env(safe-area-inset-top));padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right))}
+}
