@@ -12,7 +12,9 @@ import assert from 'node:assert/strict';
 import { lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWorkbench } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const ISSUE = '第10期-测试十';
 const ISSUE02 = '第02期-空期';

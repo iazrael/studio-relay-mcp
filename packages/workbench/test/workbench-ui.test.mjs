@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 

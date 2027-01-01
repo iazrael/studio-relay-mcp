@@ -5,7 +5,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 test('393px 从空工程开始写分镜、预览确认和整批撤回、保存待拍镜头及绑定画面',async t=>{
   const project='第01期-剧本',dir=await mkdtemp(join(tmpdir(),'planning-ui-')),projects=join(dir,'projects'),base=join(projects,project,'制作');await mkdir(join(base,'assets'),{recursive:true});

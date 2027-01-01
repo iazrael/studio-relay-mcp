@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 export const issue = '第91期-雨巷验收片';
-const example = fileURLToPath(new URL('../../examples/demo/', import.meta.url));
+const example = fileURLToPath(new URL('../../../../examples/demo/', import.meta.url));
 
 export function makeFixture(projects) {
   const dir = join(projects, issue, '制作');

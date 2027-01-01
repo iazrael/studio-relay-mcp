@@ -44,14 +44,14 @@ test('已确认的原号与 DB 行不一致、任务库缺失时不推断为新�
   const requestId='wb-flow-'+digest,confirmed={request_id:requestId,...args};
   const rec={format:1,projectId:f.projectId,shotId:'pending',revision:2,requestId,digest,inputDigest,inputs,args:confirmed,argsDigest:sha(JSON.stringify(confirmed))};
   await writeFile(join(f.dir,'workbench-generations',requestId+'.json'),JSON.stringify(rec));
-  let db;
-  const get=()=>readProjectReadiness({...f,db});
+  let getJob=async()=>null;
+  const get=()=>readProjectReadiness({...f,getJob});
   assert.equal((await get()).shots[1].state,'reconcile');
-  let state='submitted',rowArgs=JSON.stringify(confirmed);
-  db={prepare:()=>({get:id=>({id,kind:'flow_video',state,args:rowArgs})})};
+  let state='submitted',rowArgs=confirmed;
+  getJob=async id=>({id,kind:'flow_video',state,args:rowArgs});
   assert.equal((await get()).shots[1].state,'pending');
   state='complete';assert.equal((await get()).shots[1].state,'reconcile');
-  rowArgs='{}';assert.equal((await get()).shots[1].state,'reconcile');
+  rowArgs={};assert.equal((await get()).shots[1].state,'reconcile');
 });
 test('历史成片即使可访问也不能当作当前；相同版本无完整输出凭证为未知',async t=>{
   const f=await fixture(t);

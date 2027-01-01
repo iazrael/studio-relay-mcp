@@ -7,7 +7,9 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWorkbench, decodeAssetId, parseRange } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench, decodeAssetId, parseRange } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 

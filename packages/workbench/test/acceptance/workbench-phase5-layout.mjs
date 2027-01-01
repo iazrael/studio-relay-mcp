@@ -2,8 +2,10 @@
 // acceptance may fail on a candidate: keep the findings and screenshots,
 // not just the process exit code. iPhone 15 Pro uses CSS 393x852 / DPR3.
 import {chromium} from 'playwright';
-import {createWorkbench} from '../../packages/workbench/server/workbench.mjs';
-import {Store} from '../../packages/mcp/src/store.mjs';
+import {createWorkbench as realWorkbench} from '../../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {mockMcp,makeRecord} from '../mcp-fixture.mjs';
 import {makeFixture,issue} from './workbench-fixture.mjs';
 import {existsSync,mkdtempSync,mkdirSync,copyFileSync,statSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
@@ -11,13 +13,13 @@ import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 const root=realpathSync(mkdtempSync(join(tmpdir(),'phase5-mobile-'))),projects=join(root,'projects'),studio=join(root,'fake-studio');mkdirSync(projects);mkdirSync(join(studio,'outputs'),{recursive:true});mkdirSync(join(studio,'inputs'),{recursive:true});const dir=makeFixture(projects);
-const db=new Store(studio),source=join(dir,'assets/moving.mp4'),output=join(studio,'outputs/local-audit-video.mp4');copyFileSync(source,output);
+const rows=new Map(),source=join(dir,'assets/moving.mp4'),output=join(studio,'outputs/local-audit-video.mp4');copyFileSync(source,output);
 const hash=createHash('sha256').update(readFileSync(output)).digest('hex');
 const created=new Date().toISOString();
 for(const [id,state,result] of [['local-audit-video','complete',{path:output,bytes:statSync(output).size,sha256:hash,clip_id:'fixture',browserResult:{clip_id:'fixture'}}],['local-audit-unknown','uncertain',{pending:true}],['local-audit-running','submitted',{}]]){
- db.db.prepare('INSERT INTO jobs(id,kind,args,plan,state,result,created) VALUES (?,?,?,?,?,?,?)').run(id,'flow_video',JSON.stringify({request_id:id,prompt:'纯测试视频',model:'fixture',duration_seconds:4}),'{}',state,JSON.stringify(result),created);
+ const row = {...makeRecord(id,'flow_video',{request_id:id,prompt:'纯测试视频',model:'fixture',duration_seconds:4},state,result),created};rows.set(row.id,row);
 }
-process.env.STUDIO_WORKBENCH_WRITE='1';const app=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0});await app.start();
+process.env.STUDIO_WORKBENCH_WRITE='1';const app=createWorkbench({projectsRoot:projects,mcp:mockMcp(()=>({rows,root:studio})),host:'127.0.0.1',port:0});await app.start();
 const origin='http://127.0.0.1:'+app.server.address().port,id=encodeURIComponent(issue),api=origin+'/api/projects/'+id;
 const before=await(await fetch(api+'/storyboard-draft')).json();const r=await fetch(api+'/storyboard-draft',{method:'PUT',headers:{origin,'content-type':'application/json'},body:JSON.stringify({baseRevision:0,sources:before.sources,doc:{projectId:issue,shots:before.storyboard.shots,warnings:[]}})});if(!r.ok)throw Error(await r.text());
 const reports=[],paths=[],issues=[],external=[];
@@ -250,7 +252,7 @@ try{
   await longNamesAndKeyboard();
  }
 }finally{
- writeFileSync(join(out,'metrics.json'),JSON.stringify(reports,null,2));writeFileSync(join(out,'paths.json'),JSON.stringify(paths,null,2));writeFileSync(join(out,'findings.json'),JSON.stringify({baseline:'9454262',browser:browser?.version(),issues,external},null,2));await browser?.close();await app.close();db.close();rmSync(root,{recursive:true,force:true});
+ writeFileSync(join(out,'metrics.json'),JSON.stringify(reports,null,2));writeFileSync(join(out,'paths.json'),JSON.stringify(paths,null,2));writeFileSync(join(out,'findings.json'),JSON.stringify({baseline:'9454262',browser:browser?.version(),issues,external},null,2));await browser?.close();await app.close();rmSync(root,{recursive:true,force:true});
  console.log('findings',JSON.stringify(issues));console.log('external',external.length);
 }
 assert.deepEqual(external,[]);

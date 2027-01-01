@@ -1,27 +1,53 @@
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from './mcp-fixture.mjs';
 import {testFor} from './suite-profile.mjs';
 const test=testFor('unit'), integrationTest=testFor('workbench');
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { JobQueue } from '../../mcp/src/queue.mjs';
-import { createWorkbench } from '../server/workbench.mjs';
+import {makeRecord} from './mcp-fixture.mjs';
+import {createHash} from 'node:crypto';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'workbench-action-'));
   const data = join(dir, 'data'), projects = join(dir, 'projects');
   await mkdir(data); await mkdir(join(projects, '第01期-测试'), { recursive: true });
-  const queue = new JobQueue(data, {});
-  queue.schedule = () => {}; // no browser or generation in tests
-  const insert = queue.db.db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)');
-  const job = (id, kind, state, result = {}, args = { request_id: id }) => insert.run(id, kind, JSON.stringify(args), JSON.stringify({ sessionKey: kind + ':test', options: {} }), state, JSON.stringify(result), null, '2026-01-01');
-  let owner = queue;
-  const app = createWorkbench({ projectsRoot: projects, dbPath: join(data, 'relay.sqlite'), port: 0, executor: workbenchExecutor(() => owner) });
+  const rows=new Map(), paused=new Map(), studio={root:data};
+  const queue={rows,paused,studio,db:{get:id=>rows.get(id)}};
+  const valid=(r)=>!r||paused.size?[]:({
+    held:['resume'],uncertain:r.kind.startsWith('flow_')?[r.kind==='flow_image'?'flow_download':'flow_reconcile']:['studio_reconcile'],
+    download_held:['job_retry_download'],complete:r.kind.startsWith('flow_')?['flow_download']:[]
+  }[r.state]??[]);
+  queue.reply=async(tool,a)=>{
+    if(tool==='job_detail'){
+      const r=rows.get(a.request_id);
+      if(r)r.actions=valid(r);
+      return; // public detail fixture derives the rest from synthetic row.
+    }
+    if(tool!=='job_action')return;
+    const r=rows.get(a.request_id);
+    if(!valid(r).includes(a.action))throw Error('wrong action');
+    if(a.action==='studio_reconcile'){
+      const proof=await studio.inspectStudio();
+      const fingerprint=createHash('sha256').update(JSON.stringify(proof)).digest('hex');
+      if(!a.fingerprint)return {fingerprint,message:'核对原产物',summary:proof};
+      if(a.fingerprint!==fingerprint)throw Object.assign(Error('changed'),{code:'RECONCILE_CHANGED'});
+    }
+    r.state=a.action==='resume'?'queued':'download_queued';return {message:'已排队'};
+  };
+  const job=(id,kind,state,result={},args={request_id:id})=>{
+    const row=makeRecord(id,kind,args,state,result,{sessionKey:kind+':test',options:{}});
+    rows.set(id,row);
+  };
+  let owner=queue;
+  const app=createWorkbench({projectsRoot:projects,port:0,mcp:mockMcp(()=>owner)});
   await app.start();
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const post = (id, body, headers = {}) => fetch(`${base}/api/tasks/${id}/actions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, ...headers }, body: JSON.stringify(body) });
-  t.after(async () => { await app.close(); await queue.close(); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => { await app.close();  await rm(dir, { recursive: true, force: true }); });
   return { data, projects, queue, job, base, post, disconnect: () => { owner = undefined; } };
 }
 
@@ -47,7 +73,7 @@ test('原单核对两步、并发重复、过期指纹和只读降级', async t 
   assert.equal(queue.db.get('draw1').state, 'download_queued');
   assert.equal((await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint })).status, 409);
   disconnect();
-  assert.deepEqual((await (await fetch(`${base}/api/tasks/draw1`)).json()).task.actions, []);
+  assert.equal((await fetch(`${base}/api/tasks/draw1`)).status,503);
   assert.equal((await post('draw1', { action: 'resume', confirmed: true })).status, 503);
 });
 
@@ -90,7 +116,7 @@ test('素材仅按明确路径和参考任务编号关联，不按名称猜测',
   const project = join(projects, '第01期-测试');
   const file = join(project, 'result.png');
   await writeFile(file, 'result'); await writeFile(join(project, 'same.png'), 'other');
-  job('source', 'draw', 'complete', { path: file, format: 'png' });
+  job('source', 'draw', 'complete', { path: file, format: 'png',sha256:createHash('sha256').update('result').digest('hex') });
   job('reference', 'draw', 'held', {}, { request_id: 'reference', reference_jobs: ['source'], references: ['same.png'] });
   const detail = (await (await fetch(`${base}/api/tasks/source`)).json()).task;
   assert.equal(detail.media.length, 1); assert.equal(detail.media[0].role, 'result');
@@ -111,7 +137,7 @@ test('项目副本按内容关联产物和输入，跳过同名同大小异内�
   await writeFile(join(project, 'out.png'), 'fake');
   const copy = join(project, 'renamed.png');
   await writeFile(copy, 'data');
-  job('out', 'draw', 'complete', { path: file, bytes: 4 });
+  job('out', 'draw', 'complete', { path: file, bytes: 4,sha256:createHash('sha256').update('data').digest('hex') });
   job('use', 'draw', 'held', {}, { request_id: 'use', references: ['ref.png'] });
   const list = async () => (await (await fetch(base+'/api/projects/'+encodeURIComponent('第01期-测试')+'/assets')).json()).assets;
   assert.deepEqual((await list()).map(a => a.taskIds.sort()), [[], ['out', 'use']]);
@@ -138,7 +164,7 @@ integrationTest('工作台联调：真实页面两步确认后仅在原队列安
     await page.click('#action-dialog-confirm');
     await page.locator('.action-status--ok').waitFor();
     assert.equal(queue.db.get('inspect1').state, 'download_queued');
-    assert.equal(queue.db.db.prepare('SELECT COUNT(*) n FROM jobs').get().n, 1);
+    assert.equal(queue.rows.size, 1);
   } finally {
     await browser.close();
   }

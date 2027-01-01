@@ -5,8 +5,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
-import {Store} from '../../mcp/src/store.mjs';
-import {createWorkbench} from '../server/workbench.mjs';
+import {mockMcp,makeRecord} from './mcp-fixture.mjs';
+import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 // A complete local user journey, without an executor or external model.
 // The tiny PCM fixture is silence, not music. Two projects keep desktop
@@ -31,14 +33,13 @@ test('真实制作台弹层：纯关闭图标一致且44px命中，不改变取�
   }
   await mkdir(join(studio,'outputs'),{recursive:true});await mkdir(join(studio,'inputs'));
   const output=join(studio,'outputs','task.jpg');await writeFile(output,img);
-  const store=new Store(studio);
-  store.db.prepare('INSERT INTO jobs(id,kind,args,plan,state,result,created) VALUES (?,?,?,?,?,?,?)')
-    .run('close-fixture','draw',JSON.stringify({request_id:'close-fixture',prompt:'本机测试'}),'{}','complete',JSON.stringify({path:output,bytes:img.length,sha256:createHash('sha256').update(img).digest('hex')}),new Date().toISOString());
+  const row=makeRecord('close-fixture','draw',{request_id:'close-fixture',prompt:'本机测试'},'complete',{path:output,bytes:img.length,sha256:createHash('sha256').update(img).digest('hex')});
+  const rows=new Map([[row.id,row]]);
   const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  const wb=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0});
+  const wb=createWorkbench({projectsRoot:projects,mcp:mockMcp(()=>({rows,root:studio})),host:'127.0.0.1',port:0});
   if(before===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=before;
   let browser;
-  t.after(async()=>{try{await browser?.close();await wb.close();}finally{store.close();await rm(dir,{recursive:true,force:true});}});
+  t.after(async()=>{try{await browser?.close();await wb.close();}finally{await rm(dir,{recursive:true,force:true});}});
   await wb.start();const origin='http://127.0.0.1:'+wb.server.address().port;
   browser=await chromium.launch();
   const out=process.env.WORKBENCH_CLOSE_CAPTURE;

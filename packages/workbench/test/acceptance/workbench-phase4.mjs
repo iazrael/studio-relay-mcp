@@ -1,6 +1,6 @@
 // New authoring journey: start empty, use real local UI for all positive writes.
 // Only the paid Provider is a fake; no server accesses Google or a real account.
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from '../mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -9,8 +9,9 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
-import { Store } from '../../packages/mcp/src/store.mjs';
-import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import { inputMedia, sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
 import { issue as oldIssue, makeFixture, hashes } from './workbench-fixture.mjs';
 
@@ -23,11 +24,10 @@ const report={outcome:'FAIL',steps:[],screenshots:[],externalRequests:[],
     'Touch Chromium viewport is not iOS hardware; review conclusions are human inputs, not claims of semantic video quality.']};
 const media=inputMedia(join(scratch,'input-media'));
 const rows=new Map(),submissions=[];let submitCalls=0;
-const taskStore=new Store(studio);
-const persistRow=row=>taskStore.db.prepare('INSERT OR REPLACE INTO jobs(id,kind,args,plan,state,result,created) VALUES (?,?,?,?,?,?,?)').run(row.id,row.kind,row.args,'{}',row.state,row.result,new Date().toISOString());
+const persistRow=row=>{row.created??=new Date().toISOString();};
 const fakeQueue={
   config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/fixture'}},
-  studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),
+  studio:{root:studio},rows,db:{get:id=>rows.get(id)},paused:new Map(),
   submit(kind,args){
     submitCalls++;
     assert.equal(kind,'flow_video');assert.ok(!rows.has(args.request_id),'fake queue was called twice for the same request');
@@ -41,7 +41,7 @@ async function step(name,fn){console.log(name);await fn();report.steps.push(name
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>fakeQueue)});
+ server=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,mcp:mockMcp(()=>fakeQueue)});
  await server.start();origin='http://127.0.0.1:'+server.server.address().port;apiBase=id?'/api/projects/'+encodeURIComponent(id):null;
 }
 async function newPage(mobile=false){
@@ -227,7 +227,7 @@ async function generation(){
  const sent=await uiResponse(genPath,()=>panel.getByRole('button',{name:'确认生成一次',exact:true}).click());
  assert.equal(submitCalls,1);const requestId=submissions[0].request_id;
  assert.equal(requestId,preview.requestId);await request(genPath,sent.request);assert.equal(submitCalls,1);
- const row=rows.get(requestId);rows.delete(requestId);taskStore.db.prepare('DELETE FROM jobs WHERE id=?').run(requestId);
+ const row=rows.get(requestId);rows.delete(requestId);
  try {const unknown=(await cleanRead()).readiness.shots.find(s=>s.shotId===shots[1]);assert.ok(['needs_check','unknown'].includes(unknown.generation)||unknown.state==='reconcile',JSON.stringify(unknown));assert.equal(submitCalls,1);}finally{rows.set(requestId,row);persistRow(row);}
  candidate=await collectOnce(genPath,requestId);assert.ok(candidate?.id);assert.equal(submitCalls,1);report.generation={id:requestId,candidate};
 }
@@ -411,4 +411,4 @@ try{
  assert.deepEqual(report.externalRequests,[]);assert.deepEqual(report.visualFindings,[],'visual quality acceptance findings');report.outcome='PASS';
 }catch(err){report.error=message(err);console.error(report.error);process.exitCode=1;
  if(page&&!page.isClosed()){await snap('failure').catch(()=>{});report.pageAtFailure=await page.locator('body').innerText({timeout:2000}).catch(()=>null);}
-}finally{await browser?.close();await server?.close();taskStore.close();writeFileSync(join(evidence,'report.json'),JSON.stringify(report,null,2)+'\n');rmSync(scratch,{recursive:true,force:true});console.log(report.outcome+' '+evidence);}
+}finally{await browser?.close();await server?.close();writeFileSync(join(evidence,'report.json'),JSON.stringify(report,null,2)+'\n');rmSync(scratch,{recursive:true,force:true});console.log(report.outcome+' '+evidence);}

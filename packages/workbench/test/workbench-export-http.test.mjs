@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWorkbench } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const id = '第01期-验收';
-async function fixture(t, {write = true, render, renderJobs, executor} = {}) {
+async function fixture(t, {write = true, render, renderJobs, mcp=disconnectedMcp} = {}) {
   const projects = await mkdtemp(join(tmpdir(), 'studio-export-route-'));
   t.after(() => rm(projects, {recursive: true, force: true}));
   const path = join(projects, id, '制作');
@@ -18,7 +20,7 @@ async function fixture(t, {write = true, render, renderJobs, executor} = {}) {
   let app;
   try {
     process.env.STUDIO_WORKBENCH_WRITE = write ? '1' : '0';
-    app = createWorkbench({projectsRoot:projects, port:0, renderTimeline:render,renderJobs,executor});
+    app = createWorkbench({projectsRoot:projects, port:0, renderTimeline:render,renderJobs,mcp});
   } finally {
     if (old === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = old;
@@ -246,12 +248,12 @@ test('legacy export reserves the same project while awaiting local renderer',asy
   finally{gate.resolve();await first;}
 });
 test('read-only mode rejects all new mutations, never invoking manager or executor',async t=>{
-  const f=await fixture(t,{write:false,renderJobs:renderManager({start(){assert.fail('start invoked');},cancel(){assert.fail('cancel invoked');}}),executor:()=>assert.fail('executor invoked')});
+  const f=await fixture(t,{write:false,renderJobs:renderManager({start(){assert.fail('start invoked');},cancel(){assert.fail('cancel invoked');}}),mcp:{call:()=>assert.fail('MCP invoked')}});
   for(const [url,body] of [[f.origin+'/api/projects',{number:2,name:'测试'}],[f.api(id)+'/renders',renderInput],[f.api(id)+'/renders/'+renderId+'/cancel',{confirmed:true}],[f.api(id)+'/shots/s1/generation',{action:'submit',confirmed:true,digest:'0'.repeat(64)}]])assert.equal((await postJson(f,url,body)).status,403);
   assert.equal((await fetch(f.api(id)+'/assets/import?name=x.mp4',{method:'POST',headers:{Origin:f.origin,'Content-Type':'application/octet-stream'},body:'data'})).status,403);
 });
 test('new generation/import operations reject origin, unexpected fields and unknown projects before module entry',async t=>{
-  const f=await fixture(t,{executor:()=>assert.fail('executor must not be called')});
+  const f=await fixture(t,{mcp:{call:()=>assert.fail('MCP must not be called')}});
   const generate=f.api(id)+'/shots/s1/generation',importTo=f.api(id)+'/assets/import?name=x.mp4';
   const submit={action:'submit',confirmed:true,digest:'a'.repeat(64)};
   assert.equal((await postJson(f,generate,submit,{'Content-Type':'application/json'})).status,403);

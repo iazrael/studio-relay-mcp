@@ -1,59 +1,65 @@
 // Real SQLite/queue, simulated AI Studio controls, real locally decoded audio. No upstream calls.
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from './mcp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,realpath,readFile,writeFile,rm,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {config} from '../../mcp/test/fixture.mjs';
-import {launchDouble} from '../../mcp/test/double.mjs';
-import {JobQueue} from '../../mcp/src/queue.mjs';
+import {config} from './mcp-fixture.mjs';
+import {resolveJobPlan} from './mcp-fixture.mjs';
+import {makeRecord} from './mcp-fixture.mjs';
 import {createDraftStore} from '../server/workbench-draft.mjs';
 import {handleNarrations,narrationPin} from '../server/workbench-narration.mjs';
 import {sha} from '../server/workbench-generation-ledger.mjs';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 async function setup(t){
   const root=await realpath(await mkdtemp(join(tmpdir(),'wb-narration-')));
   const projectId='第01期-旁白',studio=join(root,'studio'),dir=join(root,projectId,'制作');
-  await mkdir(join(dir,'assets'),{recursive:true});await mkdir(studio);
+  await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
   const store=createDraftStore({projectsRoot:root,writeEnabled:true}),snapshot={version:1,sources:{project:null},writable:{enabled:true},draft:{shots:[],timeline:{authored:{narrationText:'清晨雾起。'}}}};
   const options={rootReal:root,projectId,draftStore:store,readDraft:async()=>({body:snapshot})};
   t.after(async()=>{await store.releaseAll();await rm(root,{recursive:true,force:true});});
-  return {root,studio,dir,projectId,snapshot,options,request:(method='GET',body)=>handleNarrations({...options,queue:workbenchExecutor(()=>options.queue)(),method,body})};
+  return {root,studio,dir,projectId,snapshot,options,request:(method='GET',body)=>handleNarrations({...options,mcp:mockMcp(()=>options.queue),method,body})};
 }
 test('原编号仅提交一次，真实下载字节封存；拒收同长替换或外链，重启仍可显式收录而不采用',async t=>{
   const {studio,root,dir,projectId,snapshot,request,options}=await setup(t);
-  let opens=0;
-  const open=async home=>{opens++;return launchDouble(home);};
-  let q=new JobQueue(studio,config,open);options.queue=q;
-  try{
+  let opens=0;const rows=new Map();
+  const q={rows,config,studio:{root:studio},async submit(kind,args){
+    opens++;
+    const path=join(studio,'outputs',args.request_id+'.wav');
+    const bytes=Buffer.alloc(44+1600,128);bytes.write('RIFF',0);bytes.writeUInt32LE(bytes.length-8,4);bytes.write('WAVEfmt ',8);bytes.writeUInt32LE(16,16);bytes.writeUInt16LE(1,20);bytes.writeUInt16LE(1,22);bytes.writeUInt32LE(8000,24);bytes.writeUInt32LE(8000,28);bytes.writeUInt16LE(1,32);bytes.writeUInt16LE(8,34);bytes.write('data',36);bytes.writeUInt32LE(bytes.length-44,40);
+    await writeFile(path,bytes);rows.set(args.request_id,makeRecord(args.request_id,kind,args,'complete',{path,sha256:sha(bytes),format:'wav',bytes:bytes.length},resolveJobPlan(config,kind,args)));
+  }};options.queue=q;
+  {
     const {preview}= (await request()).body;
     assert.equal(preview.text,'清晨雾起。');assert.equal(opens,0);
     snapshot.version++;assert.equal((await request('POST',{action:'submit',confirmed:true,digest:preview.digest})).status,409);
     snapshot.version--;
     const submit={action:'submit',confirmed:true,digest:preview.digest};
     assert.deepEqual((await Promise.all([request('POST',submit),request('POST',submit)])).map(x=>x.status),[200,200]);
-    const id=preview.requestId;await q.worker;
-    const row=q.db.get(id),out=JSON.parse(row.result);
+    const id=preview.requestId;
+    const row=rows.get(id),out=JSON.parse(row.result);
     assert.equal(row.state,'complete',row.error);assert.equal(opens,1);
     assert.equal(JSON.parse(row.args).prompt,preview.text);
     const bytes=await readFile(out.path);
     assert.equal(out.sha256,sha(bytes));assert.equal(out.format,'wav');
-    assert.equal((await readFile(join(studio,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);
-    await q.close();q=new JobQueue(studio,config,open);options.queue=q;
+    assert.equal(rows.size,1);
+    options.queue={...q}; // a replacement connection retains the immutable job
     snapshot.version++;snapshot.draft.timeline.authored.narrationText='另一个版本；旧结果不替换新稿';
     const collect={action:'collect',confirmed:true,requestId:id};
     const history=(await request()).body.records[0];assert.equal(history.collect,true);assert.equal(history.revision,1);assert.equal(opens,1);
     const other='第02期-其他';await mkdir(join(root,other,'制作'),{recursive:true});
-    assert.equal((await handleNarrations({...options,queue:workbenchExecutor(()=>options.queue)(),projectId:other,method:'POST',body:collect})).status,409);
+    assert.equal((await handleNarrations({...options,mcp:mockMcp(()=>options.queue),projectId:other,method:'POST',body:collect})).status,409);
     const swapped=Buffer.from(bytes);swapped[swapped.length-1]^=1;await writeFile(out.path,swapped);
     assert.equal((await request('POST',collect)).status,409);
     await writeFile(out.path,bytes);
-    q.db.set(id,'complete',{...out,sha256:undefined});assert.equal((await request('POST',collect)).status,409);
+    rows.get(id).result=JSON.stringify({...out,sha256:undefined});assert.equal((await request('POST',collect)).status,409);
     const outside=join(root,'elsewhere.wav');await writeFile(outside,bytes);
-    q.db.set(id,'complete',{...out,path:outside});assert.equal((await request('POST',collect)).status,409);
-    q.db.set(id,'complete',out);
+    rows.get(id).result=JSON.stringify({...out,path:outside});assert.equal((await request('POST',collect)).status,409);
+    rows.get(id).result=JSON.stringify(out);
     await rm(out.path);await symlink(outside,out.path);
     assert.equal((await request('POST',collect)).status,409);
     await rm(out.path);await writeFile(out.path,bytes);
@@ -66,7 +72,7 @@ test('原编号仅提交一次，真实下载字节封存；拒收同长替换�
     await writeFile(join(root,projectId,asset.path),swapped);
     assert.equal((await request()).body.records[0].asset,null);
     assert.equal((await request('POST',collect)).status,409);assert.deepEqual(await readFile(join(root,projectId,asset.path)),swapped);
-  }finally{await q.close();}
+  }
 });
 test('执行未连接、锁竞争、提交结果不明及重复确认不会再次调度',async t=>{
   const {root,projectId,options,request,snapshot}=await setup(t);
@@ -96,7 +102,7 @@ test('执行未连接、锁竞争、提交结果不明及重复确认不会再�
 test('HTTP 写入仅同源 JSON、已知项目和精确确认参数',async t=>{
   const {root,projectId}=await setup(t);let submissions=0;
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let server;try{server=createWorkbench({projectsRoot:root,port:0,executor:workbenchExecutor(()=>({config,db:{get:()=>null},submit(){submissions++;}}))});}
+  let server;try{server=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>({config,db:{get:()=>null},submit(){submissions++;}}))});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}
   await server.start();try{
     const origin='http://127.0.0.1:'+server.server.address().port;

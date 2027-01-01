@@ -6,7 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const project='第01期-候选审片', encoded=encodeURIComponent(project);
 const shots=Array.from({length:10},(_,i)=>({id:'s'+(i+1),start:i*4,end:(i+1)*4,source:'assets/original.png'}));
@@ -126,7 +128,7 @@ test('v1 migration preserves exact older user draft and refuses differing or sym
   assert.equal(restored.version,1);assert.equal(restored.draft.shots[0].narration,'保留这一版的手写旁白');assert.equal(restored.draft.shots[2].adoptedCandidate,undefined);
 });
 integrationTest('official sync-video-ids snapshot + actual receipt digests expose both attempts to an existing v1 draft',async t=>{
-  const {createHash}=await import('node:crypto'),{syncVideoIds}=await import('../../mcp/tools/production.mjs');
+  const {createHash}=await import('node:crypto'),{syncVideoIds}=await import('../tools/production.mjs');
   const {execFileSync}=await import('node:child_process');
   const {get,put,dir,origin,url}=await fixture(t), old='ep01-video-s3-a01', next='ep01-video-s3-a02';
   const plan={episode:'ep01',steps:[{tool:'draw',shot:'start',role:'scene',args:{prompt:'湿润的晨光'}}],

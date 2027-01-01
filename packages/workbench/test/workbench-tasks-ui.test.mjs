@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import { seedTaskDb } from './workbench-tasks.test.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -23,11 +25,11 @@ let page;
 
 before(async () => {
   base = await mkdtemp(join(tmpdir(), 'workbench-tasks-ui-'));
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
   workbench = createWorkbench({
     projectsRoot: join(base, 'projects'),
     staticDir: WEB_DIR,                                      // 真实页面三件套（只读使用）
-    dbPath,
+    mcp,
     port: 0,
     host: '127.0.0.1',
   });

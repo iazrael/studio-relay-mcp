@@ -12,8 +12,10 @@ import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createWorkbench } from '../server/workbench.mjs';
-import { Store } from '../../mcp/src/store.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {mockMcp,offlineMcp} from './mcp-fixture.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
@@ -27,97 +29,18 @@ const CAP_SECRET = 'cap-secret-xyz';                        // TabCapacity 阻�
 const FILLER_COUNT = 2010;                                  // 让任务总数超过默认 limit=2000
 
 // UI 测试（workbench-tasks-ui.test.mjs）复用同一套临时库与服务装置
-export async function seedTaskDb(root) {  mkdirSync(root, { recursive: true });
-  const store = new Store(root);
-  const insertJob = store.db.prepare(
-    "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)",
-  );
-  const job = (id, kind, args, plan, state, result, error, created) =>
-    insertJob.run(id, kind, JSON.stringify(args), JSON.stringify(plan), state,
-      result === null ? null : JSON.stringify(result), error, created);
-
-  // 旧待核对任务：created 最早，默认列表（前 2000）取不到，只能靠筛选/搜索直达
-  job('t-review-noproof', 'flow_video',
-    { request_id: 't-review-noproof', prompt: '无凭证视频', aspect_ratio: '9:16', duration_seconds: 8 },
-    { options: { aspect_ratio: '9:16', duration: '8' }, timeoutMs: 240000 },
-    'uncertain', null, '等待生成：中断后结果未知。', '2026-12-01T11:00:00.000Z');
-  job('t-review-proof', 'draw',
-    { request_id: 't-review-proof', prompt: LONG_PROMPT },
-    { sessionKey: 'draw:named:ep1', modelId: 'gemini-nano-banana-3' },
-    'uncertain',
-    { browserResult: { resumable: 0, epoch: 'e2', tabId: 5, optionSnapshot: { unreadable: [] } } },
-    '准备提交：点击后结果未确认。', '2026-12-01T12:00:00.000Z');
-  // flow_video 有凭证但缺 clip_id：queue.canRetry 只要求有 browserResult，仍可补下载
-  job('t-review-video', 'flow_video',
-    { request_id: 't-review-video', prompt: '凭证缺 clip_id', aspect_ratio: '9:16', duration_seconds: 8 },
-    { options: { aspect_ratio: '9:16', duration: '8' }, timeoutMs: 240000 },
-    'uncertain', { browserResult: { epoch: 'e4', tabId: 8 } }, null, '2026-12-01T13:00:00.000Z');
-  // flow_trim 的 proof.kind 必须等于任务 kind，且要有 scene_id 与 revision
-  job('t-trim-bad', 'flow_trim',
-    { request_id: 't-trim-bad', clip_id: 'c9', start_seconds: 0, end_seconds: 3 },
-    { options: {} },
-    'uncertain', { browserResult: { kind: 'flow_video', scene_id: 's1', revision: 'r1' } }, null, '2026-12-02T08:00:00.000Z');
-  job('t-trim-good', 'flow_trim',
-    { request_id: 't-trim-good', clip_id: 'c9', start_seconds: 0, end_seconds: 3 },
-    { options: {} },
-    'uncertain', { browserResult: { kind: 'flow_trim', scene_id: 's1', revision: 'r1' } }, null, '2026-12-02T09:00:00.000Z');
-
-  job('t-blocked', 'draw',
-    { request_id: 't-blocked', prompt: LONG_PROMPT },
-    { sessionKey: 'draw:named:ep1', modelId: 'gemini-nano-banana-3' },
-    'blocked', null, `${'校准检查：网页控件未完成，请检查当前页面。'.repeat(12)}（尾部证据）`, '2026-12-30T08:00:00.000Z');
-  job('t-held', 'discuss',
-    { request_id: 't-held', prompt: 'held 提示词', session: 'ep1-plot' },
-    { sessionKey: 'discuss:named:ep1-plot', modelId: 'gemini-4-neon' },
-    'held', null, '请先恢复同一会话中更早的任务。', '2026-12-30T09:00:00.000Z');
-  // held 也可能因标签页容量挂起（queue.pump 的 TabCapacity 分支，retry=false）
-  job('t-held-capacity', 'discuss',
-    { request_id: 't-held-capacity', prompt: '容量挂起', session: 'ep1-plot' },
-    { sessionKey: 'discuss:named:ep1-plot', modelId: 'gemini-4-neon' },
-    'held', { capacity: ['blocker-9', 'blocker-8'] }, '标签页容量不足：仍有任务占用会话页。', '2026-12-30T09:30:00.000Z');
-  job('t-download', 'tts',
-    { request_id: 't-download', text: '下载失败台词' },
-    { sessionKey: 'tts:model:gemini-3.8-flash-tts', modelId: 'gemini-3.8-flash-tts' },
-    'download_held',
-    { browserResult: { resumable: 1, epoch: 'e3', tabId: 7 }, capacity: [CAP_SECRET] },
-    '下载产物：标签页容量不足，下载被挂起。', '2026-12-30T10:00:00.000Z');
-  // download_queued 属进行中（补下载已排队，next() 会拾取），不是失败态
-  job('t-dl-queued', 'tts',
-    { request_id: 't-dl-queued', text: '补下载中台词' },
-    { sessionKey: 'tts:model:gemini-3.8-flash-tts', modelId: 'gemini-3.8-flash-tts' },
-    'download_queued',
-    { browserResult: { resumable: 1, epoch: 'e5', tabId: 11 }, timings_ms: { recovery_ms: 10 } },
-    null, '2026-12-30T10:30:00.000Z');
-  job('t-complete', 'flow_video',
-    { request_id: 't-complete', prompt: '完成视频', aspect_ratio: '9:16', duration_seconds: 8, model: 'veo-3.1-fast' },
-    { options: { aspect_ratio: '9:16', duration: '8', model: 'veo-3.1-fast' }, timeoutMs: 240000 },
-    'complete',
-    { clip_id: 'clip-1', bytes: 1234, browserResult: { epoch: SECRET_EPOCH, tabId: 9, resumable: 1 }, timings_ms: { generate: 5 } },
-    null, '2026-12-30T13:00:00.000Z');
-  // 升级前未决任务：browserResult 存在但无 epoch，legacyPending 的动态分支应捕获
-  job('t-legacy', 'draw',
-    { request_id: 't-legacy', prompt: 'legacy' },
-    { sessionKey: 'draw:named:legacy' },
-    'submitted', { browserResult: { tabId: 3 } }, null, '2026-12-29T08:00:00.000Z');
-
-  // 大量 filler：created 晚于旧待核对任务、早于 12-29，把旧任务挤出默认页
-  store.db.exec('BEGIN');
-  for (let i = 0; i < FILLER_COUNT; i += 1) {
-    const id = `filler-${String(i).padStart(4, '0')}`;
-    job(id, 'draw', { request_id: id, prompt: 'f' }, { sessionKey: 'draw:named:bulk' },
-      'blocked', null, null, new Date(Date.UTC(2026, 11, 15, 0, i)).toISOString());
+// Frozen baseline public responses, never the MCP database. Large synthetic
+// filler rows exercise paging controls without consulting any generation service.
+export async function seedTaskDb(root) {
+  const frozen=JSON.parse(await readFile(new URL('./task-wire-fixture.json',import.meta.url),'utf8'));
+  const rows=new Map(Object.values(frozen.details).map(r=>[r.id,r]));
+  for(let i=0;i<FILLER_COUNT;i++){
+    const id='filler-'+String(i).padStart(4,'0');
+    rows.set(id,{id,kind:'draw',args:{request_id:id,prompt:'f'},state:'blocked',recovery:'resubmit',created:new Date(Date.UTC(2026,11,15,0,i)).toISOString(),result:null});
   }
-  store.db.exec('COMMIT');
-
-  const insertTab = store.db.prepare(
-    'INSERT INTO studio_tabs(epoch,kind,slot,lease,session_key,target,phase,active,job_id,reason) VALUES(?,?,?,?,?,?,?,?,?,?)',
-  );
-  insertTab.run(SECRET_EPOCH, 'draw', 1, randomUUID(), 'draw:named:ep1', 'T1', 'bound', 1, 't-complete', null);
-  insertTab.run('epoch-other', 'tts', 1, randomUUID(), 'tts:model:x', null, 'unknown', 0, 't-download', '上次开页或关闭中断，请人工核对原窗口');
-
-  const dbPath = join(root, 'relay.sqlite');
-  store.close();
-  return { dbPath, bytes: await readFile(dbPath) };
+  const state={...frozen,rows,running:false,root};
+  const mcp=mockMcp(()=>state),snapshot=()=>JSON.stringify([...rows.values()]);
+  return {mcp,snapshot,bytes:snapshot()};
 }
 
 export async function makeWeb(base) {
@@ -133,11 +56,11 @@ export async function makeWeb(base) {
   return web;
 }
 
-export async function withServer(base, dbPath, run) {
+export async function withServer(base, mcp, run) {
   const workbench = createWorkbench({
     projectsRoot: join(base, 'projects'),
     staticDir: join(base, 'web'),
-    dbPath,
+    mcp,
     port: 0,
     host: '127.0.0.1',
   });
@@ -162,16 +85,12 @@ const rawRequest = (port, path, { method = 'GET', headers = {} } = {}) => new Pr
 
 const TOTAL = 12 + FILLER_COUNT;                            // 12 条具名 + filler
 
-defineTest('默认契约：任务库默认指向 .studio/relay.sqlite', () => {
-  const workbench = createWorkbench({});
-  assert.equal(workbench.dbPath, join(REPO_ROOT, '.studio', 'relay.sqlite'));
-});
 
 defineTest('任务列表：最新在前、截断说明、分类计数、字段收敛与脱敏', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-'));
   const web = await makeWeb(base);
-  const { dbPath, bytes } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp, bytes, snapshot } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const res = await fetch(`${origin}/api/tasks`);
     assert.equal(res.status, 200);
     const body = await res.json();
@@ -215,7 +134,7 @@ defineTest('任务列表：最新在前、截断说明、分类计数、字段�
     assert.equal(body.meta.serviceRunning, false);
     assert.ok(!Number.isNaN(Date.parse(body.meta.readAt)));
     // 只读：一轮请求后任务库字节不变
-    assert.ok(await readFile(dbPath).then(after => after.equals(bytes)), '任务库字节未变');
+    assert.equal(snapshot(),bytes,'查询不改变协议双工记录');
   });
   await rm(base, { recursive: true, force: true });
 });
@@ -223,8 +142,8 @@ defineTest('任务列表：最新在前、截断说明、分类计数、字段�
 defineTest('筛选：class 与 state 双口径可组合，截断后旧任务经筛选仍可达', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-filter-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const review = await (await fetch(`${origin}/api/tasks?class=review`)).json();
     assert.equal(review.total, 5);
     assert.equal(review.truncated, false);                   // 服务端先筛再截：单类不会被 2000 挤掉
@@ -253,8 +172,8 @@ defineTest('筛选：class 与 state 双口径可组合，截断后旧任务经�
 defineTest('搜索：编号子串大小写不敏感，截断外的旧任务可直接搜到', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-search-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const q = async params => (await (await fetch(`${origin}/api/tasks?${params}`)).json());
     const stale = await q('q=t-review-proof');
     assert.deepEqual(stale.tasks.map(task => task.id), ['t-review-proof']);
@@ -274,8 +193,8 @@ defineTest('搜索：编号子串大小写不敏感，截断外的旧任务可�
 defineTest('详情：恢复指引与 queue 语义一致（held 原号重提、容量阻塞、补下载口径）', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-detail-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const proof = await (await fetch(`${origin}/api/tasks/t-review-proof`)).json();
     assert.equal(proof.task.recovery, 'review');
     assert.equal(proof.task.downloadRetryable, true);
@@ -356,8 +275,8 @@ defineTest('详情：恢复指引与 queue 语义一致（held 原号重提、�
 defineTest('分页：offset 截取当前筛选结果，截断外旧任务经翻页可达', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-page-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const q = async params => (await (await fetch(`${origin}/api/tasks?${params}`)).json());
     const first = await q('limit=1000');
     assert.equal(first.tasks.length, 1000);
@@ -391,8 +310,8 @@ defineTest('分页：offset 截取当前筛选结果，截断外旧任务经翻�
 defineTest('槽位：实例哈希、挂起原因与升级前未决任务', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-slots-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const res = await fetch(`${origin}/api/slots`);
     assert.equal(res.status, 200);
     const body = await res.json();
@@ -421,15 +340,15 @@ defineTest('缺库与占用：任务接口 503 中文说明，不影响静态页
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-nodb-'));
   const web = await makeWeb(base);
   const missing = join(base, 'not-yet', 'relay.sqlite');
-  await withServer(base, missing, async origin => {
+  await withServer(base, offlineMcp, async origin => {
     const tasks = await fetch(`${origin}/api/tasks`);
     assert.equal(tasks.status, 503);
-    assert.match((await tasks.json()).error, /任务库不存在/);
+    assert.match((await tasks.json()).error, /MCP 执行服务未连接/);
     const detail = await fetch(`${origin}/api/tasks/any-id`);
     assert.equal(detail.status, 503);
     const slots = await fetch(`${origin}/api/slots`);
     assert.equal(slots.status, 503);
-    assert.match((await slots.json()).error, /任务库不存在/);
+    assert.match((await slots.json()).error, /MCP 执行服务未连接/);
     const page = await fetch(`${origin}/tasks.html`);
     assert.equal(page.status, 200);
   });
@@ -439,8 +358,8 @@ defineTest('缺库与占用：任务接口 503 中文说明，不影响静态页
 defineTest('静态：任务页三件套按约定类型返回，白名单外仍 404', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-static-'));
   const web = await makeWeb(base);
-  const { dbPath } = await seedTaskDb(join(base, 'studio'));
-  await withServer(base, dbPath, async origin => {
+  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  await withServer(base, mcp, async origin => {
     const port = new URL(origin).port;
     for (const [path, type, snippet] of [
       ['/tasks.html', 'text/html; charset=utf-8', '任务中心'],

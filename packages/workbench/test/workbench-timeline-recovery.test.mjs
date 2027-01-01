@@ -4,7 +4,9 @@ import { mkdtemp, mkdir, writeFile, readFile, truncate, rm } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-recovery-'));

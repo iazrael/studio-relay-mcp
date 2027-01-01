@@ -5,12 +5,12 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { batch } from '../../packages/mcp/tools/flow-batch.mjs';
-import { artifactFingerprint, publishArtifact } from '../../packages/mcp/src/artifact.mjs';
+import { batch } from '../tools/flow-batch.mjs';
+import { createHash } from 'node:crypto';
 
 const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
 const filters=spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'';
-const kit=(...args)=>execFileSync('python3',[fileURLToPath(new URL('../../packages/mcp/tools/videokit.py',import.meta.url)),...args],{encoding:'utf8',stdio:'pipe'});
+const kit=(...args)=>execFileSync('python3',[fileURLToPath(new URL('../tools/videokit.py',import.meta.url)),...args],{encoding:'utf8',stdio:'pipe'});
 function workspace(t) {
   const dir=mkdtempSync(join(tmpdir(),'video-kit-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -41,7 +41,7 @@ test('首次入库核对 MCP 指纹，拒绝可解码但内容不符的视频',{
   await assert.rejects(run('0'.repeat(64)),/指纹/);
   assert.equal(existsSync(path('assets/take.mp4')),false);
   assert.equal(JSON.parse(readFileSync(path('jobs/take.json'))).sha256,undefined);
-  await run((await artifactFingerprint(source)).sha256);
+  await run(createHash('sha256').update(readFileSync(source)).digest('hex'));
   assert.deepEqual(readFileSync(path('assets/take.mp4')),readFileSync(source));
 });
 
@@ -255,20 +255,6 @@ test('曲线跨多次转向及短尾段保持时间、位置和透明度连续',
   assert.ok(levels.size>1);
 });
 
-
-test('真实 MP4 补取落盘另存，指纹相同且可完整解码',{skip:!filters},async t=>{
-  const path=workspace(t), original=path('original.mp4'), damaged=path('delivery.mp4');
-  clip(original);
-  const expected=await artifactFingerprint(original,{mp4:true});
-  const data=readFileSync(original);
-  const partial=data.subarray(0,-16);
-  writeFileSync(damaged,partial);
-  assert.equal(await artifactFingerprint(damaged,{mp4:true}),null);
-  const restored=await publishArtifact(original,damaged,{mp4:true,recovery:expected});
-  assert.deepEqual(await artifactFingerprint(restored.path,{mp4:true}),expected);
-  assert.deepEqual(readFileSync(damaged),partial);
-  execFileSync(ff,['-v','error','-xerror','-i',restored.path,'-f','null','-']);
-});
 
 test('视频批次只计算新提交，已完成镜头不占下一批名额',{skip:!filters},async t=>{
   const path=workspace(t), project=path('project.json'), source=path('clip.mp4');

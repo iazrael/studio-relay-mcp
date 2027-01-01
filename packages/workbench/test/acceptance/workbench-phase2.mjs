@@ -1,6 +1,6 @@
 // New authoring journey: start empty, use real local UI for all positive writes.
 // Only the paid Provider is a fake; no server accesses Google or a real account.
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from '../mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
@@ -9,7 +9,9 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import { inputMedia, sha, fileSha, filmMetrics, samples, rms } from './phase2-fixture.mjs';
 import { issue as oldIssue, makeFixture, hashes } from './workbench-fixture.mjs';
 
@@ -24,7 +26,7 @@ const media=inputMedia(join(scratch,'input-media'));
 const rows=new Map(),submissions=[];let submitCalls=0;
 const fakeQueue={
   config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/fixture'}},
-  studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),
+  studio:{root:studio},rows,db:{get:id=>rows.get(id)},paused:new Map(),
   submit(kind,args){
     submitCalls++;
     assert.equal(kind,'flow_video');assert.ok(!rows.has(args.request_id),'fake queue was called twice for the same request');
@@ -37,7 +39,7 @@ async function step(name,fn){console.log(name);await fn();report.steps.push(name
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- server=createWorkbench({projectsRoot:projects,dbPath:join(scratch,'no-real-task-db.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>fakeQueue)});
+ server=createWorkbench({projectsRoot:projects,dbPath:join(scratch,'no-real-task-db.sqlite'),host:'127.0.0.1',port:0,mcp:mockMcp(()=>fakeQueue)});
  await server.start();origin='http://127.0.0.1:'+server.server.address().port;apiBase=id?'/api/projects/'+encodeURIComponent(id):null;
 }
 async function newPage(mobile=false){

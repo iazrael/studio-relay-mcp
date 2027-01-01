@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { chromium } from 'playwright';
-import { createWorkbench } from '../../packages/workbench/server/workbench.mjs';
+import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import { inputMedia, fileSha } from './phase2-fixture.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'workbench-ui-matrix-'));
@@ -229,7 +231,7 @@ async function seedHistory(){
 async function checkSafeArea(){
  const html=await page.locator('meta[name=viewport]').getAttribute('content');
  check(html.includes('viewport-fit=cover'),'P2','mobile viewport opts into safe-area support');
- const source=['style.css','storyboard.css','timeline.css'].map(f=>readFileSync(fileURLToPath(new URL('../../packages/workbench/web/'+f,import.meta.url)),'utf8')).join('\n');
+ const source=['style.css','storyboard.css','timeline.css'].map(f=>readFileSync(fileURLToPath(new URL('../../web/'+f,import.meta.url)),'utf8')).join('\n');
  check(source.includes('safe-area-inset-bottom')&&source.includes('safe-area-inset-top'),'P2','layout explicitly accounts for safe-area insets');
  // Chromium often reports 0 insets in mobile emulation. Use supported CDP
  // emulation if available, do not mistake a zero-valued inset for iOS proof.

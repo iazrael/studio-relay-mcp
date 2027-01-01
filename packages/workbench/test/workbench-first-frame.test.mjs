@@ -1,14 +1,16 @@
 // Actual HTTP + durable draft/store and local PNG; fake queue is the only upstream seam.
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from './mcp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,realpath,readFile,writeFile,rm,symlink,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PNG} from 'pngjs';
-import {config} from '../../mcp/test/fixture.mjs';
-import {resolveJobPlan} from '../../mcp/src/config.mjs';
-import {createWorkbench} from '../server/workbench.mjs';
+import {config} from './mcp-fixture.mjs';
+import {resolveJobPlan} from './mcp-fixture.mjs';
+import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import {sha} from '../server/workbench-generation-ledger.mjs';
 
 const shotId=id=>'shot-new-00000000-0000-4000-8000-00000000000'+id;
@@ -18,9 +20,9 @@ async function fixture(t){
  await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
  for(const name of ['draft','project','production'])await writeFile(join(dir,name+'.json'),JSON.stringify({shots:[],captions:[]}));
  await writeFile(join(dir,'assets/reference.png'),pic());
- const queue={config,studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),submit(kind,args){calls.push({kind,args});rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(config,kind,args))});}};
+ const queue={config,studio:{root:studio},rows,db:{get:id=>rows.get(id)},paused:new Map(),submit(kind,args){calls.push({kind,args});rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(config,kind,args))});}};
  let wb,origin,api;
- const start=async()=>{const old=process.env.STUDIO_WORKBENCH_WRITE;try{process.env.STUDIO_WORKBENCH_WRITE='1';wb=createWorkbench({projectsRoot:root,port:0,executor:workbenchExecutor(()=>f.queue),dbPath:join(root,'absent.sqlite')});}finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;api=origin+'/api/projects/'+encodeURIComponent(projectId);};
+ const start=async()=>{const old=process.env.STUDIO_WORKBENCH_WRITE;try{process.env.STUDIO_WORKBENCH_WRITE='1';wb=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>f.queue),dbPath:join(root,'absent.sqlite')});}finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;api=origin+'/api/projects/'+encodeURIComponent(projectId);};
  const f={root,dir,studio,projectId,rows,calls,queue,start,close:()=>wb.close(),request:(path,body,method='POST')=>fetch(api+path,{method:body===undefined?'GET':method,headers:{origin,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})};
  t.after(async()=>{await wb?.close();await rm(root,{recursive:true,force:true});});
  await start();const snap=await (await f.request('/storyboard-draft')).json();
@@ -121,48 +123,33 @@ test('读历史仍能收录但旧版本和锁镜不能绑定；伪造名/跨项�
  const listed=await (await f.request('/assets')).json();assert.ok(!listed.assets.some(a=>a.name===name));
  await rm(join(f.dir,forged));await symlink(path,join(f.dir,forged));assert.equal((await f.save(d=>d.shots[1].source=forged)).status,400);
 });
-test('真实 queue double 保留普通 draw 元数据，专用首帧下载SHA；blocked 与 uncertain 严格区别',async t=>{
- const f=await fixture(t),{JobQueue}=await import('../../mcp/src/queue.mjs'),{launchDouble}=await import('../../mcp/test/double.mjs');
- let q=new JobQueue(f.studio,config,launchDouble);f.queue=q;
- try{
-   q.submit('draw',{request_id:'ordinary',session:'ordinary',prompt:'ordinary asset',references:[]});await q.worker;
-   assert.equal(q.db.get('ordinary').state,'complete');
-   assert.equal(JSON.parse(q.db.get('ordinary').result).sha256,undefined);
-   const settings={prompt:'首帧已确认下载',referenceIds:[]},p=(await(await f.post({action:'preview',settings})).json()).preview;
-   assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);
-   await q.worker;const row=q.db.get(p.requestId),o=JSON.parse(row.result);
-   assert.equal(row.state,'complete',row.error);assert.equal(o.sha256,sha(await readFile(o.path)));
-   assert.match(o.browserResult.imageKey,/^[a-f0-9]{64}$/);
-   // Existing queue states are directly surfaced, no invented failed/unknown mapping.
-   q.db.set(p.requestId,'blocked',{});const b=(await f.get()).records.find(r=>r.requestId===p.requestId);assert.equal(b.state,'blocked');assert.equal(b.collect,false);assert.equal(b.canAbandon,false);
-   const next={prompt:'下一个明确请求',referenceIds:[]};assert.ok((await (await f.post({action:'preview',settings:next})).json()).preview);
-   q.db.set(p.requestId,'uncertain',{});const u=await f.get();assert.equal(u.records.find(r=>r.requestId===p.requestId).state,'uncertain');assert.equal(u.preview,null);assert.equal(u.records[0].canAbandon,false);
-   assert.equal((await f.post({action:'abandon',confirmed:true,requestId:p.requestId})).status,409);
-   assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);
-   const clicks=await readFile(join(f.studio,'clicks.jsonl'),'utf8');assert.equal(clicks.trim().split('\n').length,2);
- }finally{await q.close();}
+test('公开 MCP 回执明确区分 blocked 与 uncertain；历史原请求不可再次生成',async t=>{
+ const f=await fixture(t);
+ const settings={prompt:'首帧已确认下载',referenceIds:[]},p=(await(await f.post({action:'preview',settings})).json()).preview;
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);
+ await f.complete(p.requestId);
+ const record=(await f.get()).records.find(r=>r.requestId===p.requestId);assert.equal(record.state,'complete');assert.equal(record.collect,true);
+ const row=f.rows.get(p.requestId);
+ row.state='blocked';const b=(await f.get()).records.find(r=>r.requestId===p.requestId);assert.equal(b.state,'blocked');assert.equal(b.collect,false);assert.equal(b.canAbandon,false);
+ const next={prompt:'下一个明确请求',referenceIds:[]};assert.ok((await (await f.post({action:'preview',settings:next})).json()).preview);
+ row.state='uncertain';const u=await f.get();assert.equal(u.records.find(r=>r.requestId===p.requestId).state,'uncertain');assert.equal(u.preview,null);assert.equal(u.records[0].canAbandon,false);
+ assert.equal((await f.post({action:'abandon',confirmed:true,requestId:p.requestId})).status,409);
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest,settings})).status,200);assert.equal(f.calls.length,1);
 });
-test('实际 queue 的打开失败无点击为 blocked；生成点击后断线为 uncertain，不能再派发',async t=>{
- const f=await fixture(t),{JobQueue}=await import('../../mcp/src/queue.mjs'),{launchDouble}=await import('../../mcp/test/double.mjs');
+test('MCP 返回打开失败 blocked 后可明确发起新请求；原请求结果 uncertain 不修改连续画面',async t=>{
+ const f=await fixture(t);
  await writeFile(join(f.dir,'assets/continuous.png'),pic(21));await writeFile(join(f.dir,'assets/tail.png'),pic(22));
  assert.equal((await f.save(d=>{d.shots[0].source='assets/continuous.png';d.shots[0].referenceIds=['assets/tail.png'];})).status,200);
  const baseline=(await f.draft()).draft.shots[0];
- let failOpen=true;
- const q=new JobQueue(f.studio,config,home=>failOpen?Promise.reject(Error('fixture open failed')):launchDouble(home));f.queue=q;
- try{
-   const p=(await f.get()).preview;assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest})).status,200);
-   await q.worker;assert.equal(q.db.get(p.requestId).state,'blocked');
-   assert.equal(await readFile(join(f.studio,'clicks.jsonl'),'utf8').catch(e=>e.code==='ENOENT'?'':Promise.reject(e)),'');
-   assert.equal((await f.get()).records[0].state,'blocked');assert.deepEqual((await f.draft()).draft.shots[0],baseline);
-   failOpen=false;
-   const settings={prompt:'DISCONNECT_AFTER_CLICK',referenceIds:[]},n=(await(await f.post({action:'preview',settings})).json()).preview;
-   assert.ok(n);assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
-   await q.worker;const row=q.db.get(n.requestId);assert.equal(row.state,'uncertain',row.error);
-   const view=await f.get();assert.equal(view.preview,null);assert.equal(view.records.find(r=>r.requestId===n.requestId).state,'uncertain');
-   assert.equal((await f.post({action:'abandon',confirmed:true,requestId:n.requestId})).status,409);
-   assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
-   assert.equal((await readFile(join(f.studio,'clicks.jsonl'),'utf8')).trim().split('\n').length,1);assert.deepEqual((await f.draft()).draft.shots[0],baseline);
- }finally{await q.close();}
+ const p=(await f.get()).preview;assert.equal((await f.post({action:'submit',confirmed:true,digest:p.digest})).status,200);
+ f.rows.get(p.requestId).state='blocked';assert.equal((await f.get()).records[0].state,'blocked');assert.deepEqual((await f.draft()).draft.shots[0],baseline);
+ const settings={prompt:'DISCONNECT_AFTER_CLICK',referenceIds:[]},n=(await(await f.post({action:'preview',settings})).json()).preview;
+ assert.ok(n);assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
+ f.rows.get(n.requestId).state='uncertain';
+ const view=await f.get();assert.equal(view.preview,null);assert.equal(view.records.find(r=>r.requestId===n.requestId).state,'uncertain');
+ assert.equal((await f.post({action:'abandon',confirmed:true,requestId:n.requestId})).status,409);
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:n.digest,settings})).status,200);
+ assert.equal(f.calls.length,2);assert.deepEqual((await f.draft()).draft.shots[0],baseline);
 });
 test('合法首帧进入真实成片；原素材被换内容后禁止导出和对外播放',async t=>{
  const f=await fixture(t),{preview}=await f.get();

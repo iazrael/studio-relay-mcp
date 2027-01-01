@@ -1,7 +1,7 @@
 // Real local browser and native media; only provider submissions are mocked.
 // All pictures are synthetic calibration colours. No user project, real account,
 // Google request or copyrighted music is accessed.
-import {workbenchExecutor} from '@studio-relay/mcp/workbench-port';
+import {mockMcp} from '../mcp-fixture.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
@@ -10,10 +10,11 @@ import {basename,join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
-import {config as drawConfig} from '../../packages/mcp/test/fixture.mjs';
-import {resolveJobPlan} from '../../packages/mcp/src/config.mjs';
-import {Store} from '../../packages/mcp/src/store.mjs';
-import {createWorkbench} from '../../packages/workbench/server/workbench.mjs';
+import {config as drawConfig} from '../mcp-fixture.mjs';
+import {resolveJobPlan} from '../mcp-fixture.mjs';
+import {createWorkbench as realWorkbench} from '../../server/workbench.mjs';
+import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
+const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 import {inputMedia,sha,fileSha,filmMetrics,samples} from './phase2-fixture.mjs';
 
 const root=realpathSync(mkdtempSync(join(tmpdir(),'studio-phase6-'))),
@@ -33,9 +34,8 @@ const magenta=pic('magenta-source.png',[205,30,170]);ff('-i',magenta,'-frames:v'
 const configuration={...drawConfig,flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/fixture'}};
 const report={outcome:'FAIL',build:process.env.WORKBENCH_TEST_BUILD??'not supplied',steps:[],visual:[],externalRequests:[],screenshots:[],limitations:['Chromium touch simulation; iOS device and live Google/quality not verified.','Synthetic test colors and deterministic local queue, not original video production.']};
 const rows=new Map(),calls=[];let ambiguous=false,connected=true,writable=true;
-const store=new Store(studio),persist=row=>store.db.prepare('INSERT OR REPLACE INTO jobs(id,kind,args,plan,state,result,created) VALUES (?,?,?,?,?,?,?)')
- .run(row.id,row.kind,row.args,row.plan,row.state,row.result??'{}',new Date().toISOString());
-const queue={config:configuration,studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),
+const persist=row=>{row.created??=new Date().toISOString();};
+const queue={config:configuration,studio:{root:studio},rows,db:{get:id=>rows.get(id)},paused:new Map(),
  submit(kind,args){calls.push({kind,args:structuredClone(args)});assert.ok(!rows.has(args.request_id),'same request submitted twice');
   if(ambiguous){ambiguous=false;throw Error('synthetic lost acknowledgment');}
   const row={id:args.request_id,kind,args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(configuration,kind,args)),state:'submitted',result:'{}'};
@@ -53,7 +53,7 @@ const step=async(name,fn)=>{console.log(name);await fn();report.steps.push(name)
 async function snap(name){await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled',scale:'device'});report.screenshots.push(name+'.png');}
 async function start(){
  process.env.STUDIO_WORKBENCH_WRITE=writable?'1':'0';
- app=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,executor:workbenchExecutor(()=>connected?queue:null)});
+ app=createWorkbench({projectsRoot:projects,dbPath:join(studio,'relay.sqlite'),host:'127.0.0.1',port:0,mcp:mockMcp(()=>connected?queue:null)});
  await app.start();origin='http://127.0.0.1:'+app.server.address().port;
 }
 async function newPage(){ctx=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -352,4 +352,4 @@ try{
  });
  report.outcome='PASS';
 }catch(err){report.error=String(err.stack||err);console.error(report.error);process.exitCode=1;try{await snap('failure');report.pageAtFailure=await page.locator('body').innerText({timeout:2000});}catch{}}
-finally{report.calls=calls;await browser?.close();await app?.close();store.close();writeFileSync(join(evidence,'report.json'),JSON.stringify(report,null,2)+'\n');rmSync(root,{recursive:true,force:true});console.log(report.outcome,evidence);}
+finally{report.calls=calls;await browser?.close();await app?.close();writeFileSync(join(evidence,'report.json'),JSON.stringify(report,null,2)+'\n');rmSync(root,{recursive:true,force:true});console.log(report.outcome,evidence);}
