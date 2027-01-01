@@ -1,9 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
+import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {mkdtemp,rm,readFile,writeFile,mkdir,readdir,symlink} from 'node:fs/promises';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {PNG} from 'pngjs';
 import {timelineProjection} from '../tools/workbench-timeline.mjs';
 import {exportTimeline,makeRenderPlan} from '../tools/workbench-render.mjs';
@@ -27,8 +28,10 @@ test('镜头范围、分割、绑定字幕和绝对字幕源于一个模型，�
 });
 
 const art=color=>{const img=new PNG({width:108,height:192});for(let p=0;p<img.data.length;p+=4){img.data.set([...color,255],p);}return PNG.sync.write(img)};
-const frame=(file,n)=>execFileSync('ffmpeg',['-v','error','-i',file,'-vf',`select=eq(n\\,${n}),crop=16:16:100:200,scale=1:1`,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1']);
-test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字幕与最后一帧', {timeout:90000},async t=>{
+const ff=process.env.FFMPEG??(existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
+const hasKit=spawnSync('python3',['-V']).status===0 && spawnSync('ffprobe',['-version']).status===0 && (spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'').includes(' ass ');
+const frame=(file,n)=>execFileSync(ff,['-v','error','-i',file,'-vf',`select=eq(n\\,${n}),crop=16:16:100:200,scale=1:1`,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1']);
+test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字幕与最后一帧', {timeout:90000,skip:!hasKit&&'requires python3, ffprobe and FFmpeg with libass'},async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-time-edits-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const projectId='第1期-测试',base=join(root,projectId,'制作'),assets=join(base,'assets');
   await mkdir(assets,{recursive:true});
@@ -49,6 +52,8 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
   await symlink(join(assets,'r.png'),join(assets,'linked.png'));
   await assert.rejects(exportTimeline(root,projectId,{revision:3,doc:{...doc,shots:[{...shots[0],source:'assets/linked.png'},shots[1]],timeline:{}}}),/符号链接/);
+  await assert.rejects(exportTimeline(root,projectId,{revision:4,doc:{...doc,shots:[{...shots[0],source:'assets/missing.mp4'},shots[1]],timeline:{}}}),err=>err.code==='LOCAL_RENDER_INVALID');
+  await assert.rejects(exportTimeline(root,projectId,{revision:5,doc,sources:{draft:{bytes:3,sha256:'changed'}}}),err=>err.code==='LOCAL_RENDER_INVALID');
   assert.deepEqual(await readdir(join(base,'renders')),[result.directory.split('/').at(-1)]);
 });
 

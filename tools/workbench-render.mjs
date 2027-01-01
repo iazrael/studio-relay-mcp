@@ -13,7 +13,7 @@ const run=promisify(execFile);
 const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
 const allowedImage=/^\.(png|jpe?g|webp)$/i;
 const allowedMedia=/^\.(png|jpe?g|webp|mp4|m4v|mov|webm|mkv|mp3|wav|m4a|aac|flac|ogg|opus)$/i;
-const fail=m=>{throw Error(m);};
+const fail=m=>{throw Object.assign(Error(m),{code:'LOCAL_RENDER_INVALID'});};
 async function dir(path){
   const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink())fail('工程或导出目录无效');return path;
 }
@@ -28,7 +28,8 @@ async function json(path, expected) {
 async function media(base,name){
   if(typeof name!=='string'||!name || /[\\:\x00-\x1f]/.test(name) || name.split('/').some(s=>!s||s==='.'||s==='..')||!allowedMedia.test(extname(name))) fail('不是有效的工程内素材');
   const path=join(base,name);
-  if(await realpath(path)!==path || !(await lstat(path)).isFile())fail('素材缺失、越界或使用了符号链接：'+name);
+  try{if(await realpath(path)!==path || !(await lstat(path)).isFile())fail('素材缺失、越界或使用了符号链接：'+name);}
+  catch(err){if(['ENOENT','ELOOP','ENOTDIR'].includes(err.code))fail('素材不存在或已被移动：'+name);throw err;}
 }
 
 const identity=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');
@@ -103,7 +104,8 @@ export async function exportTimeline(root,projectId,{revision,doc,sources:expect
     const input=join(staging,'timeline.json');
     await writeFile(input,JSON.stringify(p,null,2),{flag:'wx'});
     try{await run('python3',['-B',kit,'render',input,work,'--preset','preview','--asset-root',frozen],{timeout:10*60*1000,maxBuffer:8*1024*1024});}
-    catch(e){throw Error('本地渲染失败：'+(e.stderr||e.message).trim().split('\n').at(-1).slice(0,500));}
+    catch(e){const message=(e.stderr||e.message).trim().split('\n').at(-1).slice(0,500);
+      if(message.startsWith('ValueError:'))fail('本地渲染失败：'+message);throw Error('本地渲染失败：'+message);}
     const report=JSON.parse(await readFile(join(work,'report.json'),'utf8'));
     if(!Number.isFinite(report.video)||Math.abs(report.video-plan.duration)>.1)fail('成片时长验收失败');
     for(const {origin,stamp} of receipts) if(await realpath(origin)!==origin || identity(await lstat(origin,{bigint:true}))!==stamp)fail('导出期间素材已更换，请重新导出');
