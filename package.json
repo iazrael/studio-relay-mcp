@@ -8,37 +8,13 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node src/server.mjs",
-    "setup": "node src/setup.mjs",
-    "test": "node tools/test-suites.mjs unit",
-    "test:workbench-acceptance": "node tools/test-suites.mjs acceptance",
-    "test:workbench": "node tools/test-suites.mjs workbench",
-    "test:workbench-media": "node tools/test-suites.mjs media",
-    "test:flow-browser": "node tools/test-suites.mjs flow",
-    "test:video": "node tools/test-suites.mjs video",
-    "test:all": "node tools/test-suites.mjs all",
-    "test:workbench-phase2": "node tools/test-suites.mjs phase2",
-    "test:workbench-visual": "node tools/test-suites.mjs visual",
-    "test:workbench-phase3": "node tools/test-suites.mjs phase3",
-    "test:workbench-phase4": "node tools/test-suites.mjs phase4",
-    "test:workbench-phase5": "node tools/test-suites.mjs phase5",
-    "test:workbench-phase6": "node tools/test-suites.mjs phase6",
-    "start:mcp": "npm run start -w @studio-relay/mcp",
-    "start:workbench": "npm run start -w @studio-relay/workbench",
-    "test:mcp": "npm test -w @studio-relay/mcp",
-    "test:workbench-unit": "npm test -w @studio-relay/workbench",
-    "test:integration": "node tools/test-suites.mjs integration"
+    "test:integration": "node --test --test-concurrency=1 --test-timeout=120000 test/integration/*.test.mjs"
   },
   "workspaces": [
     "packages/*"
   ],
   "devDependencies": {
     "@modelcontextprotocol/client": "2.5.0",
-    "playwright": "1.57.0",
     "pngjs": "7.0.0"
-  },
-  "dependencies": {
-    "@studio-relay/mcp": "0.2.0",
-    "@studio-relay/workbench": "0.2.0"
   }
 }
