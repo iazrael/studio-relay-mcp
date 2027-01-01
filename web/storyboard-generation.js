@@ -16,7 +16,7 @@ export function createShotGeneration(root,{projectId,getContext,onCandidate,api}
     const refresh=button('刷新任务',()=>load(false));refresh.disabled=busy;head.append(refresh);body.append(head);
     if(data?.frameOptions){
       if(!settings){settings={model:'Veo 3.1 - Lite',aspectRatio:'9:16',startFrame:data.frameOptions[0]??'',endFrame:''};}
-      const field=(label,node)=>{const holder=el('label');holder.append(el('span',label),node);body.append(holder);};
+      const field=(label,node)=>{const holder=el('label');node.setAttribute('aria-label',label);holder.append(el('span',label),node);body.append(holder);};
       const model=el('input');model.value=settings.model;model.maxLength=100;model.placeholder='填写已校准网页的模型名';model.oninput=()=>{settings.model=model.value;preview=null;status='参数已修改，请重新核对。';renderPreview();};field('模型',model);
       const select=(label,key,options)=>{const s=el('select');for(const [v,t] of options){const o=el('option',t);o.value=v;s.append(o);}s.value=settings[key];s.onchange=()=>{settings[key]=s.value;preview=null;status='参数已修改，请重新核对。';renderPreview();};field(label,s);};
       select('画幅','aspectRatio',[['9:16','9:16 竖屏'],['16:9','16:9 横屏']]);
@@ -26,10 +26,10 @@ export function createShotGeneration(root,{projectId,getContext,onCandidate,api}
     const panel=el('div');panel.className='generation-preview';body.append(panel);
     renderPreview();
     for(const row of data?.records??[]){
-      const card=el('div');card.className='generation-record';const heading=el('strong',row.candidate?'已收录候选':`${labels[row.state]??row.state} · 草稿 ${row.revision}`);card.append(heading);
+      const card=el('div');card.className='generation-record';const historical=row.revision!==context.revision;const heading=el('strong',row.candidate?'已收录候选':`${labels[row.state]??row.state} · 草稿 ${row.revision}`);card.append(heading);if(historical)card.append(el('p',`历史候选 · 原版本 ${row.revision}，不代表当前输入`));
       const id=el('code',row.requestId);card.append(id);
       if(!row.candidate){const a=el('a','到任务中心核对原任务');a.href=`/tasks.html?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(row.requestId)}`;card.append(a);}
-      if(row.collect){const b=button('收录为候选',()=>post({action:'collect',requestId:row.requestId,confirmed:true}));b.disabled=busy||!context.canWrite||row.revision!==context.revision;card.append(b);}body.append(card);
+      if(row.collect){const b=button('收录为候选',()=>post({action:'collect',requestId:row.requestId,confirmed:true}));b.disabled=busy||!context.canWrite;card.append(b);}body.append(card);
     }
   }
   function renderPreview(){const panel=body.querySelector('.generation-preview');if(!panel)return;panel.replaceChildren();

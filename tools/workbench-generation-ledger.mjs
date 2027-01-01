@@ -37,7 +37,7 @@ export async function generationReceipt(dir,record){
   const receipt=json(await safeBytes(dir,'jobs/'+record.requestId+'.json',256*1024));
   if(JSON.stringify(receipt?.args)!==JSON.stringify(record.args)||typeof receipt.clip_id!=='string'||!receipt.clip_id||!validDigest(receipt.sha256))return null;
   const source='assets/'+record.requestId+'.mp4';if(await candidateMediaHash(dir,source)!==receipt.sha256)return null;
-  return {id:record.requestId,shotId:record.shotId,source,sha256:receipt.sha256};
+  return {id:record.requestId,shotId:record.shotId,source,sha256:receipt.sha256,generationRevision:record.revision};
 }
 export async function workbenchCandidates(dir,projectId){
   const candidates=[];for(const record of await generationRecords(dir,projectId)){const candidate=await generationReceipt(dir,record);if(candidate)candidates.push(candidate);}return candidates;

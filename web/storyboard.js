@@ -1099,6 +1099,8 @@ function renderVersions(shot) {
     const current=(shot.adoptedCandidate?.id ?? null)===c.id, asset=state.assets.get(`制作/${c.source}`);
     const card=el('div','sb-version');card.classList.toggle('chosen',current);
     card.append(el('strong',null,c.id ?? '原始素材'));
+    const origin=state.candidates.find(entry=>entry.shotId===shot.id&&entry.id===c.id)?.generationRevision;
+    if(origin)card.append(el('small',null,origin===state.disk.revision?`生成于版本 ${origin}`:`历史候选 · 原版本 ${origin}`));
     const media=el('div','sb-version__media');card.append(media);
     if(asset && ['image','video'].includes(asset.kind)){
       const node=el(asset.kind==='image'?'img':'video'); if(asset.kind==='video'){node.controls=true;node.playsInline=true;node.preload='metadata';}else node.alt=c.id??'原稿';

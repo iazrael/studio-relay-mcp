@@ -14,7 +14,7 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
   const shot={id:'s1',source:'assets/frame.jpg',start:0,end:4,flow:{prompt:'自然光下江南院落',model:' Veo 3.1 - Lite ',aspect_ratio:'9:16',duration_seconds:4,start_frame:'assets/frame.jpg'}};
   const jpg=await readFile(new URL('../examples/demo/jiangnan-portrait.jpg',import.meta.url));await writeFile(join(dir,'assets/frame.jpg'),jpg);
-  const original=Buffer.from(JSON.stringify({shots:[shot]}));await writeFile(join(dir,'project.json'),original);await writeFile(join(dir,'draft.json'),original);
+  const original=Buffer.from(JSON.stringify({shots:[shot,{...shot,id:'s2',start:4,end:8}]}));await writeFile(join(dir,'project.json'),original);await writeFile(join(dir,'draft.json'),original);
   const rows=new Map();let submits=0,attached=true;
   const queue={config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/local-fixture'}},studio:{root:studio},db:{get:id=>rows.get(id)},submit(kind,args){submits++;rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'submitted',result:'{}'});}};
   const previous=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';const workbench=createWorkbench({projectsRoot:root,port:0,executor:()=>attached?queue:undefined,dbPath:join(temp,'does-not-exist')});if(previous===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=previous;
@@ -37,13 +37,14 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   assert.equal((await post({action:'submit',confirmed:true,digest:preview.digest})).status,200);assert.equal(submits,1);assert.equal((await get(generation)).preview,null);
   const wrongShot=await fetch(base+'/shots/s2/generation',{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({action:'collect',requestId:preview.requestId,confirmed:true})});assert.equal(wrongShot.status,409);
   attached=false;assert.equal((await get(generation)).records[0].requestId,preview.requestId);attached=true;
+  const edit=await get(draft);edit.draft.shots[1].narration='其他镜头修改后保存';assert.equal((await fetch(draft,{method:'PUT',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({baseRevision:1,doc:edit.draft})})).status,200);
   const row=rows.get(preview.requestId),path=join(studio,'outputs',preview.requestId+'.mp4');row.state='complete';row.result=JSON.stringify({path,sha256:'0'.repeat(64),bytes:1,clip_id:'clip',browserResult:{clip_id:'clip'}});
   await writeFile(path,'invalid');assert.equal((await post({action:'collect',requestId:preview.requestId,confirmed:true})).status,409);assert.equal((await get(draft)).storyboard.candidates?.length??0,0);
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-loop','1','-i',join(dir,'assets/frame.jpg'),'-t','0.5','-vf','scale=180:-2','-pix_fmt','yuv420p','-an',path]);const bytes=await readFile(path);row.result=JSON.stringify({path,sha256:hash(bytes),bytes:bytes.length,clip_id:'clip',browserResult:{clip_id:'clip'}});
-  await page.reload();await page.locator('.sb-shot').first().click();await page.locator('#shot-generation summary').click();await page.getByRole('button',{name:'收录为候选',exact:true}).click();await page.getByText('已收录候选',{exact:true}).waitFor();
-  const after=await get(draft),take=after.storyboard.candidates.find(c=>c.id===preview.requestId);assert.equal(take.sha256,hash(bytes));assert.equal(take.shotId,'s1');assert.equal(after.draft.shots[0].adoptedCandidate,undefined);
+  await page.reload();await page.locator('.sb-shot').first().click();await page.locator('#shot-generation summary').click();await page.getByText('历史候选 · 原版本 1，不代表当前输入').waitFor();await page.getByRole('button',{name:'收录为候选',exact:true}).click();await page.getByText('已收录候选',{exact:true}).waitFor();
+  const after=await get(draft),take=after.storyboard.candidates.find(c=>c.id===preview.requestId);assert.equal(take.sha256,hash(bytes));assert.equal(take.shotId,'s1');assert.equal(take.generationRevision,1);assert.equal(after.draft.shots[0].adoptedCandidate,undefined);
   assert.deepEqual(await readFile(join(dir,'project.json')),original);assert.deepEqual(await readFile(join(dir,'assets/frame.jpg')),jpg);
   await page.locator('#versions summary').click();await page.locator('.sb-version').filter({hasText:preview.requestId}).getByRole('button',{name:'采用此版本'}).click();await page.getByRole('button',{name:'保存修改'}).click();
-  await page.waitForFunction(()=>document.querySelector('#dirty')?.textContent.includes('已落盘版本 2'));const saved=await get(draft);assert.equal(saved.draft.shots[0].adoptedCandidate.id,preview.requestId);assert.equal(saved.version,2);assert.equal(submits,1);
+  await page.waitForFunction(()=>document.querySelector('#dirty')?.textContent.includes('已落盘版本 3'));const saved=await get(draft);assert.equal(saved.draft.shots[0].adoptedCandidate.id,preview.requestId);assert.equal(saved.version,3);assert.equal(submits,1);
   if(process.env.RELAY_GENERATION_CAPTURE)await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'candidate-adopted.png')});
 });

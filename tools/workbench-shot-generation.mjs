@@ -53,6 +53,11 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings}){
   const args=flowInput.parse({request_id:'wb-flow-'+confirmation,...normalized});
   return {inputs,args,frames,digest:confirmation,inputDigest,revision:snapshot.version,settings};
 }
+function requireCurrentShot(snapshot,shotId){
+  if(!snapshot?.draft||!Number.isSafeInteger(snapshot.version)||!snapshot.writable?.enabled||snapshot.conflict)throw new GenerationError('草稿不可写或来源已变化，请保留原任务并核对工程。');
+  const shots=snapshot.draft.shots.filter(s=>s.id===shotId);
+  if(shots.length!==1||shots[0].locked)throw new GenerationError('原镜头已移除、编号不唯一或已锁定，请在任务中心保留原结果。');
+}
 function jobFor(queue,record){
   const row=queue?.db?.get(record.requestId);if(!row)return null;
   if(row.kind!=='flow_video'||row.args!==JSON.stringify(record.args))throw new GenerationError('任务身份或原参数不符，禁止处理。');return row;
@@ -108,9 +113,12 @@ export async function handleShotGeneration(options){
     const records=await generationRecords(dir,projectId);
     if(body.action==='collect'){
       const r=records.find(r=>r.shotId===shotId&&r.requestId===body.requestId);
-      const d=r&&await derive({...options,dir,snapshot,settings:r.settings});
-      if(!r||!requestPattern.test(body.requestId)||r.inputDigest!==d.inputDigest)return reject('生成记录不属于当前镜头或保存版本。');
-      return outcome(200,{candidate:await collect(queue,dir,r,async()=>{if(!await verifyLockOwnership(draftStore,rootReal,projectId)||(await derive({...options,dir,snapshot:(await readDraft()).body,settings:r.settings})).inputDigest!==r.inputDigest)throw new GenerationError('编辑或输入已变化，未收录旧结果。');}),requestId:r.requestId});
+      if(!r||!requestPattern.test(body.requestId))return reject('生成记录不属于当前镜头。');
+      // The provider result belongs to the immutable confirmed old revision. A later
+      // edit never silently changes its input identity; a still-existing stable shot
+      // may explicitly collect it as history, and adoption remains a separate action.
+      requireCurrentShot(snapshot,shotId);
+      return outcome(200,{candidate:await collect(queue,dir,r,async()=>{if(!await verifyLockOwnership(draftStore,rootReal,projectId))throw new GenerationError('草稿写锁已变化，未收录。');requireCurrentShot((await readDraft()).body,shotId);}),requestId:r.requestId});
     }
     const d=await derive({...options,dir,snapshot,settings:body.settings});
     if(body.digest!==d.digest)return reject('草稿、参数或首尾帧已变化，请重新确认。');
