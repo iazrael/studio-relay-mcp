@@ -386,7 +386,6 @@ def frames_contact_sheet(target, out_dir=None):
     episode_id = plan['episode']
     assets_dir = work_dir / 'assets'
     ledger_dir = work_dir / 'jobs' / 'studio'
-    studio_out = Path(os.getenv('STUDIO_HOME', str(Path(__file__).resolve().parents[3] / '.studio'))) / 'outputs'
 
     if out_dir is None:
         out_dir = work_dir / 'renders' / 'frames-check'
@@ -404,12 +403,13 @@ def frames_contact_sheet(target, out_dir=None):
         attempt = int(step.get('attempt', 1))
         req_id = f'{episode_id}-draw-{shot}-a{attempt:02d}'
         cand_file = None
-        for folder in (assets_dir, studio_out):
-            if folder.is_dir():
-                matches = sorted(folder.glob(req_id + '.*'))
-                if matches:
-                    cand_file = matches[0]
-                    break
+        require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}', req_id), '制作清单中的图片编号无效')
+        if assets_dir.is_dir():
+            require(not assets_dir.is_symlink(), '素材目录不能是软链接')
+            matches = sorted(p for p in assets_dir.glob(req_id + '.*')
+                             if p.suffix.lower() in {'.png', '.webp', '.jpg', '.jpeg'})
+            require(len(matches) <= 1 and not any(p.is_symlink() for p in matches), '同号图片不唯一或为软链接')
+            cand_file = matches[0] if matches else None
         ledger_path = ledger_dir / f'{req_id}.json'
         ledger_sha = None
         if ledger_path.is_file():

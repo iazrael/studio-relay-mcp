@@ -1,17 +1,15 @@
-// Run from the repository root. A plan is ordered: each step depends on earlier approvals.
+// Run with a project manifest path. A plan is ordered: each step depends on earlier approvals.
 import { execFileSync } from 'node:child_process';
 import { batch,batchOptions } from './flow-batch.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { createMcpClient } from '../server/mcp-client.mjs';
+import { readRemote,verifyBytes,projectAsset,storeAsset,artifactFormat,productionWire } from './production-wire.mjs';
 import { z } from 'zod';
-import { root, configPath } from '../src/config.mjs';
-import { studioInputs } from '../contracts.mjs';
 
 const key=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_]{0,27}$/);
 const attempt=z.number().int().min(1).max(999).default(1);
@@ -27,10 +25,9 @@ const manifest=z.strictObject({episode:key,steps:z.array(z.strictObject({
 })).nonempty().optional()});
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const read=file=>JSON.parse(readFileSync(file,'utf8'));
-const DEFAULT_MODELS={draw:'gemini-nano-banana-3',tts:'gemini-3.8-flash-tts',lyria:'lyria-3.5'};
 const stepSession=step=>step.args.session!==undefined
   ? `${step.tool}:named:${step.args.session}`
-  : `${step.tool}:model:${step.args.model ?? DEFAULT_MODELS[step.tool] ?? ''}`;
+  : `${step.tool}:model:${step.args.model ?? 'default'}`;
 const PLATFORM_BLOCK_RE=/生成已暂停|配额或速率限制|异常活动|配额已用尽|人机验证|要求重新登录|尚未登录|条款或隐私|账号或用量限制|无法使用指定模型|模型请求被拒绝/;
 
 function compile(input,managed) {
@@ -48,7 +45,12 @@ function compile(input,managed) {
     if(refs && tool!=='draw') throw new Error('只有生图步骤可以指定 refs。');
     if(refs && new Set(refs).size!==refs.length) throw new Error('生图 refs 存在重复引用：'+shot);
     if((tool==='tts')!==(step.target_seconds!==undefined)) throw new Error('配音步骤须提供 target_seconds。');
-    const args=studioInputs[tool].parse({...step.args,request_id});
+    // Preserve existing receipt digests when moving the launcher. Provider validation
+    // and policy live in generation_prepare, not a second copy of its input schema.
+    const raw={request_id,...step.args};
+    if(tool==='draw') raw.references??=[];
+    const args=Object.fromEntries([...new Set(['request_id','session',tool==='tts'?'text':'prompt','model','references','reference_jobs','options',...Object.keys(raw)])]
+      .filter(k=>Object.hasOwn(raw,k)).map(k=>[k,raw[k]]));
     if(managed) {
       args.session??=request_id;
       if(sessions.has(tool+':'+args.session)) throw new Error('托管浏览器跨审核不能接续，请为每步指定独立会话或省略 session。');
@@ -70,7 +72,7 @@ function compile(input,managed) {
     }
     if(refJobs.length) {
       args.reference_jobs=[...new Set([...refJobs,...args.reference_jobs??[]])];
-      studioInputs.draw.parse(args);
+      if(args.reference_jobs.length>4) throw new Error('生图最多可用四个参考任务。');
     }
     if(role==='card') cards.set(shot,args);
     if(tool==='draw') draws.set(shot,args);
@@ -94,7 +96,7 @@ function compile(input,managed) {
   return {steps:compiled,videos:compiledVideos};
 }
 
-export async function production(input,dir,mode,call,managed=false,continuous=false) {
+export async function production(input,dir,mode,call,managed=false,continuous=false,{readBytes}={}) {
   const {steps}=compile(input,managed);
   z.enum(['run','resume','status']).parse(mode);
   const ledger=join(dir,'jobs','studio');
@@ -115,6 +117,12 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
     }
     return row;
   });
+  if(mode!=='status' && call.prepare) {
+    for(const step of steps) {
+      const prepared=await call.prepare(step.tool,step.args);
+      step.sessionKey=prepared.plan?.sessionKey;
+    }
+  }
   const rowsById=new Map(rows.map(row=>[row.request_id,row]));
   const blockedSessions=new Map();
   let blockedPlatform=null;
@@ -136,7 +144,7 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       save();
     };
     const query={request_id,expected_studio:{tool,args}};
-    const session=stepSession(step);
+    const session=step.sessionKey ?? stepSession(step);
     const unmetDep=mode!=='status' ? step.deps.find(id=>rowsById.get(id)?.review!=='approved') : undefined;
     const blocker=mode!=='status'
       ? (unmetDep ? {kind:'dep',request_id:unmetDep,status:rowsById.get(unmetDep)?.job?.status ?? 'skipped'} : blockedPlatform ?? blockedSessions.get(session))
@@ -201,15 +209,21 @@ export async function production(input,dir,mode,call,managed=false,continuous=fa
       await invoke(tool,args);
     }
     if(row.job.status==='complete') {
-      const {path,bytes}=row.job.result;
-      const data=readFileSync(path);
-      const sha256=hash(data);
-      if(!data.length || data.length!==bytes || (row.sha256 && row.sha256!==sha256))
-        throw new Error(request_id+' 文件长度或指纹变化。');
+      const result=row.job.result,format=artifactFormat(result,tool);
+      const path=projectAsset(dir,request_id,format,{create:mode!=='status'});
+      // The only local path used here is derived from this project + original id, never from MCP.
+      const data=existsSync(path)?readFileSync(path):await (readBytes ?? ((id,r)=>readRemote(call,id,r)))(request_id,result);
+      const sha256=verifyBytes(data,result,row.sha256);
       row.sha256=sha256;
+      if(mode!=='status' && !existsSync(path)) storeAsset(path,data);
       if(tool==='tts') {
         const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
-        row.seconds=JSON.parse(execFileSync('python3',['-B',kit,'probe',path,'--target-seconds',String(step.target_seconds)])).audio;
+        let tmp;
+        try {
+          const probe=existsSync(path)?path:join(tmp=mkdtempSync(join(tmpdir(),'studio-probe-')),request_id+'.'+format);
+          if(tmp) writeFileSync(probe,data,{flag:'wx',mode:0o600});
+          row.seconds=JSON.parse(execFileSync('python3',['-B',kit,'probe',probe,'--target-seconds',String(step.target_seconds)])).audio;
+        } finally { if(tmp) rmSync(tmp,{recursive:true}); }
       }
       row.review=step.approved_sha256===sha256?'approved':'required';
     }
@@ -332,18 +346,25 @@ const LEDGER_STATES={complete:'成功',uncertain:'未确认',submitted:'已点�
 const LEDGER_SUBMITTED=['complete','uncertain','submitted','download_queued','download_held'];
 const seconds=ms=>ms===undefined?'':(ms/1000).toFixed(1);
 
-export function ledger(input,home=root) {
+export async function ledger(input,call) {
   const {episode}=manifest.parse(input),prefix=episode+'-';
-  const file=join(home,'relay.sqlite');
-  if(!existsSync(file)) throw new Error('找不到驱动台账 '+file);
-  const db=new DatabaseSync(file,{readOnly:true});
-  let rows;
-  try {
-    rows=db.prepare('SELECT id,kind,state,result,error,created FROM jobs WHERE substr(id,1,?)=? ORDER BY rowid').all(prefix.length,prefix);
-  } finally { db.close(); }
+  const rows=[],seen=new Set();
+  for(let offset=0;;) {
+    const page=await call('job_list',{q:prefix,limit:100,offset});
+    for(const item of page.tasks) {
+      if(!item.id.startsWith(prefix) || seen.has(item.id)) continue;
+      seen.add(item.id);
+      const {job}=await call('job_detail',{request_id:item.id});
+      if(job?.id!==item.id) throw new Error('驱动台账已变化，请重新查询。');
+      rows.push(job);
+    }
+    offset+=page.tasks.length;
+    if(!page.tasks.length || offset>=page.total) break;
+  }
   if(!rows.length) throw new Error('驱动台账里没有 '+prefix+'* 的任务。');
-  const cell=text=>String(text??'').replaceAll(home+sep,'.studio/').replaceAll('|','\\|').replace(/\s*\n\s*/g,' ');
-  const timings=row=>JSON.parse(row.result??'{}')?.timings_ms;
+  rows.sort((a,b)=>String(a.created).localeCompare(String(b.created)));
+  const cell=text=>String(text??'').replaceAll('|','\\|').replace(/\s*\n\s*/g,' ');
+  const timings=row=>row.timings_ms ?? row.result?.timings_ms;
   const generate=row=>row.state==='complete'?timings(row)?.generate:undefined;
   const stageTotal=row=>{
     const t=timings(row);
@@ -352,7 +373,7 @@ export function ledger(input,home=root) {
     return values.length ? values.reduce((sum,v)=>sum+v,0) : undefined;
   };
   const count=(kind,states)=>rows.filter(row=>row.kind===kind&&states.includes(row.state)).length;
-  const out=['## 任务台账','',`${prefix}* 共 ${rows.length} 个原号，由 \`node tools/production.mjs ledger\` 从驱动台账生成，勿手改。`,'',
+  const out=['## 任务台账','',`${prefix}* 共 ${rows.length} 个原号，由 \`node packages/workbench/tools/production.mjs ledger\` 从驱动台账生成，勿手改。`,'',
     '| 原号 | 工具 | 状态 | 创建 | 生成秒 | 阶段总秒 | 说明 |','| --- | --- | --- | --- | ---: | ---: | --- |'];
   for(const row of rows)
     out.push(`| ${row.id} | ${row.kind} | ${LEDGER_STATES[row.state]??row.state} | ${new Date(row.created).toLocaleString('sv-SE',{hour12:false}).slice(5)} | ${seconds(generate(row))} | ${seconds(stageTotal(row))} | ${cell(row.error)} |`);
@@ -367,30 +388,21 @@ export async function main() {
   const {positionals:[mode,path],batchSize,cooldownMs,continuous}=batchOptions(2);
   if(mode!=='video' && (batchSize!==undefined || cooldownMs!==undefined)) throw new Error('--batch-size 和 --cooldown-ms 仅适用于 video。');
   if(continuous && !['run','resume'].includes(mode)) throw new Error('--continuous 仅适用于 run 和 resume。');
-  if(mode==='ledger') console.log(ledger(read(path)));
-  else {
-  const client=new Client({name:'production',version:'1.0.0'},{versionNegotiation:{mode:{pin:'2026-07-28'}}});
+  const client=createMcpClient();
   try {
-    const plan=read(path);
-    await client.connect(new StdioClientTransport({command:process.execPath,
-      args:[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],env:{STUDIO_HOME:root,STUDIO_CONFIG:configPath}}));
-    const dir=dirname(resolve(path));
-    const call=async(name,args)=>{
-      const reply=await client.callTool({name,arguments:args});
-      if(reply.isError) throw new Error(reply.structuredContent?.error??'请核对原任务。');
-      return reply.structuredContent;
-    };
+    const plan=read(path),dir=dirname(resolve(path)),call=productionWire(client,dir);
+    if(mode==='ledger') { console.log(await ledger(plan,call)); return; }
     if(mode==='sync') {
       console.log(await syncVideoIds(plan,dir,call));
     } else {
-      const managed=!existsSync(configPath) || !read(configPath).chromeEndpoint;
+      const {managed}=await call('job_revision',{});
+      if(typeof managed!=='boolean') throw new Error('服务未返回浏览器会话模式。');
       const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed,continuous);
       console.log(JSON.stringify(rows,null,2));
       if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs,plan))?.paused) process.exitCode=3;
       if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;
     }
   } finally { await client.close(); }
-  }
 }
 
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) await main();

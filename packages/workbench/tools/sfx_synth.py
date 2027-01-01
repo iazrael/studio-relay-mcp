@@ -205,7 +205,7 @@ def export_library(out_dir):
     lines = [
         '# 常驻拟音库（确定性合成预设）',
         '',
-        '本目录音频由 `python3 -B tools/sfx_synth.py export projects/音效库` 确定性生成（48kHz 16-bit 双声道 WAV）。',
+        '本目录音频由 `python3 -B packages/workbench/tools/sfx_synth.py export projects/音效库` 确定性生成（48kHz 16-bit 双声道 WAV）。',
         '在 `制作/project.json` 中可直接通过 `sfx: [{"at": 0.4, "preset": "pop", "gain_db": -12}]` 声明调用，无需手工拷贝音频文件；也可将自定义音效放入 `制作/assets/` 并用 `source` 引用。',
         '',
         '| 预设名 (`preset`) | 时长 (s) | SHA-256 前 12 位 | 适用场景 |',
