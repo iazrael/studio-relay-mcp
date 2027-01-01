@@ -23,10 +23,12 @@ const PNG_1PX = Buffer.from(
 );
 
 const STATIC_FILES = new Map([
+  ['/workspace-entry.mjs','workspace-entry.mjs'], ['/browser.mjs','browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
+  'workspace-entry.mjs':'text/javascript; charset=utf-8', 'browser.mjs':'text/javascript; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',

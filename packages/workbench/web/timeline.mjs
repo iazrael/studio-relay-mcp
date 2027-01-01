@@ -1,4 +1,4 @@
-import {previewUrl,lightPreview,modalCloseButton} from './browser.mjs';
+import {workspaceUrl, previewUrl, lightPreview, modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -601,7 +601,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         audioStatus[key] = '媒体无法解码，时长未知';
         render();
       };
-      audio.src = asset.url;
+      audio.src = workspaceUrl(asset.url);
     }
     render();
   }
@@ -893,7 +893,7 @@ function createPlayer({onBlocked} = {}) {
           slot.source=audioContext.createMediaElementSource(node);slot.gain=audioContext.createGain();slot.source.connect(slot.gain);slot.gain.connect(audioContext.destination);
         }
         node.addEventListener('error',()=>{if(sound.get(id)===slot)slot.broken=true;});
-        view.root.append(node);node.src=item.url;
+        view.root.append(node);node.src=workspaceUrl(item.url);
       }
       if(slot.broken||stalled){if(!slot.el.paused)slot.el.pause();continue;}
       const t=head-item.start, duration=item.end-item.start, node=slot.el;

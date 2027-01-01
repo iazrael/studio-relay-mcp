@@ -1,4 +1,4 @@
-import {lightPreview,previewUrl,modalCloseButton} from './browser.mjs';
+import {workspaceUrl, isMediaUrl, lightPreview, previewUrl, modalCloseButton} from './browser.mjs';
 import {ownGesture} from './timeline-authoring.mjs';
 // Native labelled controls remain accessible without a precise drag gesture.
 export function makeTimelineEditor({shot,part,head,edits={},captions,shots,editable,canExport,exportBlocked,section,onSection,onEdit,onExport,restoreFocus,notice=''}){
@@ -57,7 +57,7 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   if(groups.size)choose(groups.has(section)?section:groups.keys().next().value);
   else body.append(el('p','当前草稿无可编辑项。'));
   if(typeof onExport==='function'){const button=act(exportArea,edits.authored?'成片校样':'快速预览',async()=>{exportFeedback.textContent='正在本地渲染…';const out=await onExport();exportFeedback.textContent='已导出';exportFeedback.title=out.file;
-      if(/^\/media\/[A-Za-z0-9_-]+$/.test(out.mediaUrl??'')){const link=el('a','打开成片');link.href=out.mediaUrl;link.target='_blank';link.rel='noopener';exportFeedback.append(' · ',link);}
+      if(isMediaUrl(out.mediaUrl)){const link=el('a','打开成片');link.href=workspaceUrl(out.mediaUrl);link.target='_blank';link.rel='noopener';exportFeedback.append(' · ',link);}
     },canExport,exportFeedback);button.dataset.timelineExport='';button.dataset.timelineBlocked=String(Boolean(exportBlocked));
     button.title=exportBlocked||(!canExport?'请先保存当前草稿':'渲染可播放成片，核对实际混音和字幕断行；不覆盖原稿');
     button.classList.add('timeline-export-button');button.dataset.glyph='play';exportArea.append(exportFeedback);
@@ -102,7 +102,7 @@ export function openRenderJobs(api,canExport){
   const header=node('header');header.append(node('h2','本地成片'),modalCloseButton('关闭',()=>dialog.close()));dialog.append(header);
   const form=node('div',undefined,'timeline-render-form'),label=node('label','输出规格');
   const preset=node('select');preset.setAttribute('aria-label','输出规格');
-  for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}
+  for(const [id,name] of [['standard','1080p 正式 · 30 fps'],['enhanced','1080p 高清 · 60 fps'],['preview','720p 预览 · 24 fps']]){const option=node('option',name);option.value=id;preset.append(option);}
   label.append(preset);form.append(label);
   const check=button('预检',async()=>{if(working)return;working=true;verified=null;notice.textContent='正在核对素材及本机渲染环境…';paint();
     try{verified=await api.preflight(preset.value);notice.textContent=`预检通过 · ${verified.width}×${verified.height} · ${verified.fps} fps · ${Number(verified.duration.toFixed(2))} 秒 · ${verified.shots} 片段 · ${verified.assets} 素材`;}
@@ -140,7 +140,7 @@ export function openRenderJobs(api,canExport){
       const card=node('article',undefined,'timeline-render-entry');card.dataset.renderId=job.id;card.dataset.status=job.status;if(job===latest)card.classList.add('timeline-render-latest');
       const first=node('div',undefined,'timeline-render-entry-head');
       const badge=node('span',statusText[job.status]??'未知状态','timeline-render-badge');badge.dataset.glyph=job.status==='completed'?'check':isActive(job)?'clock':job.status==='failed'?'alert':'stop';
-      first.append(node('strong',`V${job.revision} · ${job.preset==='standard'?'1080p / 30 fps':'720p / 24 fps'}`),badge);
+      first.append(node('strong',`V${job.revision} · ${job.preset==='enhanced'?'1080p / 60 fps':job.preset==='standard'?'1080p / 30 fps':'720p / 24 fps'}`),badge);
       card.append(first,node('small',new Date(job.createdAt).toLocaleString()));
       if(isActive(job)){
         card.append(node('p',stageText[job.stage]??'处理中'));
@@ -155,8 +155,8 @@ export function openRenderJobs(api,canExport){
       if(job.error?.message)card.append(node('p',job.error.message,'timeline-render-notice'));
       if(job.status==='completed'&&job.result){
         const r=job.result;card.append(node('p',`${Number(r.duration.toFixed(2))} 秒 · ${r.width}×${r.height}`));
-        if(/^\/media\/[A-Za-z0-9_-]+$/.test(r.mediaUrl??'')){
-          const link=node('a','打开成片','btn timeline-render-primary');link.href=r.mediaUrl;link.target='_blank';link.rel='noopener';link.dataset.glyph='play';
+        if(isMediaUrl(r.mediaUrl)){
+          const link=node('a','打开成片','btn timeline-render-primary');link.href=workspaceUrl(r.mediaUrl);link.target='_blank';link.rel='noopener';link.dataset.glyph='play';
           if(job===latest){
             // Reuse the authenticated, immutable video URL. Load metadata only;
             // no autoplay, and no bandwidth spent on every historic version.
@@ -165,7 +165,7 @@ export function openRenderJobs(api,canExport){
             if(media.tagName==='IMG'){
               media.alt='';media.src=previewUrl(r.mediaUrl,'thumb');
             }else{
-              media.muted=true;media.playsInline=true;media.preload='metadata';media.src=r.mediaUrl+'#t=0.1';
+              media.muted=true;media.playsInline=true;media.preload='metadata';media.src=workspaceUrl(r.mediaUrl+'#t=0.1');
             }
             media.setAttribute('aria-hidden','true');stage.append(media,link);card.append(stage);
           }else card.append(link);
@@ -187,8 +187,10 @@ export function openRenderJobs(api,canExport){
     if(disposed||refreshing||working)return;refreshing=true;
     let repaint=false;
     try{
-      const next=await api.list();
+      const result=await api.list();
+      const next=result.jobs;
       if(disposed||working)return;
+      if (loading && result.defaultPreset==='enhanced') preset.value='enhanced';
       repaint=loading||JSON.stringify(next)!==JSON.stringify(jobs);
       jobs=next;loading=false;
       const finished=jobs.find(j=>j.id===lastStarted&&!isActive(j));

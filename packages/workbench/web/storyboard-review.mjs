@@ -1,4 +1,4 @@
-import {lightPreview,previewUrl} from './browser.mjs';
+import {workspaceUrl, lightPreview, previewUrl} from './browser.mjs';
 // Independent review panel. No mutation of draft, adoption, or render.
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const judgment=r=>r.status==='approved'?'通过':'需修改';
@@ -96,7 +96,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
         original=!original;
         cards.querySelectorAll('.sb-review__media img,.sb-review__media video').forEach((node,i)=>{
           const source=sides[i].m.url;
-          node.src=original?source:previewUrl(source);
+          node.src=workspaceUrl(original?source:previewUrl(source));
         });
         play.disabled=!players.length;
         quality.textContent=original?'切回轻量预览':'查看原画';

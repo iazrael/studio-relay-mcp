@@ -1,0 +1,102 @@
+import {modalCloseButton,workspaceId,workspaceUrl} from './browser.mjs';
+
+const page=document.querySelector('script[data-page]').dataset.page;
+const pages={app:()=>import('./app.js'),tasks:()=>import('./tasks.js'),
+  ai:()=>import('./ai.js'),storyboard:()=>import('./storyboard.js')};
+const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;};
+const button=(text,fn,cls)=>{const b=node('button',text,cls);b.type='button';b.onclick=fn;return b;};
+
+async function registry(method='GET',body){
+  const r=await fetch('/api/workspaces',method==='GET'?{cache:'no-store'}:
+    {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error||'工作区列表暂不可用。');
+  return data;
+}
+
+function destination(id, preserveLink=false) {
+  // Only an unscoped incoming bookmark may carry its requested path forward.
+  // A switch never reuses a project, task, hash or media id from the old scope.
+  const url=new URL(preserveLink?location.href:'/',location.origin);
+  url.searchParams.set('workspace',id);
+  if(!preserveLink)try{
+    const recent=sessionStorage.getItem('workbench:last-project:'+id);
+    if(recent)url.searchParams.set('project',recent);
+  }catch{}
+  return url.href;
+}
+
+function picker(data,initial=false) {
+  const dialog=node('dialog',null,'workspace-dialog');
+  const heading=node('h2','切换工作区');
+  dialog.setAttribute('aria-labelledby','workspace-picker-title');heading.id='workspace-picker-title';
+  const bar=node('header');bar.append(heading,modalCloseButton('关闭工作区选择',()=>dialog.close()));
+  const list=node('div',null,'workspace-list');dialog.append(bar,list);
+  for(const row of data.workspaces){
+    const selected=row.id===workspaceId&&row.available;
+    const b=button('',()=>{if(selected){dialog.close();return;}
+      location.assign(destination(row.id,initial));},'workspace-choice');
+    b.disabled=!row.available;
+    b.append(node('span',row.name||row.id),node('small',!row.available?'离线':selected?'✓':'›'));
+    if(selected)b.setAttribute('aria-current','true');
+    list.append(b);
+  }
+  if(!data.workspaces.length)list.append(node('p','暂无工作区。已有工程请先按转换指南登记。'));
+  if(data.canCreate && data.writable){
+    const create=button('新建工作区',()=>{form.hidden=false;create.hidden=true;name.focus();},'btn btn--ghost');
+    create.dataset.glyph='plus';
+    const form=node('form',null,'workspace-form');form.hidden=true;
+    const field=(caption,max)=>{const l=node('label',caption),i=node('input');
+      i.required=true;i.maxLength=max;l.append(i);form.append(l);return i;};
+    const name=field('工作区名称',80),id=field('目录标识',64);
+    name.placeholder='例如：脑洞科普';id.placeholder='例如：science';
+    id.autocapitalize='none';id.spellcheck=false;id.pattern='[a-z0-9][a-z0-9_-]*';id.title='小写字母、数字、下划线或连字符';
+    const error=node('p');error.setAttribute('role','alert');
+    const submit=node('button','创建并打开','btn btn--primary');submit.type='submit';
+    form.append(error,submit);
+    form.onsubmit=async e=>{e.preventDefault();if(submit.disabled)return;submit.disabled=true;error.textContent='';
+      try{const r=await registry('POST',{id:id.value.trim(),name:name.value.trim()});
+        location.assign(destination(r.workspace.id));}
+      catch(err){error.textContent=err.message;submit.disabled=false;}
+    };
+    dialog.append(create,form);
+  }
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);dialog.showModal();
+}
+
+function gate(title,message,data=null) {
+  const section=node('main',null,'workspace-gate');const card=node('section');
+  const heading=node('h1',title),status=node('p',message);status.setAttribute('role','status');
+  card.append(heading,status);
+  if(data){const b=button(data.workspaces.length?'选择工作区':'管理工作区',()=>picker(data,!workspaceId),'btn btn--primary');card.append(b);}
+  card.append(button('重新读取',()=>location.reload(),'btn btn--ghost'));
+  section.append(card);document.body.append(section);
+}
+
+async function boot(){
+  if(document.querySelector('meta[name="workspace-registry"]')){
+    let data;
+    try{data=await registry();}catch{gate('工作区暂不可用','无法读取本机工作区列表。');return;}
+    const current=data.workspaces.find(w=>w.id===workspaceId);
+    if(!workspaceId && data.workspaces.length===1 && data.workspaces[0].available){
+      location.replace(destination(data.workspaces[0].id,true));return;
+    }
+    if(!current?.available){
+      gate(workspaceId?'工作区不可用':'选择工作区',workspaceId?'请连接原磁盘并确认工作区已登记。':
+        data.workspaces.length?'选定主题后开始制作。':'可以新建工作区，或先将现有工程转换并登记。',data);return;
+    }
+    // Qualify initial markup as well as the links created by the page modules.
+    for(const a of document.querySelectorAll('a[href]'))a.setAttribute('href',workspaceUrl(a.getAttribute('href')));
+    if(page==='app'){
+      const h=document.querySelector('.topbar__title');
+      const trigger=button('',()=>picker(data),'workspace-switch');
+      trigger.append(node('span',current.name),node('small','⌄'));trigger.title='切换工作区：'+current.name;
+      trigger.setAttribute('aria-label',trigger.title);trigger.setAttribute('aria-haspopup','dialog');
+      h.replaceChildren(trigger);
+    }
+  }
+  document.documentElement.dataset.workspaceReady='true';
+  await pages[page]();
+}
+void boot();

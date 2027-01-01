@@ -1,3 +1,4 @@
+import {workspaceUrl} from './browser.mjs';
 // Explicit local generation proposal. A dirty/switching editor never confirms an old preview.
 const labels={queued:'排队',preparing:'准备中',submitted:'生成/下载中',uncertain:'待核对',held:'已暂停',download_held:'补下载暂停',download_queued:'待补下载',complete:'完成',blocked:'已阻止',unverified:'原任务状态未知',mismatch:'任务不匹配'};
 function el(tag,text){const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;}
@@ -28,7 +29,7 @@ export function createShotGeneration(root,{projectId,getContext,onCandidate,api}
     for(const row of data?.records??[]){
       const card=el('div');card.className='generation-record';const historical=row.revision!==context.revision;const heading=el('strong',row.candidate?'已收录候选':`${labels[row.state]??row.state} · 草稿 ${row.revision}`);card.append(heading);if(historical)card.append(el('p',`历史候选 · 原版本 ${row.revision}，不代表当前输入`));
       const id=el('code',row.requestId);const debug=el('details');debug.append(el('summary','任务编号'),id);card.append(debug);
-      if(!row.candidate){const a=el('a','到任务中心核对原任务');a.href=`/tasks.html?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(row.requestId)}`;card.append(a);}
+      if(!row.candidate){const a=el('a','到任务中心核对原任务');a.href=workspaceUrl(`/tasks.html?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(row.requestId)}`);card.append(a);}
       if(row.collect){const b=button('收录为候选',()=>post({action:'collect',requestId:row.requestId,confirmed:true}));b.disabled=busy||!context.canWrite;card.append(b);}body.append(card);
     }
   }

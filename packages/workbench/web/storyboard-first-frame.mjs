@@ -1,3 +1,4 @@
+import {workspaceUrl} from './browser.mjs';
 // Request-local image settings; never edit the saved video prompt or its references.
 // GET only reads the ledger. A separate preview freezes the explicit settings;
 // submitting, collecting, abandoning and using an image are distinct user actions.
@@ -11,7 +12,7 @@ const action=(text,fn,glyph='check',primary=false)=>{
 };
 const fingerprint=settings=>JSON.stringify([settings.prompt,settings.referenceIds]);
 function imageUrl(url){
-  try{const u=new URL(url,location.origin);return u.origin===location.origin&&u.pathname.startsWith('/media/')?u.href:null;}
+  try{const u=new URL(url,location.origin);return u.origin===location.origin&&u.pathname.startsWith('/media/')?new URL(workspaceUrl(u.href),location.origin).href:null;}
   catch{return null;}
 }
 const leaf=path=>String(path??'').split('/').at(-1);
@@ -204,7 +205,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
         card.append(result,use);
       }else{
         const link=el('a','first-frame-task-link','到任务中心核对原任务');
-        link.href=`/tasks.html?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(row.requestId)}`;card.append(link);
+        link.href=workspaceUrl(`/tasks.html?project=${encodeURIComponent(projectId)}&task=${encodeURIComponent(row.requestId)}`);card.append(link);
       }
       if(row.collect){const collect=action('收录图片',()=>void mutate({action:'collect',confirmed:true,requestId:row.requestId}),'plus',true);collect.disabled=busy||!canGenerate();card.append(collect);}
       if(row.canAbandon){
