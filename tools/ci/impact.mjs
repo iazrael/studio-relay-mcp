@@ -25,7 +25,9 @@ export function classify(paths){
   if(/^packages\/[^/]+\/(?:package\.json|(?:package-lock|npm-shrinkwrap)\.json)$/.test(path))return all();
   if(path.startsWith('packages/mcp/')){
    impact.mcp=impact.mcp_browser=true;
-   if(!path.startsWith('packages/mcp/test/'))impact.integration=true;
+   // The cross-process test starts the real owner with these local provider
+   // fixtures. Their behavior is part of black-box verification too.
+   if(!path.startsWith('packages/mcp/test/') || /^packages\/mcp\/test\/(?:start|fixture|double)\.mjs$/.test(path))impact.integration=true;
   }else if(path.startsWith('packages/workbench/')){
    impact.workbench=true;
    if(!path.startsWith('packages/workbench/test/'))impact.integration=true;
