@@ -303,3 +303,11 @@
  .timeline-bar .timeline-modes .btn{min-width:44px}
  .timeline-bar .timeline-zoom .btn{min-width:44px}
 }
+
+/* The compact screen has 110px between touch controls, insufficient for 17
+   monospaced timecode characters. Stack current/total within the existing
+   44px row rather than reducing font size or letting mute cover the total. */
+@media(max-width:360px){
+ .timeline-clock{display:grid;align-content:center;justify-items:center;line-height:1.2;min-width:0;white-space:nowrap}
+ .timeline-clock .timeline-total{font-size:11px}
+}

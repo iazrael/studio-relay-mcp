@@ -76,10 +76,17 @@ async function titleControls(state,width,selectors){
   const pageWidth=document.documentElement.clientWidth;
   const bar=document.querySelector('.timeline-bar');
   const rowPositions=bar&&visible(bar)?[...bar.children].filter(visible).map(e=>({name:e.className||e.tagName,y:Math.round(e.getBoundingClientRect().y),h:Math.round(e.getBoundingClientRect().height)})):[];
+  const clockEl=document.querySelector('.timeline-clock');
+  let clock=null;
+  if(visible(clockEl)){
+   const b=clockEl.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(clockEl);
+   const boxes=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   clock={text:clockEl.textContent,bounds:[b.left,b.right,b.top,b.bottom],clientWidth:clockEl.clientWidth,scrollWidth:clockEl.scrollWidth,allTextInside:boxes.every(r=>r.left>=b.left-1&&r.right<=b.right+1&&r.top>=b.top-1&&r.bottom<=b.bottom+1)};
+  }
   const bottom=document.querySelector('dialog[open]')??document.querySelector('.timeline:not([hidden])');
   const limit=bottom?.getBoundingClientRect();
   return {state,viewport:[innerWidth,innerHeight],pageWidth,scrollWidth:document.documentElement.scrollWidth,
-   controls,rowPositions,visibleBottom:limit?.bottom??null};
+   controls,rowPositions,clock,visibleBottom:limit?.bottom??null};
  },{selectors,state});
  writeFileSync(join(evidence,state+'-'+width+'.json'),JSON.stringify(measurements,null,2));
  check(measurements.scrollWidth<=measurements.pageWidth+1,'P1',state+'/'+width+' no document horizontal overflow',measurements);
@@ -87,6 +94,7 @@ async function titleControls(state,width,selectors){
  check(missing.length===0,'P1',state+'/'+width+' visible controls have names',{missing});
  if(width!==1440){
   if(state==='timeline'){
+   check(measurements.clock?.allTextInside&&measurements.clock.scrollWidth<=measurements.clock.clientWidth+1,'P2',state+'/'+width+' full current/total timecode visible without overlap',measurements.clock);
    const rows=measurements.rowPositions.map(b=>b.y+b.h/2).sort((a,b)=>a-b)
       .reduce((a,y)=>{if(!a.length||Math.abs(y-a.at(-1))>12)a.push(y);return a;},[]);
    check(rows.length<=2,'P2',state+'/'+width+' intentional two-row toolbar rather than opportunistic wrapping',{rows,positions:measurements.rowPositions});

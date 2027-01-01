@@ -236,7 +236,9 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs}) {
     playBtn.classList.add('timeline-play');
     playBtn.dataset.focus = 'play';
     const time = node('span','timeline-clock');
-    time.append(node('b','',clock(head)), ' / ' + clock(m.end));
+    time.setAttribute('role','timer');
+    time.setAttribute('aria-label','播放进度');
+    time.append(node('b','',clock(head)), node('span','timeline-total',' / ' + clock(m.end)));
     const modes = node('div','timeline-modes');
     for (const [id,label] of [['original','原稿'],['draft','草稿预排']]) {
       const b = button(label, () => {
