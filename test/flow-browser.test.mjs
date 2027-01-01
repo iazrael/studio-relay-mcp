@@ -113,6 +113,7 @@ async function nativeScenario(opts,kind,input,testFn){
   };
   const context=await browser.newContext();
   try{
+    await context.route('**/*',route=>route.abort());
     await context.route(url+'**',route=>{
       const reqUrl=new URL(route.request().url());
       const path=reqUrl.pathname;
