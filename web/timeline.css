@@ -280,3 +280,22 @@
  .timeline-bar .timeline-close span,.timeline-zoom .btn[data-glyph=fit] span{display:none}
  .timeline-bar .timeline-close{min-width:44px}
 }
+/* Compact touch toolbar: two intentional rows, not flex-wrap by accident.
+   The icon-only buttons retain explicit screen-reader names. */
+@media(max-width:767px){
+ .timeline-bar{display:grid;grid-template-columns:44px minmax(76px,1fr) 88px 44px;grid-template-rows:44px 44px;gap:4px 6px;justify-content:stretch}
+ .timeline-bar::after{display:none}
+ .timeline-play{grid-column:1;grid-row:1}
+ .timeline-clock{grid-column:2;grid-row:1;margin:0;align-self:center;font-size:12px}
+ .timeline-mute{grid-column:3;grid-row:1;order:0;gap:0;justify-content:center}
+ .timeline-close{grid-column:4;grid-row:1;margin:0}
+ .timeline-modes{grid-column:1/3;grid-row:2;order:0;justify-self:start}
+ .timeline-zoom{grid-column:3/5;grid-row:2;order:0;justify-self:end;gap:0;margin:0}
+ .timeline-bar .timeline-play span,.timeline-bar .timeline-close span,.timeline-mute .btn span,.timeline-zoom .btn[data-glyph=fit] span{display:none}
+ .timeline-bar .timeline-play,.timeline-bar .timeline-close,.timeline-bar .timeline-mute .btn,.timeline-bar .timeline-zoom .btn{min-width:44px;width:44px;padding:0}
+ .timeline-bar .timeline-play::before,.timeline-bar .timeline-close .icon,.timeline-bar .timeline-mute .icon,.timeline-bar .timeline-zoom .icon{width:18px;height:18px}
+}
+@media(max-height:500px) and (orientation:landscape){
+ .timeline-bar{display:flex;gap:3px;flex-wrap:wrap}
+ .timeline-bar::after{display:none}
+}

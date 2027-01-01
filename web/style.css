@@ -753,3 +753,13 @@ input { accent-color: var(--accent); }
   body:not(.sb-page) .topbar a.btn{font-size:0;gap:0}
   body:not(.sb-page) .topbar a.btn .icon{width:20px;height:20px}
 }
+/* The mobile project list is a navigation surface, not a selected desktop row. */
+@media(max-width:767px){
+ .projects__list{padding:8px 12px 12px;gap:8px}
+ .project-item{min-height:64px;border:1px solid var(--hairline);padding:10px 12px;background:var(--surface);border-radius:10px}
+ .project-item::after{content:"";margin-left:auto;width:7px;height:7px;flex:none;border-right:1.6px solid currentColor;border-top:1.6px solid currentColor;transform:rotate(45deg);opacity:.65}
+ .project-number{width:42px;height:42px;border-radius:8px;font-size:15px}
+ .project-item[aria-current=true]{border-color:var(--line-strong);box-shadow:none}
+ .library__head,.project-list-bar{gap:8px}
+ .asset-tabs button[data-glyph]{min-height:44px}
+}

@@ -1092,7 +1092,9 @@ function candidateIdsFor(shot) {
 function renderVersions(shot) {
   const box=$('versions');box.hidden=MODE!=='real';if(box.hidden)return;
   const ids=candidateIdsFor(shot);
-  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 · ${ids.length} 个`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
+  $('version-summary').title=shot.adoptedCandidate?.id??'';
+  const adoptedName=shot.adoptedCandidate?.id;
+  $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${adoptedName.startsWith('wb-flow-')?'生成版本':adoptedName}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
   const host=$('version-grid');host.replaceChildren();if(!box.open)return;
   const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
   for(const c of entries){
