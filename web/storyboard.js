@@ -178,7 +178,7 @@ if (MODE === 'sim') {
 // 手机（<768px）展开时列表与表单由 CSS 按 :has(.timeline:not([hidden])) 暂时隐藏，
 // 本文件按入口保存滚动与焦点，收起时恢复；顶部按钮文案随展开态同步。
 // 「编辑此镜」在手机确认成功后会自行收起，selectShot 只需把入口记录让位到表单。
-const phoneMedia = window.matchMedia('(max-width: 767px)');
+const phoneMedia = window.matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
 let timelineEntry = null;
 let reviewReturn=null;
 function closeMobileReview(){
@@ -233,7 +233,7 @@ new MutationObserver(() => {
   if (!open) restoreTimelineEntry();
 }).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
 document.querySelector('.sb-state-summary').prepend(editShotLine);
-const mobileNav=matchMedia('(max-width:767px),(max-height:500px) and (orientation:landscape)');
+const mobileNav=phoneMedia;
 const progressRoot=$('production-readiness'),progressDialog=$('readiness-dialog'),progressHome=progressRoot.parentElement;
 const progressBefore=$('shot-list');
 const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=document.querySelector('.topbar');
@@ -261,7 +261,10 @@ progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&document.body
 more.addEventListener('toggle',()=>{if(more.open)$('progress-open').disabled=progressRoot.hidden;});
 document.addEventListener('pointerdown',e=>{if(more.open&&!e.target.closest?.('#storyboard-more'))more.open=false;},true);
 more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
-mobileNav.addEventListener('change',updateMobileNav);
+mobileNav.addEventListener('change',()=>{
+  if(mobileNav.matches&&$('shot-review').querySelector('details.sb-review[open]'))document.body.dataset.view='detail';
+  updateMobileNav();
+});
 new MutationObserver(updateMobileNav).observe($('timeline'),{attributes:true,attributeFilter:['hidden']});
 new MutationObserver(updateMobileNav).observe(document.body,{attributes:true,attributeFilter:['data-view']});
 
@@ -581,7 +584,7 @@ async function initAi() {
     const { initAiPanel } = await import('./storyboard-ai.js');
     const ready = initAiPanel(aiBridge(), PROJECT_ID, LIVE_AI);
     if (LIVE_AI && location.hash === '#suggestions') {
-      if (matchMedia('(max-width: 767px)').matches) document.body.dataset.view = 'detail';
+      if (phoneMedia.matches) document.body.dataset.view = 'detail';
       $('ai-intent').focus({preventScroll:true});
       const scroller = document.querySelector(matchMedia('(max-width: 999px)').matches
         ? '.sb-workspace' : '.sb-detail__scroll');
@@ -665,7 +668,7 @@ function bind() {
   });
   $('shot-review').addEventListener('toggle',event=>{
     const d=event.target;if(!phoneMedia.matches||!d.matches('details.sb-review'))return;
-    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open)d.querySelector('summary')?.scrollIntoView({block:'nearest'});});}
+    if(d.open){document.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())requestAnimationFrame(()=>{if(d.open){const sc=document.querySelector('.sb-workspace');const summary=d.querySelector('summary');if(summary&&matchMedia('(max-height:500px) and (orientation:landscape)').matches)sc.scrollTop+=summary.getBoundingClientRect().top-sc.getBoundingClientRect().top;else summary?.scrollIntoView({block:'nearest'});}});}
     else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&document.body.dataset.view==='detail')requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())document.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
   },true);
   $('back-to-list').addEventListener('click', () => {
@@ -734,7 +737,7 @@ async function selectShot(key) {
     if (hadInput) announce('已切换镜头：原镜头未保存的表单输入已放弃。');
     aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
   }
-  if (window.matchMedia('(max-width: 767px)').matches) {
+  if (phoneMedia.matches) {
     document.body.dataset.view = 'detail';
     // 手机展开时切镜成功（画面片段/编辑此镜）：收起后直接落在新镜表单，入口记录让位；
     // 取消确认时不会走到这里，编辑镜、游标和输入全部保留，仍在原播放位置。
@@ -1379,7 +1382,7 @@ $('add-shot-form').onsubmit=async e=>{
     const result=applyCommand(state.session,{type:'insert',shot,toIndex:position,baseRevision:state.session.revision});
     state.session=result.session;state.selectedKey=rowKeyOf(shot,position);state.formRevision=result.session.revision;
     renderAll();
-    if(matchMedia('(max-width: 767px)').matches){document.body.dataset.view='detail';}
+    if(phoneMedia.matches){document.body.dataset.view='detail';}
     if($('timeline').hidden===false)timeline.selectFromList(state.selectedKey);
     announce('已添加镜头，保存后保留草稿。');
   }catch(error){handleCommandError(error);}

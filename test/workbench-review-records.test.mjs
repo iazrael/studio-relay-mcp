@@ -110,7 +110,16 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.setViewportSize({width:390,height:844});
 
 
-  await page.setViewportSize({width:1200,height:844});
+  await page.setViewportSize({width:852,height:393});
+  assert.ok(await b.isVisible());assert.equal(await a.isVisible(),false);
+  assert.match(await page.locator('.sb-review__target').textContent(),/^B ·/);
+  assert.ok(Math.abs(await b.evaluate(v=>v.currentTime)-.8)<.05);
+  const landscapeControls=await page.locator('.sb-review__controls').boundingBox();
+  const landscapeForm=await page.locator('.sb-review__form').boundingBox();
+  assert.ok(landscapeControls.x+landscapeControls.width<=landscapeForm.x);
+  const landscapePlay=await page.getByRole('button',{name:'播放',exact:true}).boundingBox();
+  assert.ok(landscapePlay.width>=44&&landscapePlay.height>=44);
+  await page.setViewportSize({width:1440,height:844});
   assert.equal(await a.isVisible(),true);assert.equal(await b.isVisible(),true);
   await page.locator('select[aria-label=审片对象]').waitFor();
   await page.locator('select[aria-label=审片对象]').selectOption('A');
@@ -127,6 +136,10 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.getByLabel('记录当前时间点').check();
   await slider.evaluate(n=>{n.value='1.4';n.dispatchEvent(new Event('input'));});
   assert.match(await page.locator('.sb-review__form label').filter({hasText:'已记录'}).innerText(),/0.80/);
+  await page.setViewportSize({width:852,height:393});
+  assert.match(await page.locator('.sb-review__target').textContent(),/^B ·/);
+  assert.match(await page.locator('.sb-review__form label').filter({hasText:'已记录'}).innerText(),/0.80/);
+  await page.setViewportSize({width:390,height:844});
   if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT.replace(/\.png$/,'-review.png'),fullPage:true});
   let releaseRequest;
   const delayed=new Promise(r=>{releaseRequest=r;});
@@ -163,5 +176,22 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.evaluate(()=>window.qaReview.update({shotId:'s2',revision:2,canWrite:true}));
   assert.equal(await page.locator('#qa-review details.sb-review').evaluate(n=>n.open),false);
   assert.equal(await page.locator('#qa-review video').count(),0);
+  const landscapePage=await browser.newPage({viewport:{width:852,height:393},hasTouch:true});
+  await landscapePage.goto(origin+'/storyboard.html?project='+encodeURIComponent(project));
+  await landscapePage.locator('#shot-list button[data-id="s1"]').tap();
+  assert.equal(await landscapePage.locator('.sb-list').isVisible(),false);
+  await landscapePage.locator('#shot-review summary').first().tap();
+  await landscapePage.getByRole('button',{name:'查看候选 B'}).tap();
+  assert.equal(await landscapePage.locator('.sb-monitor').isVisible(),false);
+  assert.equal(await landscapePage.locator('#shot-review [data-side=A] video').isVisible(),false);
+  assert.equal(await landscapePage.locator('#shot-review [data-side=B] video').isVisible(),true);
+  assert.match(await landscapePage.locator('.sb-review__target').textContent(),/^B ·/);
+  await landscapePage.locator('#back-to-list').tap();
+  assert.equal(await landscapePage.locator('.sb-list').isVisible(),true);
+  assert.equal(await landscapePage.locator('#shot-list button[data-id="s1"]').getAttribute('aria-current'),'true');
+  await landscapePage.locator('#shot-list button[data-id="s1"]').tap();
+  assert.equal(await landscapePage.locator('#shot-review details.sb-review').evaluate(n=>n.open),false);
+  assert.equal(await landscapePage.locator('.sb-monitor').isVisible(),true);
+
 
 });

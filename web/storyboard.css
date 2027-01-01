@@ -854,3 +854,20 @@ body.sb-page .topbar__note { margin-left: auto; }
  .sb-monitor__head .btn,.sb-transport .btn,.sb-detail__scroll .sb-versions summary,
  .sb-detail__scroll #shot-generation summary{min-height:44px;min-width:44px}
 }
+/* Rotated phones keep the same master/detail navigation as portrait.
+   Showing both the desktop list and the current review shrinks both and
+   obscures the current candidate. The back action restores the same list. */
+@media(max-height:500px) and (orientation:landscape){
+ body.sb-page:not(:has(.timeline:not([hidden]))) .sb-shell{display:flex;flex-direction:column;min-height:0}
+ body.sb-page[data-view=list]:not(:has(.timeline:not([hidden]))) .sb-detail{display:none}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-list{display:none!important}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-detail{display:flex;flex:1;min-height:0}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-workspace{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow-y:auto}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-workspace:has(#shot-review:not([hidden]) details.sb-review[open])>.sb-monitor{display:none}
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-detail__scroll{width:100%;max-width:none;overflow:visible;border-left:0}
+ body.sb-page[data-view=list]:not(:has(.timeline:not([hidden]))) .sb-list{width:100%;border:0;flex:1;min-height:0}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])){display:flex;gap:6px;min-height:44px;padding:0 6px}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])) .sb-list__title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .sb-list-actions{flex:1;min-width:0}
+ body.sb-page[data-view=detail] #shot-review:has(.sb-review[open]){padding:0 8px}
+}

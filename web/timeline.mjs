@@ -225,7 +225,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     Promise.resolve(select(shot.key)).then(ok => {
       if (!ok) return; // 取消：编辑镜、游标和输入全部保留
       render();
-      if (matchMedia('(max-width: 767px)').matches) close();
+      if (compactTimeline.matches) close();
     });
   };
   function close() {

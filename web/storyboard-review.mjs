@@ -41,7 +41,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     if(!pick(aId))aId=items[0].candidateId;
     if(!pick(bId)||bId===aId)bId=items.find(x=>x.candidateId!==aId)?.candidateId??aId;
     const cards=el('div',undefined,'sb-review__pair'),players=[],sides=[];
-    const mobile=matchMedia('(max-width: 600px)');let visibleSide=items.length>1?reviewSide:'A';
+    const mobile=matchMedia('(max-width:600px),(max-height:500px) and (orientation:landscape)');let visibleSide=items.length>1?reviewSide:'A';
     let syncFocus=()=>{},clearMark=()=>{};
     const selectionControls=[];
     const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
