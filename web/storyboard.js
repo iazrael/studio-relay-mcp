@@ -155,10 +155,60 @@ if (MODE === 'sim') {
     timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}, reset() {}};
   }
 }
+// ── 时间轴展开态 ──
+// 手机（<768px）展开时列表与表单由 CSS 按 :has(.timeline:not([hidden])) 暂时隐藏，
+// 本文件按入口保存滚动与焦点，收起时恢复；顶部按钮文案随展开态同步。
+// 「编辑此镜」在手机确认成功后会自行收起，selectShot 只需把入口记录让位到表单。
+const phoneMedia = window.matchMedia('(max-width: 767px)');
+let timelineEntry = null;
+const timelineOpen = () => !$('timeline').hidden;
+// 编辑镜号：播放镜与编辑镜分开编号，编辑侧标题与状态栏行始终指向编辑镜。
+const editorTitle = document.querySelector('#editor .sb-sec-head .sb-sec-title');
+const editShotLine = el('span', 'sb-edit-shot');
+function updateEditShotLine() {
+  if (!state.session) return;
+  const shot = currentShot();
+  if (!shot) { editShotLine.textContent = ''; return; }
+  const dirty = formDirty()
+    || (MODE === 'real' ? unsavedDiffCount() > 0
+      : diffShots(state.originalDoc.shots, state.session.doc.shots).length > 0);
+  editShotLine.textContent = `编辑 ${shot.id || '（缺编号）'}${dirty ? ' · 未保存' : ''}`;
+}
+function saveTimelineEntry() {
+  if (timelineEntry || !phoneMedia.matches) return;
+  const fromList = document.body.dataset.view !== 'detail';
+  const scroller = document.querySelector(fromList ? '.sb-shots' : '.sb-workspace');
+  const active = document.activeElement;
+  timelineEntry = {
+    scroller,
+    scroll: scroller?.scrollTop ?? 0,
+    focus: active && active !== document.body ? active : null,
+  };
+}
+function restoreTimelineEntry() {
+  const entry = timelineEntry;
+  timelineEntry = null;
+  if (!entry) return;
+  if (entry.scroller) entry.scroller.scrollTop = entry.scroll;
+  if (entry.focus?.isConnected) entry.focus.focus({preventScroll: true});
+}
+function syncToggleLabel(open) {
+  const label = open ? '收起时间轴' : '时间轴';
+  const text = $('timeline-open').lastChild;
+  if (text?.nodeType === Node.TEXT_NODE && (text.textContent === '时间轴' || text.textContent === '收起时间轴')) {
+    text.textContent = label;
+  }
+}
 $('timeline-open').addEventListener('click', () => {
-  if ($('timeline').hidden) timeline.open();
+  if ($('timeline').hidden) { saveTimelineEntry(); timeline.open(); }
   else timeline.close();
 });
+new MutationObserver(() => {
+  const open = timelineOpen();
+  syncToggleLabel(open);
+  if (!open) restoreTimelineEntry();
+}).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
+document.querySelector('.sb-statusbar').prepend(editShotLine);
 // 真实模式当前是否禁写：缺号降级或服务端 writable 均算。
 const readOnlyNow = () => MODE === 'real' && (state.readonly || !state.writable.enabled);
 // 在途冻结：保存/解锁/重读共用同一闸门（state.saving），期间编辑控件全部禁用，
@@ -535,7 +585,9 @@ function settleUnlock(value) {
 function bind() {
   $('shot-list').addEventListener('click', event => {
     const button = event.target.closest('.sb-shot');
-    if (button) selectShot(button.dataset.rowKey);
+    if (!button || state.saving) return;
+    if (timelineOpen()) timeline.selectFromList(button.dataset.rowKey);
+    else selectShot(button.dataset.rowKey);
   });
   $('back-to-list').addEventListener('click', () => {
     document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
@@ -600,6 +652,11 @@ async function selectShot(key) {
   }
   if (window.matchMedia('(max-width: 767px)').matches) {
     document.body.dataset.view = 'detail';
+    // 手机展开时切镜成功（画面片段/编辑此镜）：收起后直接落在新镜表单，入口记录让位；
+    // 取消确认时不会走到这里，编辑镜、游标和输入全部保留，仍在原播放位置。
+    if (timelineOpen()) {
+      timelineEntry = {scroller: document.querySelector('.sb-workspace'), scroll: 0, focus: $('back-to-list')};
+    }
     if (switched) document.querySelector('.sb-workspace').scrollTop = 0;
     $('back-to-list').focus();
   } else if (switched) {
@@ -1037,6 +1094,7 @@ function renderDetail() {
   $('shot-range').textContent = !shot || shot.end <= shot.start ? '时间未知' : `原稿 ${shot.start} – ${shot.end} 秒`;
   if (!shot) return renderEmptyDetail();
   $('detail-title').textContent = shot.id || '（缺编号）';
+  editorTitle.textContent = `编辑 ${shot.id || '（缺编号）'}`;
   renderMedia(shot);
   renderMeta(shot);
   renderForm(shot);
@@ -1045,6 +1103,7 @@ function renderDetail() {
 // 空列表详情：清掉旧媒体/元信息/表单值，只留空态说明与恢复入口（重读/返回素材库）。
 function renderEmptyDetail() {
   $('detail-title').textContent = '（无分镜）';
+  editorTitle.textContent = '编辑镜头';
   const media = $('media');
   media.className = 'sb-media sb-media--missing';
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '当期没有可编辑的分镜镜头'));
@@ -1255,6 +1314,8 @@ function clearFormError() {
 // 的输入，也杜绝重复提交；只读（降级/服务端 writable）禁写；锁定镜头禁字段但真实
 // 模式保留「保存修改」用于落盘锁定；空列表没有可编辑对象，只保留重读入口。
 function syncEditingEnabled() {
+  const editPreview = document.querySelector('.timeline-edit');
+  if (editPreview) editPreview.disabled = state.saving;
   const shot = currentShot();
   if (!shot) {
     $('fields').disabled = true;
@@ -1311,6 +1372,7 @@ function updateFormState() {
   $('reread').hidden = MODE === 'real'
     ? !(stale || state.lastConflict || state.rereadHinted || rereadUseful)
     : !stale;
+  updateEditShotLine();
 }
 
 function renderDiff() {
@@ -1347,6 +1409,7 @@ function renderLog() {
 
 function renderStatus() {
   if (!state.session) return;
+  updateEditShotLine();
   if (MODE === 'real') return renderStatusReal();
   const { revision, history } = state.session;
   const undoable = undoableCount();

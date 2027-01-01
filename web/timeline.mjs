@@ -25,14 +25,116 @@ export function buildTimeline({shots = [], captions = [], voice = [], bgm = [], 
 export function createTimeline(root, {select}) {
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', head = 0, scale = 60, error = '', generation = 0;
+  // 播放状态：anchor 记录起始游标与单调时钟起点，每帧用实际经过时间换算，不累加步长。
+  let playing = false, anchorHead = 0, anchorTime = 0, raf = 0, blocked = '';
+  let follow = true, progScroll = 0, dragPointer = null, dragStart = 0;
+  let view = null, refs = null;
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
   const button = (label, action) => { const b = node('button', 'btn ui-press', label); b.type = 'button'; b.onclick = action; return b; };
   const model = () => buildTimeline({shots: mode === 'original' ? source.map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current, captions:projection.captions, voice, bgm, mode});
-  function seek(value, keyboard = false, key = null) {
+
+  // ── 时钟与播放控件 ──────────────────────────────────────
+  const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
+  function paintButton() {
+    if (!refs?.playBtn) return;
+    const end = view ? view.end : 0;
+    refs.playBtn.disabled = end <= 0;
+    refs.playBtn.firstChild.textContent = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
+  }
+  const noteLine = m => {
+    const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
+    return `${head.toFixed(1)} 秒 · ${caption || '当前无字幕'}${m.unplaced.length ? ` · 待定位：${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}${m.voice.some(v => v.end > Math.max(0,...m.picture.map(s => s.end))) ? ' · 配音超出画面' : ''}`;
+  };
+  const setScroll = (el, value) => { progScroll = performance.now(); el.scrollLeft = value; };
+  function paintHead() {
+    if (!refs || root.hidden || !view) return;
+    refs.line.style.left = head * scale + 'px';
+    refs.timeText.textContent = clock(head);
+    refs.ruler.setAttribute('aria-valuenow', String(head));
+    const text = noteLine(view);
+    if (refs.note.textContent !== text) refs.note.textContent = text;
+    if (playing && follow) {
+      const s = refs.scroller;
+      if (head * scale < s.scrollLeft || head * scale + 2 > s.scrollLeft + s.clientWidth) {
+        setScroll(s, Math.max(0, head * scale - s.clientWidth / 2));
+      }
+    }
+  }
+  function syncPlayer() {
+    if (root.hidden) return;
+    updateTransport();
+    player.sync({model: view || model(), assets, head, playing, mode});
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (player.waiting()) {
+      anchorHead = head;
+      anchorTime = now;
+    }
+    const t = anchorHead + Math.max(0, now - anchorTime) / 1000;
+    if (!view || t >= view.end) {
+      head = view ? view.end : head;
+      playing = false;
+      paintButton();
+    } else head = t;
+    paintHead();
+    syncPlayer();
+    if (playing) raf = requestAnimationFrame(tick);
+  }
+  function play() {
+    const m = view || model();
+    if (m.end <= 0) return;
+    if (blocked) { blocked = ''; render(); }
+    if (head >= m.end - 1e-9) head = 0; // 终点再按一次从零重播
+    anchorHead = head;
+    anchorTime = performance.now();
+    playing = true;
+    follow = true; // 重新播放恢复滚动跟随
+    cancelAnimationFrame(raf);
+    paintButton();
+    paintHead();
+    syncPlayer();
+    raf = requestAnimationFrame(tick);
+  }
+  function pause() {
+    if (playing) { head = Math.min(currentHead(), view ? view.end : head); playing = false; }
+    cancelAnimationFrame(raf);
+    paintButton();
+    paintHead();
+    syncPlayer();
+  }
+  const togglePlay = () => playing ? pause() : play();
+  function updateTransport() {
+    if (!view || !refs) return;
+    const index = view.picture.findIndex(s => s.start <= head && head < s.end);
+    if (refs.index === index && index >= 0) return;
+    refs.index = index;
+    const shot = view.picture[index];
+    const title = document.getElementById('shot-position');
+    if (title) title.textContent = shot ? `${index + 1} / ${view.picture.length} · ${shot.id || '缺编号'}` : '当前无画面';
+    const info = document.getElementById('show-meta');
+    info.hidden = !shot || shot.key !== selected;
+    if (info.hidden) {
+      document.getElementById('meta').hidden = true;
+      info.setAttribute('aria-expanded', 'false');
+    }
+    editBtn.hidden = !shot || shot.key === selected;
+    const next = index >= 0 ? index + 1 : view.picture.findIndex(s => s.start > head);
+    prevBtn.disabled = (next < 0 ? view.picture.length : next) <= (shot ? 1 : 0);
+    nextBtn.disabled = next < 0 || next >= view.picture.length;
+    marker.remove();
+    if (shot?.key != null) {
+      document.querySelector('#shot-list [data-row-key="' + CSS.escape(String(shot.key)) + '"] .sb-shot__id')?.prepend(marker);
+    }
+  }
+
+  async function seek(value, keyboard = false, key = null) {
+    pause();
     const m = model(), next = Math.max(0, Math.min(m.end, value));
     const shot = key === null ? m.picture.find(s => s.start <= next && next < s.end) : m.picture.find(s => s.key === key);
-    if (!shot || shot.key === selected) { head = next; render(); if (keyboard) root.querySelector('.timeline-ruler')?.focus(); return; }
-    Promise.resolve(select(shot.key)).then(ok => { if (ok) { head = next; render(); } if (keyboard && ok) root.querySelector('.timeline-ruler')?.focus(); });
+    if (!shot || shot.key === selected || await select(shot.key)) head = next;
+    render();
+    if (keyboard) refs.ruler.focus({preventScroll:true});
   }
   const toggle = document.getElementById('timeline-open');
   const paths = {
@@ -60,36 +162,99 @@ export function createTimeline(root, {select}) {
   let scrollLeft = 0, lastHead;
   const workspace = document.querySelector('.sb-workspace');
   let returnPosition;
+  const prevBtn = document.getElementById('prev-shot'), nextBtn = document.getElementById('next-shot');
+  const marker = node('span', 'timeline-marker', '▶ ');
+  marker.setAttribute('aria-label', '预览镜头');
+  const player = createPlayer({onBlocked: message => {
+    pause();
+    blocked = message;
+    render();
+  }});
+  // 展开时上一镜/下一镜只定位播放头并暂停，不改编辑镜；收起后由分镜页原有逻辑接管。
+  document.addEventListener('click', event => {
+    if (root.hidden) return;
+    const btn = event.target instanceof Element ? event.target.closest('#prev-shot, #next-shot') : null;
+    if (!btn) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const m = model();
+    const index = m.picture.findIndex(s => s.start <= head && head < s.end);
+    const target = index >= 0 ? m.picture[index + (btn === prevBtn ? -1 : 1)]
+      : btn === prevBtn ? m.picture.findLast(s => s.end <= head) : m.picture.find(s => s.start > head);
+    if (!target) return;
+    pause();
+    head = target.start;
+    render();
+  }, true);
+  // 播放镜与编辑镜不同时提供「编辑此镜」：沿用已有切镜确认，手机确认成功后收起回表单。
+  const editBtn = node('button', 'btn ui-press timeline-edit', '编辑此镜');
+  editBtn.type = 'button';
+  editBtn.hidden = true;
+  editBtn.onclick = () => {
+    pause();
+    const shot = view.picture.find(s => s.start <= head && head < s.end);
+    if (!shot || shot.key === selected) return;
+    Promise.resolve(select(shot.key)).then(ok => {
+      if (!ok) return; // 取消：编辑镜、游标和输入全部保留
+      render();
+      if (matchMedia('(max-width: 767px)').matches) close();
+    });
+  };
   function close() {
+    if (dragPointer !== null) { head = dragStart; dragPointer = null; }
+    pause();
+    cancelMetadata();
     scrollLeft = root.querySelector('.timeline-scroll')?.scrollLeft ?? 0;
     root.hidden = true;
+    editBtn.remove();
+    marker.remove();
+    const index = current.findIndex(s => s.key === selected);
+    document.getElementById('show-meta').hidden = false;
+    document.getElementById('shot-position').textContent = index < 0 ? '暂无镜头' : `${index + 1} / ${current.length} · ${current[index].id || '缺编号'}`;
+    prevBtn.disabled = index <= 0;
+    nextBtn.disabled = index < 0 || index === current.length - 1;
+    player.reset(); // 收起即停止时钟和所有媒体，作废媒体加载
     if (returnPosition?.key === selected) workspace.scrollTop = returnPosition.scroll;
     returnPosition = null;
     toggle.setAttribute('aria-expanded','false');
     toggle.focus({preventScroll:true});
   }
   function render() {
+    // 元数据返回时不能替换正在捕获指针的秒尺，松手或取消时再重绘。
+    if (dragPointer !== null) return;
     const m = model();
     head = Math.min(head, m.end);
+    view = m;
     if (root.hidden) return;
     const previous = root.querySelector('.timeline-scroll');
+    const oldTop = previous?.scrollTop ?? 0;
     const oldScroll = previous?.clientWidth ? previous.scrollLeft : scrollLeft;
     const focus = root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
     root.replaceChildren();
     const bar = node('div','timeline-bar');
+    const playBtn = button('', togglePlay);
+    playBtn.append(node('span'));
+    playBtn.classList.add('timeline-play');
+    playBtn.dataset.focus = 'play';
     const time = node('span','timeline-clock');
     time.append(node('b','',clock(head)), ' / ' + clock(m.end));
     const modes = node('div','timeline-modes');
     for (const [id,label] of [['original','原稿'],['draft','草稿预排']]) {
       const b = button(label, () => {
         if (mode === id) return;
+        pause(); // 切模式先暂停
+        const from = (view || model()).picture.find(s => s.start <= head && head < s.end);
+        const offset = from ? head - from.start : 0;
         mode = id;
-        const active = model().picture.find(s => s.key === selected);
-        if (active && head < m.end) head = active.start;
+        const nextModel = model();
+        const to = from && nextModel.picture.find(s => s.key === from.key);
+        // 优先保留播放镜和段内偏移；无匹配镜则把时间限制在新范围内。
+        head = to ? (offset < to.end - to.start ? to.start + offset : to.start) : Math.max(0, Math.min(head, nextModel.end));
         render();
       });
       b.dataset.focus = id;
       b.setAttribute('aria-pressed',String(mode === id));
+      b.replaceChildren(node('span', '', label));
       modes.append(b);
     }
     const zoom = node('div','timeline-zoom');
@@ -97,7 +262,7 @@ export function createTimeline(root, {select}) {
       const offset = head * scale - scroller.scrollLeft;
       scale = Math.min(300,Math.max(0.01,value));
       render();
-      root.querySelector('.timeline-scroll').scrollLeft = head * scale - offset;
+      setScroll(root.querySelector('.timeline-scroll'), head * scale - offset);
     }
     const range = node('input');
     range.type = 'range';
@@ -114,16 +279,20 @@ export function createTimeline(root, {select}) {
       return control;
     };
     const fit = button('适配全片', () => rescale((scroller.clientWidth-4)/Math.max(1,m.end)));
+    fit.replaceChildren(node('span', '', '适配全片'));
     fit.dataset.focus = 'fit';
     zoom.append(iconButton('minus','缩小',()=>rescale(scale/1.4)),range,
       iconButton('plus','放大',()=>rescale(scale*1.4)),fit);
     const collapse = button('收起',close);
     collapse.classList.add('timeline-close');
-    collapse.prepend(glyph('close'));
-    bar.append(node('strong','','时间轴'),modes,time,zoom,collapse);
+    collapse.replaceChildren(glyph('close'), node('span', '', '收起'));
+    bar.append(node('strong','','时间轴'),playBtn,time,modes,zoom,collapse);
     root.append(bar);
-    if (error || mode === 'draft') root.append(node('p','timeline-note timeline-note--alert',
-      error || '预估切点 · 字幕和声音仍按原稿定位，请核对同步。'));
+    const alertText = error
+      || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
+      || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
+      || (mode === 'draft' ? '预估切点 · 字幕和声音仍按原稿定位，请核对同步。' : '');
+    if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
     const tracks = node('div','timeline-tracks');
     const rail = node('div','timeline-rail');
     rail.append(node('span','timeline-units','秒'));
@@ -131,31 +300,39 @@ export function createTimeline(root, {select}) {
     const canvas = node('div', 'timeline-canvas');
     canvas.style.width = Math.max(1,m.end * scale + 2) + 'px';
     const ruler = node('div', 'timeline-ruler'); ruler.tabIndex = 0; ruler.setAttribute('role', 'slider'); ruler.setAttribute('aria-label', '播放头'); ruler.setAttribute('aria-valuemin', '0'); ruler.setAttribute('aria-valuemax', String(m.end)); ruler.setAttribute('aria-valuenow', String(head));
+    ruler.style.width = canvas.style.width; // 尺宽锁定为定标宽度，秒和像素保持成比例（避免被 min-width 拉伸后拖动映射失真）
     ruler.dataset.focus = 'ruler';
     const position = event => Math.max(0, Math.min(m.end, (event.clientX - ruler.getBoundingClientRect().left) / scale));
     ruler.title = '拖动定位，方向键步进一秒';
     ruler.onpointerdown = e => {
       if (e.button !== 0 || !e.isPrimary) return;
+      pause(); // 按下即暂停
+      dragStart = head;
+      ruler.focus({preventScroll:true});
+      dragPointer = e.pointerId;
       ruler.setPointerCapture(e.pointerId);
       ruler.onpointermove(e);
     };
     ruler.onpointermove = e => {
       if (!ruler.hasPointerCapture(e.pointerId)) return;
-      const t = position(e);
-      line.style.left = t * scale + 'px';
-      time.firstChild.textContent = clock(t);
+      head = position(e); // 拖动实时预览画面和字幕，不切编辑镜
+      paintHead();
+      syncPlayer();
     };
     ruler.onpointerup = e => {
       if (!ruler.hasPointerCapture(e.pointerId)) return;
-      line.style.left = head * scale + 'px';
-      time.firstChild.textContent = clock(head);
+      dragPointer = null;
+      head = dragStart;
       seek(position(e),true);
     };
-    ruler.onpointercancel = () => render();
-    ruler.onkeydown = e => { if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) { e.preventDefault(); seek(e.key === 'Home' ? 0 : e.key === 'End' ? m.end : head + (e.key === 'ArrowRight' ? 1 : -1), true); } };
+    ruler.onpointercancel = () => { dragPointer = null; head = dragStart; render(); };
+    ruler.onkeydown = e => {
+      if (e.key === 'Escape' && dragPointer !== null) { if (ruler.hasPointerCapture(dragPointer)) ruler.releasePointerCapture(dragPointer); dragPointer = null; head = dragStart; render(); return; }
+      if (['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) { e.preventDefault(); seek(e.key === 'Home' ? 0 : e.key === 'End' ? m.end : head + (e.key === 'ArrowRight' ? 1 : -1), true); }
+    };
     const step = Math.max(1, Math.ceil(60 / scale));
     canvas.style.setProperty('--step',step*scale+'px');
-    for (let t = 0; t * scale < m.end * scale - 32; t += step) { const tick = node('span', 'timeline-tick', `${t}s`); tick.style.left = `${t * scale}px`; ruler.append(tick); }
+    for (let t = 0; t * scale < m.end * scale - 32; t += step) { const tickMark = node('span', 'timeline-tick', `${t}s`); tickMark.style.left = `${t * scale}px`; ruler.append(tickMark); }
     canvas.append(ruler);
     for (const [name, list, kind] of [['画面',m.picture,'picture'],['字幕',m.captions,'captions'],['配音',m.voice,'voice'],['BGM',m.bgm,'bgm']]) {
       const row = node('div', `timeline-row timeline-${kind}`); row.setAttribute('aria-label', name);
@@ -168,6 +345,7 @@ export function createTimeline(root, {select}) {
         const clip = kind === 'picture' ? button('', () => seek(item.start, false, item.key)) : node('div');
         clip.className = 'timeline-clip'; clip.style.left = `${item.start * scale}px`; clip.style.width = `${(item.end-item.start)*scale}px`;
         if (kind === 'picture') {
+          clip.dataset.focus = 'clip-' + row.childElementCount;
           let lane = lanes.findIndex(end => end <= item.start);
           if (lane < 0) lane = lanes.length;
           lanes[lane] = item.end;
@@ -184,47 +362,443 @@ export function createTimeline(root, {select}) {
       canvas.append(row);
     }
     const line = node('div','timeline-head'); line.style.left = `${head*scale}px`; canvas.append(line);
-    scroller.append(canvas); tracks.append(rail,scroller); root.append(tracks); scroller.scrollLeft = oldScroll;
+    scroller.append(canvas); tracks.append(rail,scroller); root.append(tracks);
+    setScroll(scroller, oldScroll);
     if (lastHead !== head && (head * scale < scroller.scrollLeft ||
         head * scale + 2 > scroller.scrollLeft + scroller.clientWidth)) {
-      scroller.scrollLeft = Math.max(0, head * scale - scroller.clientWidth / 2);
+      setScroll(scroller, Math.max(0, head * scale - scroller.clientWidth / 2));
     }
+    // 手动横滚暂停跟随，重新播放恢复
+    rail.scrollTop = scroller.scrollTop = oldTop;
+    let lastLeft = scroller.scrollLeft;
+    scroller.addEventListener('scroll', () => {
+      rail.scrollTop = scroller.scrollTop;
+      if (lastLeft !== scroller.scrollLeft && performance.now() - progScroll >= 80) follow = false;
+      lastLeft = scroller.scrollLeft;
+    }, {passive:true});
     lastHead = head;
     if (focus) root.querySelector('[data-focus="' + focus + '"]')?.focus({preventScroll:true});
-    const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
-    root.append(node('p','timeline-note', `${head.toFixed(1)} 秒 · ${caption || '当前无字幕'}${m.unplaced.length ? ` · 待定位：${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}${m.voice.some(v => v.end > Math.max(0,...m.picture.map(s => s.end))) ? ' · 配音超出画面' : ''}`));
+    const note = node('p','timeline-note', noteLine(m));
+    root.append(note);
+    refs = {playBtn, timeText:time.firstChild, ruler, line, scroller, note};
+    paintButton();
+    paintHead();
+    syncPlayer();
   }
-  function loadAudio() {
-    const ticket = ++generation; voice = []; bgm = []; audioStatus = {};
+  const pendingAudio = new Set();
+  let needsMetadata = false;
+  function cancelMetadata() {
+    generation++;
+    if (pendingAudio.size) needsMetadata = true;
+    for (const audio of pendingAudio) {
+      audio.onloadedmetadata = audio.onerror = null;
+      audio.removeAttribute('src');
+      audio.load();
+    }
+    pendingAudio.clear();
+  }
+  function loadAudio(resume = false) {
+    cancelMetadata();
+    if (!resume) { voice = []; bgm = []; audioStatus = {}; }
+    needsMetadata = root.hidden;
+    if (needsMetadata) return;
+    const ticket = generation;
     for (const [key, field] of [['voice','voiceover'], ['bgm','bgm']]) {
+      if (resume && (key === 'voice' ? voice : bgm).length) continue;
       const path = projection[field]; if (!path) continue;
       const asset = assets.get(`制作/${path}`);
       if (!asset || asset.kind !== 'audio') { audioStatus[key] = '指定媒体缺失或尚未收录'; continue; }
       audioStatus[key] = '时长未知';
-      const audio = document.createElement('audio'); audio.preload = 'metadata';
-      audio.onloadedmetadata = () => { if (ticket !== generation || !Number.isFinite(audio.duration) || audio.duration <= 0) return; const end = key === 'bgm' && projection.bgmEnd ? Math.min(audio.duration, projection.bgmEnd) : audio.duration; const item = {start:0,end,text:asset.name + (key === 'bgm' && !projection.bgmEnd ? ' · 播放范围未知（文件时长）' : '')}; if (key === 'voice') voice = [item]; else bgm = [item]; delete audioStatus[key]; render(); };
-      audio.onerror = () => { if (ticket === generation) { audioStatus[key] = '媒体无法解码，时长未知'; render(); } };
+      const audio = document.createElement('audio');
+      pendingAudio.add(audio);
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = () => {
+        if (ticket !== generation || !pendingAudio.delete(audio)) return;
+        if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+        const end = key === 'bgm' && projection.bgmEnd ? Math.min(audio.duration, projection.bgmEnd) : audio.duration;
+        const item = {start:0,end,url:asset.url,text:asset.name + (key === 'bgm' && !projection.bgmEnd ? ' · 播放范围未知（文件时长）' : '')};
+        if (key === 'voice') voice = [item]; else bgm = [item];
+        delete audioStatus[key];
+        render();
+      };
+      audio.onerror = () => {
+        if (ticket !== generation || !pendingAudio.delete(audio)) return;
+        audioStatus[key] = '媒体无法解码，时长未知';
+        render();
+      };
       audio.src = asset.url;
     }
     render();
   }
+  // 空格仅在时间轴非表单区域切换播放；按钮和输入保留原生行为。
+  root.addEventListener('keydown', e => {
+    if (e.key !== ' ' && e.key !== 'Spacebar') return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
+    e.preventDefault();
+    togglePlay();
+  });
+  // 离页停止时钟和所有媒体；bfcache 恢复时重建预览，不自动播放。
+  window.addEventListener('pagehide', () => { pause(); cancelMetadata(); player.reset(); });
+  window.addEventListener('pageshow', () => { if (!root.hidden) { if (needsMetadata) loadAudio(true); else render(); } });
   return {
     open(focus = true) {
+      document.querySelectorAll('#media video, #media audio').forEach(el => el.pause()); // 展开即暂停原单镜预览
       if (root.hidden && matchMedia('(max-width: 999px)').matches) {
         returnPosition = {key:selected, scroll:workspace.scrollTop};
         workspace.scrollTop = 0;
       }
       root.hidden = false;
       toggle.setAttribute('aria-expanded','true');
-      render();
+      const transport = document.querySelector('.sb-transport');
+      if (transport && !editBtn.isConnected) transport.insertBefore(editBtn, document.getElementById('next-shot'));
+      if (needsMetadata) loadAudio(true); else render();
       if (focus) root.querySelector('.timeline-ruler')?.focus({preventScroll:true});
     },
     close,
+    async selectFromList(key) {
+      pause();
+      if (key !== selected) return select(key);
+      const shot = view.picture.find(s => s.key === key);
+      if (shot) { head = shot.start; render(); }
+    },
     setSource(data) { source = data.shots; projection = {...projection, captions:data.captions}; },
-    reset() { generation++; projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; render(); },
+    reset() { pause(); player.reset(); cancelMetadata(); projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; blocked = ''; render(); },
     setProjection(data) { projection = data; loadAudio(); },
     setError(message) { error = message; render(); },
     setAssets(data) { assets = data; loadAudio(); },
-    update(shots, key) { const changed = selected !== key; current = shots; selected = key; if (changed) { const shot = model().picture.find(s => s.key === key); if (shot) head = shot.start; } render(); },
+    update(shots, key) {
+      const changed = selected !== key;
+      current = shots; selected = key;
+      if (changed) {
+        pause(); // 请求编辑对应镜成功：暂停并定位到该镜起点
+        const shot = model().picture.find(s => s.key === key);
+        if (shot) head = shot.start;
+      }
+      render();
+    },
   };
+}
+
+function createPlayer({onBlocked} = {}) {
+  const notify = typeof onBlocked === 'function' ? onBlocked : () => {};
+  const DRIFT = 0.1, STALL_MS = 4000;
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
+  const fmt = value => String(Number(value));
+  const segKey = s => `${s.key ?? ''}|${s.source ?? ''}|${s.start}`;
+  const assetOf = (seg, assets) => seg.source && assets instanceof Map ? assets.get(`制作/${seg.source}`) ?? null : null;
+
+  let gen = 0, view = null, media = null, prepared = null, missingSeg = null;
+  let lastModel, lastSig = '', lastAssets = null, lastHead = 0, lastPlaying = false;
+  let blocked = false, blockedMsg = '', decodeBroken = false, stalled = false, stallTimer = 0;
+  let cur = {seg:null, beyond:false, mode:'original'}; // 最近一帧画面态：供 block 异步落地后立即重绘
+  const sound = {voice:null, bgm:null}, audioBroken = {voice:false, bgm:false};
+  const labelText = (mode, seg, beyond, running) => {
+    const modeText = mode === 'draft' ? '草稿预排' : '原稿';
+    return beyond
+      ? `${modeText} · ${running ? '画面已结束，配音继续' : '已暂停 · 画面已结束'}`
+      : `${modeText} · ${running ? '正在播放' : '已暂停'}${seg ? ` ${seg.id || '缺编号'} ${fmt(seg.start)}–${fmt(seg.end)} 秒` : ''}`;
+  };
+
+  function ensureDom() {
+    if (view?.root?.isConnected) return view;
+    const monitor = document.querySelector('.sb-monitor');
+    if (!monitor) return null;
+    const root = el('div', 'timeline-preview');
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', '时间轴连播画面');
+    const label = el('p', 'timeline-preview-label');
+    label.setAttribute('aria-live', 'polite');
+    const caption = el('p', 'timeline-preview-caption');
+    caption.hidden = true;
+    const note = el('p', 'timeline-preview-note');
+    note.hidden = true;
+    note.setAttribute('aria-live', 'polite');
+    root.append(label, caption, note);
+    const retryBtn = el('button', 'btn ui-press', '重试加载');
+    retryBtn.type = 'button';
+    retryBtn.hidden = true;
+    retryBtn.onclick = retry;
+    root.append(retryBtn);
+    for (const stale of monitor.querySelectorAll('.timeline-preview')) if (stale !== root) stale.remove();
+    monitor.insertBefore(root, monitor.querySelector('.sb-media'));
+    view = {root, label, caption, note, retryBtn};
+    return view;
+  }
+
+  function makeMedia(kind, url) {
+    const ticket = gen;
+    let node;
+    if (kind === 'video') {
+      node = document.createElement('video');
+      node.muted = true; // 时间轴连播里视频静音，声音只走配音/配乐两条音轨
+      node.playsInline = true;
+      node.preload = 'auto';
+      node.addEventListener('canplay', () => { if (ticket === gen && media?.el === node) node.hidden = false; });
+      node.addEventListener('loadedmetadata', () => { if (ticket === gen && media?.el === node) applyPosition(lastHead, lastPlaying); });
+    } else {
+      node = document.createElement('img');
+      node.alt = '';
+      node.decoding = 'async';
+      node.draggable = false;
+      node.addEventListener('load', () => { if (ticket === gen && media?.el === node) node.hidden = false; });
+    }
+    node.addEventListener('error', () => {
+      if (ticket !== gen || media?.el !== node) return;
+      decodeBroken = true;
+      node.hidden = true;
+      view.note.textContent = media.shotId + ' 无法解码';
+      view.note.hidden = view.retryBtn.hidden = false;
+      view.root.classList.add('timeline-preview--error');
+    });
+    node.hidden = true;
+    node.src = url;
+    return node;
+  }
+
+  // 释放：停播并断开 src，避免收起后仍在缓冲或出声（旧回调也不得恢复播放）。
+  function release(node) {
+    node.remove();
+    if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') { node.pause?.(); node.removeAttribute('src'); node.load?.(); }
+  }
+  function dropMedia() { if (media) { release(media.el); media = null; } }
+  function dropPrepared() { if (prepared) { release(prepared.el); prepared = null; } }
+  function pauseAll() {
+    if (media?.kind === 'video' && !media.el.paused) media.el.pause();
+    for (const slot of Object.values(sound)) if (slot?.el && !slot.el.paused) slot.el.pause();
+  }
+
+  function stallStart() {
+    if (blocked) return;
+    stalled = true;
+    if (!stallTimer) stallTimer = setTimeout(() => {
+      stallTimer = 0;
+      if (!blocked && lastPlaying) block('缓冲较慢，已暂停走时，点击重试');
+    }, STALL_MS);
+  }
+  function stallEnd() {
+    stalled = false;
+    if (stallTimer) { clearTimeout(stallTimer); stallTimer = 0; }
+  }
+
+  // 播放拒绝或持续缓冲：停掉本段全部媒体并通知时间轴停表，用播放键重试。
+  // 拒绝回调晚于本帧 paint 落地，且停表后不再有下一帧，所以这里要立即重绘受阻态。
+  function block(message) {
+    if (blocked) return;
+    blocked = true;
+    blockedMsg = message;
+    stallEnd();
+    pauseAll();
+    if (view) {
+      const label = labelText(cur.mode, cur.seg, cur.beyond, false);
+      if (view.label.textContent !== label) view.label.textContent = label;
+      if (view.note.textContent !== message) { view.note.textContent = message; view.note.hidden = false; }
+      view.root.classList.add('timeline-preview--error');
+      view.root.classList.remove('timeline-preview--loading');
+    }
+    notify(message);
+  }
+
+  // 只预备下一段，切镜时优先复用已准备的媒体。
+  function prepareNext(list, index, assets) {
+    const next = list[index + 1];
+    const key = next ? segKey(next) : null;
+    if (!next) { dropPrepared(); return; }
+    if (prepared?.key === key) return;
+    dropPrepared();
+    const asset = assetOf(next, assets);
+    if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) return;
+    prepared = {key, kind:asset.kind, el:makeMedia(asset.kind, asset.url)};
+  }
+
+  function place(seg, assets) {
+    const asset = assetOf(seg, assets);
+    if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) {
+      dropMedia();
+      decodeBroken = false;
+      missingSeg = seg.id || '缺编号';
+      return;
+    }
+    missingSeg = null;
+    // 解码失败不在此处自动重建（避免逐帧反复重建）；恢复入口是 retry() 点击或数据变更
+    if (media && media.key === segKey(seg) && media.url === asset.url) { media.seg = seg; return; }
+    let node, kind;
+    if (prepared && prepared.key === segKey(seg)) {
+      node = prepared.el; kind = prepared.kind; prepared = null; // 直接接管，不释放
+    } else {
+      kind = asset.kind;
+      node = makeMedia(kind, asset.url);
+    }
+    dropMedia();
+    decodeBroken = false;
+    media = {key:segKey(seg), seg, kind, url:asset.url, shotId:seg.id || '缺编号', el:node};
+    view.root.insertBefore(node, view.caption);
+    decodeBroken = kind === 'video' ? Boolean(node.error) : node.complete && !node.naturalWidth;
+  }
+
+  // 视频按段内偏移定位；素材比区间长则到切点切断，比区间短则停在最后可用帧。
+  function applyPosition(head, playing) {
+    if (!media || decodeBroken || media.kind !== 'video') return;
+    const seg = media.seg, node = media.el;
+    if (node.readyState < 1) return;
+    const offset = head - seg.start;
+    const dur = Number.isFinite(node.duration) && node.duration > 0 ? node.duration : null;
+    const limit = Math.min(seg.end - seg.start, dur ?? Infinity);
+    if (offset >= limit) {
+      if (!node.paused) node.pause();
+      const hold = Math.max(0, limit - 0.05);
+      if (Math.abs(node.currentTime - hold) > 0.05) node.currentTime = hold;
+      return;
+    }
+    const target = Math.max(0, offset);
+    if (!playing) {
+      if (!node.paused) node.pause();
+      if (Math.abs(node.currentTime - target) > 0.05) node.currentTime = target;
+      return;
+    }
+    if (node.paused && node.readyState >= 2) {
+      const ticket = gen;
+      node.play().catch(err => { if (ticket === gen && media?.el === node && lastPlaying && err?.name !== 'AbortError') block('播放受阻，点击重试'); });
+    }
+    if (Math.abs(node.currentTime - target) > DRIFT) node.currentTime = target;
+  }
+
+  // 配音/配乐按各自区间播放；同 src 复用一个 audio 元素，只在起播、定位或漂移时校时。
+  function updateAudio(m, head, playing) {
+    for (const [key, list] of [['voice', m.voice], ['bgm', m.bgm]]) {
+      const item = list.find(a => a.start <= head && head < a.end);
+      const slot = sound[key];
+      if (!playing || !item?.url || blocked) {
+        if (slot?.el && !slot.el.paused) slot.el.pause();
+        continue;
+      }
+      const ticket = gen;
+      let live = slot;
+      if (!live || live.url !== item.url) {
+        if (live) release(live.el);
+        const node = document.createElement('audio');
+        node.preload = 'auto';
+        node.addEventListener('error', () => { if (ticket === gen && sound[key]?.el === node) audioBroken[key] = true; });
+        view.root.append(node);
+        node.src = item.url;
+        sound[key] = live = {url:item.url, el:node};
+        audioBroken[key] = false;
+      }
+      if (stalled || audioBroken[key]) { live.el.pause(); continue; }
+      const target = head - item.start;
+      if (Math.abs(live.el.currentTime - target) > DRIFT) live.el.currentTime = target;
+      if (live.el.paused && live.el.readyState >= 2) {
+        live.el.play().catch(err => { if (ticket === gen && sound[key] === live && lastPlaying && err?.name !== 'AbortError') block('播放受阻，点击重试'); });
+      }
+    }
+  }
+
+  // 指定音轨缺 url 或无法解码：点名轨道，其余媒体照常，不停表。
+  function audioNotes(m) {
+    const parts = [];
+    for (const [key, list, name] of [['voice', m.voice, '配音'], ['bgm', m.bgm, '配乐']]) {
+      const item = list[0];
+      if (item && !item.url) parts.push(`${name}音轨缺失`);
+      else if (audioBroken[key]) parts.push(`${name}无法解码，已跳过`);
+    }
+    return parts;
+  }
+
+  function retry() {
+    if (blocked || !decodeBroken || !media || !view) return;
+    const {key, seg, kind, url, shotId} = media;
+    dropMedia();
+    decodeBroken = false;
+    media = {key, seg, kind, url, shotId, el:makeMedia(kind, url)};
+    view.root.insertBefore(media.el, view.caption);
+    view.retryBtn.hidden = view.note.hidden = true;
+    media.el.hidden = false;
+    applyPosition(lastHead, lastPlaying);
+  }
+
+  function reset() {
+    gen++;
+    stallEnd();
+    pauseAll();
+    for (const key of ['voice', 'bgm']) { const slot = sound[key]; if (slot) release(slot.el); sound[key] = null; }
+    dropMedia();
+    dropPrepared();
+    view?.root?.remove();
+    view = null;
+    missingSeg = null;
+    decodeBroken = false;
+    blocked = false;
+    blockedMsg = '';
+    stalled = false;
+    lastSig = ''; lastAssets = null; lastHead = 0; lastPlaying = false;
+    audioBroken.voice = false; audioBroken.bgm = false;
+  }
+
+  // 每帧调用：换画面、跟字幕、走声音只在这一处；模型与素材不变时不重建媒体节点。
+  function sync({model, assets, head = 0, playing = false, mode = 'original'} = {}) {
+    if (!ensureDom() || !model || !Array.isArray(model.picture)) return;
+    const ticket = gen;
+    const sig = model === lastModel ? lastSig : [mode,
+      model.picture.map(s => `${segKey(s)}|${s.end}`).join(','),
+      model.captions.map(c => `${c.start}-${c.end}`).join(','),
+      [...model.voice, ...model.bgm].map(a => `${a.start}-${a.end}:${a.url ?? ''}`).join(',')].join('@');
+    const dataChanged = sig !== lastSig || assets !== lastAssets;
+    const seeked = Math.abs(head - lastHead) > (lastPlaying ? DRIFT : 0.001);
+    if (playing && !lastPlaying) { blocked = false; stallEnd(); } // 重新起播即视为重试
+    else if (seeked || dataChanged) blocked = false;
+    if (dataChanged) dropPrepared();
+    let seg = null, segIndex = -1;
+    for (let i = 0; i < model.picture.length; i++) {
+      const s = model.picture[i];
+      if (s.start <= head && head < s.end) { seg = s; segIndex = i; break; }
+    }
+    const beyond = !seg && model.picture.length > 0
+      && head >= Math.max(...model.picture.map(s => s.end)); // 音轨独走：定格最后一段
+    cur = {seg, beyond, mode};
+    if (seg) place(seg, assets);
+    else {
+      missingSeg = null; // 画面已结束或空档：缺素材提示只属于画面段，不带到独走区
+      if (beyond) {
+        const last = model.picture.reduce((a, b) => a.end > b.end ? a : b);
+        place(last, assets);
+      } else { dropMedia(); decodeBroken = false; }
+    }
+    if (ticket !== gen) return;
+    // 当前画面或音轨未就绪时冻结工程时钟，已明确失败的素材只显示提示。
+    const pendingPicture = seg && media && !decodeBroken &&
+      (media.kind === 'image' ? !media.el.complete : !media.el.ended && media.el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA);
+    const pendingSound = ['voice', 'bgm'].some(key => {
+      const item = model[key].find(s => s.start <= head && head < s.end);
+      return item?.url && !audioBroken[key] && (sound[key]?.url !== item.url || !sound[key].el.ended && sound[key].el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA);
+    });
+    if (playing && (pendingPicture || pendingSound)) stallStart();
+    else stallEnd();
+    applyPosition(head, playing && !stalled);
+    updateAudio(model, head, playing);
+    if (ticket !== gen) return;
+    const captionText = model.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
+    const parts = [];
+    if (blocked) parts.push(blockedMsg);
+    else if (decodeBroken && media) parts.push(`${media.shotId} 无法解码`);
+    else if (missingSeg) parts.push(`${missingSeg} 缺少素材`);
+    else if (!seg && !beyond) parts.push('此处无画面');
+    if (stalled && playing && !blocked) parts.push('加载中…');
+    parts.push(...audioNotes(model));
+    const noteText = parts.join('；');
+    view.retryBtn.hidden = !decodeBroken || blocked;
+    const running = playing && !blocked && !stalled;
+    let label = labelText(mode, seg, beyond, running);
+    if (beyond && running && !model.voice.some(v => head < v.end)) {
+      label = label.replace('配音继续', model.bgm.some(b => head < b.end) ? '配乐继续' : '字幕继续');
+    }
+    if (view.label.textContent !== label) view.label.textContent = label;
+    if (view.caption.textContent !== captionText) { view.caption.textContent = captionText; view.caption.hidden = !captionText; }
+    if (view.note.textContent !== noteText) { view.note.textContent = noteText; view.note.hidden = !noteText; }
+    view.root.classList.toggle('timeline-preview--error', Boolean(blocked || decodeBroken || missingSeg));
+    view.root.classList.toggle('timeline-preview--loading', Boolean(stalled && playing && !blocked));
+    if (media) media.el.hidden = Boolean(decodeBroken) || (!seg && !beyond);
+    lastModel = model; lastSig = sig; lastAssets = assets; lastHead = head; lastPlaying = playing;
+    if (seg) prepareNext(model.picture, segIndex, assets);
+  }
+
+  return {sync, reset, waiting: () => stalled};
 }

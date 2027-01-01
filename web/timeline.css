@@ -75,3 +75,81 @@
   .timeline-picture .timeline-clip { height: 36px; }
   .timeline-thumb { height: 28px; }
 }
+
+/* 连播预览保留完整画幅，字幕叠在画面下方。 */
+.timeline-preview {
+  position: relative; flex: 1; min-height: 96px; min-width: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  margin-inline: 16px; border-radius: 8px; background: var(--well);
+}
+.timeline-preview-label {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  min-width: 0; max-height: 35%; overflow-y: auto; margin: 0; padding: 6px 12px;
+  font-size: 12px; color: var(--text-2); overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.timeline-preview > img, .timeline-preview > video {
+  flex: 1; min-height: 0; min-width: 0; width: 100%;
+  object-fit: contain; background: var(--well);
+}
+.timeline-preview-caption {
+  position: absolute; z-index: 2; left: 12px; right: 12px; bottom: 10px;
+  max-height: 45%; overflow-y: auto; margin: 0;
+  padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text); font-size: 13px; line-height: 1.5; text-align: center;
+}
+/* 预览内的操作按钮浮于字幕层之上，避免与叠底字幕互相遮挡 */
+.timeline-preview .btn { position: relative; z-index: 3; }
+.timeline-bar .timeline-play {
+  flex: none; min-width: 76px; justify-content: center;
+  background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+  font-weight: 600;
+}
+.timeline-edit { color: var(--accent); font-weight: 600; }
+@media (max-width: 767px) {
+  /* 窄屏按钮热区优先 44px；工具允许分行，先收起缩放滑块（既有规则），保留加减与适配 */
+  .timeline-preview { margin-inline: 12px; min-height: 72px; }
+  .timeline-preview-label { padding: 4px 10px; }
+}
+.timeline-marker { color: var(--accent); }
+.timeline-bar { position: sticky; top: 0; z-index: 5; background: var(--surface); }
+.timeline-bar .btn, .timeline-zoom input { min-height: 36px; margin: 0; }
+.timeline-preview-note { align-self: center; margin: auto; padding: 8px 12px; color: var(--text-2); }
+.timeline-preview--error .timeline-preview-note { color: var(--danger); }
+@media (max-width: 767px) {
+  .timeline-bar { justify-content: space-between; }
+  .timeline-bar .btn { min-height: 44px; }
+  .timeline-bar .timeline-zoom .btn { min-width: 36px; }
+  .timeline-clock { margin: 0; text-align: center; }
+  .timeline-close { margin-left: 0; }
+  .timeline-modes { order: 2; padding-inline: 0; }
+  .timeline-zoom { order: 2; margin-left: auto; }
+  .timeline-bar::after { content: ''; order: 1; flex-basis: 100%; }
+  .sb-page:has(.timeline:not([hidden])) #undo { display: none; }
+}
+@media (max-width: 319px) {
+  .timeline-clock { font-size: 11px; }
+  .timeline-bar .timeline-play { min-width: 52px; }
+  .timeline-zoom { flex: 1 0 100%; }
+  .timeline-zoom .btn { flex: 1; }
+  .timeline-zoom .btn { padding-inline: 4px; }
+}
+
+/* 轨道在工具栏下独立滚动，左侧轨名与右侧内容共用垂直位置。 */
+.timeline { display: flex; flex-direction: column; }
+.timeline-bar { flex: none; }
+.timeline-note { flex: none; max-height: 10dvh; overflow-y: auto; }
+.timeline-tracks { min-height: 76px; grid-template-rows: minmax(0, 1fr); }
+.timeline-rail { overflow: hidden; }
+.timeline-scroll { overflow-y: auto; scroll-padding-top: 28px; }
+.timeline-ruler, .timeline-units { position: sticky; top: 0; z-index: 2; }
+@media (max-height: 500px) and (orientation: landscape) {
+  .timeline { max-height: 38dvh; }
+  .timeline-bar { padding-block: 4px; }
+  .timeline-bar strong, .timeline-zoom input { display: none; }
+  .timeline-note:not(.timeline-note--alert) { display: none; }
+  .timeline-note--alert { max-height: 28px; padding-block: 4px; }
+  .timeline-preview { min-height: 0; }
+}

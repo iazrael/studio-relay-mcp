@@ -496,3 +496,41 @@ body.sb-page .topbar__note { margin-left: auto; }
   .sb-page:has(.timeline:not([hidden])) .sb-transport { padding-block: 4px; }
   .sb-page:has(.timeline:not([hidden])) .sb-detail__title { display: none; }
 }
+
+/* ── 时间轴展开（C）：预览接管与手机先看预览 ───────────────────────────
+   连播预览 .timeline-preview 进驻 .sb-monitor 后，旧单镜画面与重复的原稿时间让位；
+   手机展开先显示预览与轨道，列表与表单留在原位暂时隐藏，收起由 storyboard.js
+   按入口恢复滚动与焦点。状态样式沿用 DESIGN.md 令牌，状态一律带可读文案。 */
+.sb-page:has(.timeline:not([hidden])) .sb-monitor:has(.timeline-preview) #media { display: none; }
+.sb-page:has(.timeline:not([hidden])) #shot-range { display: none; }
+
+/* 编辑镜号行：手机展开时在底部状态栏保留「编辑 s1 · 未保存」，编号用等宽字体 */
+.sb-edit-shot {
+  display: none; min-width: 0;
+  font: 600 12px var(--font-mono); color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 767px) {
+  .sb-page:has(.timeline:not([hidden])) .sb-list { display: none; }
+  .sb-page:has(.timeline:not([hidden])) .sb-detail { display: flex; }
+  .sb-page:has(.timeline:not([hidden])) .sb-detail__bar,
+  .sb-page:has(.timeline:not([hidden])) .sb-detail__scroll { display: none; }
+  .sb-page:has(.timeline:not([hidden])) .sb-edit-shot:not(:empty) { display: inline; }
+}
+
+@media (min-width: 1000px) {
+  #editor > .sb-sec-head { position: sticky; top: 0; z-index: 1; background: var(--surface); padding-block: 8px; }
+  .sb-detail__scroll { scroll-padding-block: 64px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .sb-page:has(.timeline:not([hidden])) .sb-banner--info,
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor__head > :not(#show-meta) { display: none; }
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor__head {
+    position: absolute; top: 0; right: 16px; height: auto; padding: 0; z-index: 1;
+  }
+  .sb-monitor:has(#show-meta:not([hidden])) .timeline-preview-label { padding-right: 88px; }
+  .sb-monitor .sb-meta { top: 32px; max-height: calc(100% - 36px); }
+  .sb-page:has(.timeline:not([hidden])) .sb-monitor { min-height: 0; }
+  .sb-page:has(.timeline:not([hidden])) .sb-transport { padding-block: 4px; }
+}

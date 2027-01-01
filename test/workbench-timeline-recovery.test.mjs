@@ -124,13 +124,15 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
 test('旧音频元数据迟到及投影失败时不恢复旧轨', async t => {
   const {page,dir,draft,project,url} = await fixture(t);
   await page.addInitScript(() => {
-    window.timelineAudioEvents = 0;
+    window.timelineAudioEvents = new Set();
     const create = document.createElement.bind(document);
     document.createElement = (name, ...args) => {
       const el = create(name, ...args);
       if (name === 'audio') {
-        el.addEventListener('loadedmetadata', () => { window.timelineAudioEvents++; });
-        el.addEventListener('error', () => { window.timelineAudioEvents++; });
+        // 重读可能主动取消旧请求，也可能在撤销前已经排入事件队列。
+        for (const event of ['loadedmetadata','error','abort']) {
+          el.addEventListener(event, () => window.timelineAudioEvents.add(el));
+        }
       }
       return el;
     };
@@ -146,7 +148,7 @@ test('旧音频元数据迟到及投影失败时不恢复旧轨', async t => {
   await page.route('**/api/projects/*/timeline', route => route.fulfill({status:503,contentType:'application/json',body:'{"error":"模拟断盘"}'}));
   await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await showTimeline(page);
   await page.getByText('时间轴数据读取失败，请重读页面。').waitFor(); release(); await completed;
-  await page.waitForFunction(() => window.timelineAudioEvents >= 2);
+  await page.waitForFunction(() => window.timelineAudioEvents.size >= 2);
   assert.equal(await page.locator('.timeline-voice .timeline-clip').count(),0);
   assert.equal(await page.locator('.timeline-bgm .timeline-clip').count(),0);
   assert.equal(await page.locator('.timeline-captions .timeline-clip').count(),0);
@@ -191,7 +193,7 @@ test('桌面同时查看镜头和编辑区，拖动秒尺切镜、查看信息�
   await open(page,url);
   const toggle = page.locator('#timeline-open');
   assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-  const preview = await page.locator('#media').boundingBox();
+  const preview = await page.locator('.timeline-preview').boundingBox();
   const form = await page.locator('#editor').boundingBox();
   assert.ok(preview.width > 0 && preview.x + preview.width <= form.x);
   await page.click('#show-meta');
@@ -207,6 +209,8 @@ test('桌面同时查看镜头和编辑区，拖动秒尺切镜、查看信息�
   await page.locator('#shot-list button').nth(1).and(page.locator('[aria-current=true]')).waitFor();
   assert.equal(await ruler.getAttribute('aria-valuenow'),'5');
   await page.click('#prev-shot');
+  assert.equal(await page.locator('#shot-list button').nth(1).getAttribute('aria-current'),'true');
+  await page.click('.timeline-edit');
   for (let i = 0; i < 5; i++) await page.getByRole('button',{name:'放大',exact:true}).click();
   await page.locator('#shot-list button').nth(1).click();
   const line = await page.locator('.timeline-head').boundingBox();
@@ -214,13 +218,138 @@ test('桌面同时查看镜头和编辑区，拖动秒尺切镜、查看信息�
   assert.ok(line.x >= track.x && line.x + line.width <= track.x + track.width);
   await page.click('#prev-shot');
   assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
+  await page.click('.timeline-edit');
   await page.fill('#f-prompt','先保留');
   await page.click('#next-shot');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'4');
+  assert.equal(await page.locator('#shot-list button').first().getAttribute('aria-current'),'true');
+  assert.equal(await page.locator('#discard-cancel').isVisible(),false);
+  await page.click('.timeline-edit');
   await page.click('#discard-cancel');
   assert.equal(await page.inputValue('#f-prompt'),'先保留');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'4');
+  await page.click('#prev-shot');
   await toggle.click();
   assert.equal(await toggle.getAttribute('aria-expanded'),'false');
   await toggle.click();
   assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
   assert.deepEqual(writes,[]);
+});
+
+test('连播验收：列表切镜先停表，取消保留输入和焦点，点当前编辑镜回到起点', async t => {
+  const {page,url}=await fixture(t);
+  await open(page,url);
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.fill('#f-prompt','保留');
+  await page.click('.timeline-play');
+  await page.waitForFunction(()=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>0.1);
+  await page.locator('#shot-list button').nth(1).click();
+  await page.locator('#discard[open]').waitFor();
+  assert.equal(await page.locator('.timeline-play').innerText(),'播放');
+  const ruler=page.locator('.timeline-ruler');
+  const head=await ruler.getAttribute('aria-valuenow');
+  await page.click('#discard-cancel');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),head);
+  await page.click('#next-shot');
+  await page.locator('#shot-list button').first().click();
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
+  const other=page.locator('.timeline-picture button').nth(1);
+  await other.click();
+  await page.click('#discard-cancel');
+  assert.equal(await other.evaluate(el=>el===document.activeElement),true);
+  assert.equal(await page.inputValue('#f-prompt'),'保留');
+});
+
+async function deferMetadata(page) {
+  await page.addInitScript(()=>{
+    window.pendingMeta=[];
+    Object.defineProperty(HTMLAudioElement.prototype,'onloadedmetadata',{
+      set(fn) {
+        if (!fn) return;
+        const index = window.pendingMeta.length;
+        window.pendingMeta.push(null);
+        this.addEventListener('loadedmetadata',()=>{window.pendingMeta[index]=fn;},{once:true});
+      }
+    });
+  });
+}
+
+test('连播验收：音频元数据晚到不打断拖尺，过期回调不替换秒尺', async t => {
+  const {page,url}=await fixture(t);
+  await deferMetadata(page);
+  await open(page,url);
+  await page.waitForFunction(()=>window.pendingMeta.filter(Boolean).length===2);
+  await page.evaluate(()=>{window.oldMeta=window.pendingMeta; window.pendingMeta=[];});
+  await page.click('#timeline-open');
+  await page.click('#timeline-open');
+  const ruler=page.locator('.timeline-ruler');
+  await ruler.evaluate(el=>{window.beforeRuler=el;});
+  await page.evaluate(()=>window.oldMeta.forEach(fn=>fn()));
+  assert.ok(await ruler.evaluate(el=>window.beforeRuler===el));
+  await page.waitForFunction(()=>window.pendingMeta.filter(Boolean).length===2);
+  await page.fill('#f-prompt','保留');
+  const box=await ruler.boundingBox();
+  await page.mouse.move(box.x+10,box.y+10);
+  await page.mouse.down();
+  await page.mouse.move(box.x+300,box.y+10);
+  await page.evaluate(()=>window.pendingMeta.forEach(fn=>fn()));
+  await page.mouse.up();
+  await page.click('#discard-cancel');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'0');
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+});
+
+test('连播验收：音轨只剩当前帧时停表，数据恢复后续播', async t => {
+  const {page,url}=await fixture(t);
+  await open(page,url);
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.click('.timeline-play');
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview audio')?.currentTime>0.1);
+  await page.evaluate(()=>{
+    Object.defineProperty(document.querySelector('.timeline-preview audio'),'readyState',{configurable:true,value:HTMLMediaElement.HAVE_CURRENT_DATA});
+  });
+  await page.locator('.timeline-preview--loading .timeline-preview-note',{hasText:'加载中…'}).waitFor({timeout:1200});
+  const ruler=page.locator('.timeline-ruler');
+  const head=await ruler.getAttribute('aria-valuenow');
+  await page.waitForTimeout(200);
+  assert.equal(await ruler.getAttribute('aria-valuenow'),head);
+  await page.evaluate(()=>delete document.querySelector('.timeline-preview audio').readyState);
+  await page.waitForFunction(h=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>h+0.1,Number(head));
+});
+
+test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨道名同步', async t => {
+  const {page,url}=await fixture(t);
+  await page.setViewportSize({width:844,height:390});
+  await open(page,url); await showTimeline(page);
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  const preview=await page.locator('.timeline-preview').boundingBox();
+  const timeline=await page.locator('#timeline').boundingBox();
+  assert.ok(preview.y+preview.height<=timeline.y && preview.height>=90);
+  const ruler=page.locator('.timeline-ruler');
+  await page.click('#show-meta',{timeout:1000});
+  assert.ok(await page.locator('#meta').isVisible());
+  await page.click('#show-meta');
+  const y=(await ruler.boundingBox()).y;
+  await page.locator('.timeline-scroll').evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  await page.waitForFunction(()=>document.querySelector('.timeline-rail').scrollTop>0);
+  assert.equal((await ruler.boundingBox()).y,y);
+  const label=await page.locator('.timeline-rail .timeline-label').last().boundingBox();
+  const row=await page.locator('.timeline-bgm').boundingBox();
+  assert.ok(Math.abs(label.y-row.y)<1);
+});
+
+test('连播验收：配乐仍在载入时收起，再展开保留配音尾段位置', async t => {
+  const {page,url}=await fixture(t);
+  await deferMetadata(page);
+  await open(page,url);
+  await page.waitForFunction(()=>window.pendingMeta.filter(Boolean).length===2);
+  await page.evaluate(()=>window.pendingMeta[0]());
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  const ruler=page.locator('.timeline-ruler');
+  await ruler.press('End');
+  await ruler.press('ArrowLeft');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'14');
+  await page.click('#timeline-open');
+  await page.click('#timeline-open');
+  assert.equal(await ruler.getAttribute('aria-valuenow'),'14');
 });
