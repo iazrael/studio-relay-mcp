@@ -8,8 +8,70 @@ const fail = m => { throw new Error(m); };
 const plain = x => x && typeof x === 'object' && !Array.isArray(x) && [Object.prototype, null].includes(Object.getPrototypeOf(x));
 const fields = (x, list) => {if (!plain(x) || Object.keys(x).some(k => !list.includes(k))) fail('时间轴包含未知字段');};
 const indexObject = x => { if(!plain(x) || Object.keys(x).length > 4096) fail('时间轴条目无效或过多'); };
+// Plain data only. No executable styles, host paths or renderer filters enter the draft.
+export const CUE_BASELINES = Object.freeze({top:360,middle:960,bottom:1615});
+export const CUE_COLORS = Object.freeze({white:'#ffffff',cream:'#fff1ce',yellow:'#ffe76a'});
+const roles = ['voice','bgm','sfx'];
+const validId = v => typeof v==='string' && /^[A-Za-z0-9_-]{1,80}$/.test(v);
+const bounded = (v,lo,hi,msg) => Number.isFinite(v) && v>=lo && v<=hi ? v : fail(msg);
+const list = (v,max) => Array.isArray(v) && v.length<=max ? v : fail('时间轴条目无效或过多');
+function authoredTracks(raw) {
+  fields(raw,['cues','audioClips','replaceLegacy','narrationText']);
+  const out={}, seen=new Set();
+  function unique(id){if(!validId(id)||seen.has(id))fail('时间轴标识无效或重复');seen.add(id);return id;}
+  if(own(raw,'cues')){
+    out.cues=list(raw.cues,512).map(c=>{
+      fields(c,['id','text','start','end','style','position']);
+      const id=unique(c.id);
+      if(typeof c.text!=='string'||!c.text.trim()||c.text.length>400||/[{}\\\x00-\x1f\x7f]/u.test(c.text))fail('字幕不能为空、过长或包含控制字符');
+      const start=Math.round(bounded(c.start,0,86400,'字幕起点无效')*100)/100;
+      const end=Math.round(bounded(c.end,0,86400,'字幕终点无效')*100)/100;
+      if(end<=start)fail('字幕应至少持续 0.01 秒');
+      const style=c.style===undefined?{}:c.style;fields(style,['size','color']);
+      const size=style.size===undefined?86:style.size,color=style.color===undefined?'white':style.color;
+      const position=c.position===undefined?'bottom':c.position;
+      if(!Number.isInteger(size)||size<42||size>120||typeof color!=='string'||!own(CUE_COLORS,color)||typeof position!=='string'||!own(CUE_BASELINES,position))fail('字幕样式无效');
+      return {id,text:c.text,start,end,style:{size,color},position};
+    }).sort((a,b)=>a.start-b.start);
+    if(out.cues.some((c,i)=>i>0 && c.start<out.cues[i-1].end))fail('同一字幕轨的字幕不能重叠');
+  }
+  if(own(raw,'replaceLegacy')){
+    const r=list(raw.replaceLegacy,2);
+    if(new Set(r).size!==r.length||r.some(k=>!['voice','bgm'].includes(k)))fail('原有音轨替换范围无效');
+    out.replaceLegacy=['voice','bgm'].filter(k=>r.includes(k));
+  }
+  if(own(raw,'audioClips')){
+    out.audioClips=list(raw.audioClips,64).map(c=>{
+      fields(c,['id','role','assetId','start','sourceIn','sourceOut','gainDb','fadeIn','fadeOut']);
+      const id=unique(c.id);
+      if(!roles.includes(c.role)||typeof c.assetId!=='string'||!/^[A-Za-z0-9_-]{1,512}$/.test(c.assetId))fail('音轨角色或素材编号无效');
+      const time=(v)=>sec(bounded(v,0,86400,'音频时间范围无效'));
+      const start=time(c.start),sourceIn=time(c.sourceIn),sourceOut=time(c.sourceOut),duration=sec(sourceOut-sourceIn);
+      const gainDb=bounded(c.gainDb===undefined?0:c.gainDb,-60,0,'音量应在 -60 到 0 dB 之间');
+      const fadeIn=time(c.fadeIn===undefined?0:c.fadeIn),fadeOut=time(c.fadeOut===undefined?0:c.fadeOut);
+      if(duration<.01||start+duration>86400||sec(fadeIn+fadeOut)>duration)fail('音频源区间或淡入淡出长度无效');
+      return {id,role:c.role,assetId:c.assetId,start,sourceIn,sourceOut,gainDb,fadeIn,fadeOut};
+    });
+  }
+  if(own(raw,'narrationText')){
+    if(typeof raw.narrationText!=='string'||raw.narrationText.length>16000)fail('旁白文本过长或无效');
+    out.narrationText=raw.narrationText;
+  }
+  return out;
+}
+
+// Both players and the exporter consume this same projection. The catalog is supplied
+// by the server, never reconstructed from an opaque ID sent by the editor.
+export function resolveAuthoredTracks(authored,assets=[]) {
+  const catalog=new Map(Array.from(assets instanceof Map?assets.values():assets).filter(a=>a.kind==='audio'&&a.path?.startsWith('制作/assets/')).map(a=>[a.id,a]));
+  const clips=(authored?.audioClips??[]).map(c=>{
+    const asset=catalog.get(c.assetId);
+    return {...c,end:sec(c.start+c.sourceOut-c.sourceIn),url:asset?.url,source:asset?.path.slice('制作/'.length),text:asset?.name??'缺少音频素材'};
+  });
+  return {clips,cues:authored?.cues?.map(c=>({...c,y:CUE_BASELINES[c.position??'bottom']})),replaced:new Set(authored?.replaceLegacy??[])};
+}
 export function validateTimelineEdits(raw = {}, shots = []) {
-  fields(raw,['clips','captions','audio']);
+  fields(raw,['clips','captions','audio','authored']);
   const ids = new Map(shots.map(s => [s.id,s])), result = {};
   if(raw.clips !== undefined) {
     indexObject(raw.clips);
@@ -42,6 +104,7 @@ export function validateTimelineEdits(raw = {}, shots = []) {
       fields(v,['muted','start']); if(typeof v.muted !== 'boolean' || (own(v,'start') && (!Number.isFinite(v.start)||v.start<0||v.start>86400))) fail('音轨设置无效'); return [k,{...v}];
     }));
   }
+  if(own(raw,'authored')) result.authored=authoredTracks(raw.authored);
   return result;
 }
 
@@ -53,10 +116,10 @@ export function assertTimelineLocks(before, after) {
   for(const key of locked) if(differs(get(a.clips,key),get(b.clips,key))) fail('锁定镜头的剪辑不能修改：'+key);
   // Without the external caption projection the writer cannot establish ownership
   // from the index alone. Fail closed for global track edits around locked shots.
-  if(differs(a.captions??{},b.captions??{}) || differs(a.audio??{},b.audio??{})) fail('请先解锁镜头，再更改字幕或工程音轨');
+  if(differs(a.captions??{},b.captions??{}) || differs(a.audio??{},b.audio??{}) || differs(a.authored??{},b.authored??{})) fail('请先解锁镜头，再更改字幕或工程音轨');
 }
 
-export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],mode='original',edits={},timing={}}={}) {
+export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],assets=[],mode='original',edits={},timing={}}={}) {
   const draft=mode==='draft',picture=[],unplaced=[],notes=[], groups=new Map();
   let cursor=0,blocked=false;
   for(const s of shots){
@@ -100,11 +163,14 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],mode='origin
   });
   const track=(k,list)=>draft&&edits?.audio?.[k]?.muted ? [] : list.filter(span).map(x=>{const shift=draft?(edits?.audio?.[k]?.start??0):0;return {...x,start:sec(x.start+shift),end:sec(x.end+shift)};});
   const pictureEnd=Math.max(0,...picture.map(x=>x.end));
+  const a=resolveAuthoredTracks(draft?edits?.authored:undefined,assets);
+  const role=(key,legacy=[])=>[...(a.replaced.has(key)?[]:legacy),...a.clips.filter(c=>c.role===key)];
   const music=track('bgm',bgm);
-  const result={picture,unplaced,captions:mapped,voice:track('voice',voice),
-    bgm:draft?music.map(x=>({...x,end:Math.min(x.end,pictureEnd)})).filter(span):music,notes,pictureEnd};
-  result.exportBlock=result.voice.some(s=>s.end>pictureEnd+.02)?'配音超出画面，请调整音轨或镜头时长后导出。':
-    mapped.some(c=>c.end>pictureEnd)?'字幕超出画面，请调整字幕起止时间后导出。':'';
-  result.end=Math.max(0,...[result.picture,result.captions,result.voice,result.bgm].flat().map(x=>x.end));
+  const result={picture,unplaced,captions:a.cues??mapped,voice:role('voice',track('voice',voice)),
+    bgm:role('bgm',draft?music.map(x=>({...x,end:Math.min(x.end,pictureEnd)})).filter(span):music),sfx:role('sfx'),notes,pictureEnd};
+  result.exportBlock=a.clips.some(c=>!c.source)?'音频素材不存在或不可用，请重新选择。':
+    a.clips.some(c=>c.end>pictureEnd+.000001)?'音频片段超出画面，请调整片段后导出。':result.voice.some(s=>s.end>pictureEnd+.02)?'配音超出画面，请调整音轨或镜头时长后导出。':
+    result.captions.some(c=>c.end>pictureEnd)?'字幕超出画面，请调整字幕起止时间后导出。':'';
+  result.end=Math.max(0,...[result.picture,result.captions,result.voice,result.bgm,result.sfx].flat().map(x=>x.end));
   return result;
 }

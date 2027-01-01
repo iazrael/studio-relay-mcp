@@ -139,8 +139,10 @@ def caption_bounds(header, events):
     return boxes
 
 
-def layout_captions(header, entries, keys, size):
+def layout_captions(header, entries, keys, size, prefix=''):
     def style(text):
+        if prefix:
+            return prefix + text
         if not keys:
             return text
         return re.sub('|'.join(map(re.escape, keys)), lambda m: r'{\c&H36E7FF&\fs'+str(round(size*1.2))+'}'+m[0]+r'{\r}', text)
@@ -190,7 +192,7 @@ def layout_captions(header, entries, keys, size):
                 continue
             # Preserve original SRT timing. Split only the on-screen caption, never a static overlay.
             split = next((i for i, _ in choices if min(i, len(text)-i)*(end-t)/len(text) >= 1), None)
-            require(not layer and split, f'{t:.2f}s 字幕超过两行或超出安全区，请手动拆分')
+            require(not prefix and not layer and split, f'{t:.2f}s 字幕超过两行或超出安全区，请手动拆分')
             middle = t+(end-t)*split/len(text)
             pending.extend([(layer, t, middle, y, text[:split]), (layer, middle, end, y, text[split:])])
     return sorted(result, key=lambda event: event[:2])
@@ -213,7 +215,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H0017100D,&H70000000,-1,0,0,0,100,100,1,0,1,6,3,2,45,45,305,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
-    entries, srt, last = [], [], 0
+    entries, srt, last = {}, [], 0
+    colors = {'white':'FFFFFF', 'cream':'CEF1FF', 'yellow':'6AE7FF'}  # ASS uses BBGGRR
     for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
         for i, item in enumerate(items):
             if layer and 'source' in item:
@@ -228,10 +231,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                 last = end
                 srt.append(f'{i+1}\n{stamp(t,True)} --> {stamp(end,True)}\n{text}\n')
             y = item.get('y', 300 if layer else None)
-            entries.append((layer, t, end, number(y, 220, 1850) if y is not None else None, text))
+            prefix = ''
+            if 'style' in item:
+                style = item['style']
+                require(not layer and isinstance(style, dict) and set(style) == {'color', 'size'}
+                        and style['color'] in colors and type(style['size']) is int and 42 <= style['size'] <= 120,
+                        '作者字幕样式无效')
+                prefix = r'{\fs'+str(style['size'])+r'\c&H'+colors[style['color']]+'&}'
+            entries.setdefault(prefix, []).append((layer, t, end, number(y, 220, 1850) if y is not None else None, text))
     # Split the caption once, then follow the shot-specific baseline without replaying its text.
     positioned = []
-    for layer, t, end, fixed, text, _ in layout_captions(ass[0], entries, keys, size):
+    measured = [event for prefix, group in entries.items()
+                for event in layout_captions(ass[0], group, keys if not prefix else [], size, prefix)]
+    for layer, t, end, fixed, text, _ in sorted(measured, key=lambda e: e[:2]):
         for shot in p['shots']:
             start, stop = max(t, shot['start']), min(end, shot['end'])
             if start >= stop or stamp(start) == stamp(stop):
@@ -538,6 +550,38 @@ def render(file, out, preset, interpolate, asset_root=None):
         fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
         filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo{trim}{shift},volume={gain}dB{fade}[{name}]')
         labels += f'[{name}]'
+        in_idx += 1
+    # Additional author tracks: one independent media window per clip. Trim before
+    # applying fades, and delay after fading, so envelopes use local clip time.
+    audio_clips = p.get('audio_clips', [])
+    require(isinstance(audio_clips, list) and len(audio_clips) <= 64, '音频片段过多或无效')
+    for i, clip in enumerate(audio_clips):
+        path = asset(clip['source'])
+        require(clip['role'] in ('voice','bgm','sfx'), '音频角色无效')
+        seconds = probe(path)['audio']
+        require(seconds and seconds > 0, '素材缺少音频流')
+        start = number(clip['start'], 0, duration)
+        a = number(clip['source_in'], 0, seconds)
+        b = number(clip['source_out'], a, seconds+.001)
+        length = round(b-a, 6)
+        require(length >= .01 and start+length <= duration+.000001, '音频源窗或画面放置超界')
+        gain = number(clip['gain_db'], -60, 0)
+        fade_in = number(clip['fade_in'], 0, length)
+        fade_out = number(clip['fade_out'], 0, length)
+        require(fade_in+fade_out <= length+.000001, '淡入淡出长度超过音频片段')
+        chain = [f'[{in_idx}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
+                 f'atrim=start_sample={round(a*48000)}:end_sample={round(b*48000)}', 'asetpts=PTS-STARTPTS', f'volume={gain}dB']
+        if fade_in:
+            chain.append(f'afade=t=in:ss=0:ns={max(1,round(fade_in*48000))}')
+        if fade_out:
+            chain.append(f'afade=t=out:ss={round((length-fade_out)*48000)}:ns={max(1,round(fade_out*48000))}')
+        if start:
+            chain.append(f'adelay={round(start*48000)}S:all=1')
+        label = f'[authored{i}]'
+        filters.append(','.join(chain)+label)
+        cmd += local_input(path)
+        inputs.append(dict(track=clip['role'], clip_id=clip['id'], source=clip['source'], sha256=sha256_file(path), duration=seconds))
+        labels += label
         in_idx += 1
     normalize = ''
     if 'target_lufs' in p:
