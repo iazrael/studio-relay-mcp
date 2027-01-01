@@ -38,14 +38,20 @@ async function imageLayout(file,bytes) {
   const head=Buffer.alloc(16), tail=Buffer.alloc(12);
   if((await file.read(head,0,head.length,0)).bytesRead!==head.length ||
      (await file.read(tail,0,tail.length,bytes-tail.length)).bytesRead!==tail.length) throw new InvalidArtifact();
+  if(!imageEnvelope(head,tail,bytes))throw new InvalidArtifact();
+}
+
+// Same container checks are used when sealing uploaded reference images.
+export function imageEnvelope(head,tail,bytes) {
+  if(bytes<20||head.length!==16||tail.length!==12)return null;
   const png=head.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
   const jpg=head[0]===255 && head[1]===216 && head[2]===255;
   const webp=head.toString('ascii',0,4)==='RIFF' && head.toString('ascii',8,12)==='WEBP';
   if(png && head.readUInt32BE(8)===13 && head.toString('ascii',12,16)==='IHDR' &&
-     tail.equals(Buffer.from('0000000049454e44ae426082','hex'))) return;
-  if(jpg && tail[10]===255 && tail[11]===217) return;
-  if(webp && head.readUInt32LE(4)+8===bytes) return;
-  throw new InvalidArtifact();
+     tail.equals(Buffer.from('0000000049454e44ae426082','hex'))) return 'png';
+  if(jpg && tail[10]===255 && tail[11]===217) return 'jpg';
+  if(webp && head.readUInt32LE(4)+8===bytes) return 'webp';
+  return null;
 }
 
 export async function artifactFingerprint(path,{mp4=false,image=false}={}) {

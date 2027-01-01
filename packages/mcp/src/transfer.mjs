@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {constants,openSync,closeSync,fstatSync,readSync,writeSync,fsyncSync,lstatSync,mkdirSync,mkdtempSync,realpathSync,linkSync,unlinkSync,rmSync,readdirSync,readFileSync} from 'node:fs';
 import {join,basename,extname} from 'node:path';
-import {artifactLimit} from './artifact.mjs';
+import {artifactLimit,imageEnvelope} from './artifact.mjs';
 
 export const digest=b=>createHash('sha256').update(b).digest('hex');
 export const chunkSize=1024*1024;
@@ -24,11 +24,12 @@ function openFile(path,limit=artifactLimit){
   }catch(e){closeSync(fd);throw e;}
 }
 const stable=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
-function fileHash(path,limit=artifactLimit){
+function fileHash(path,limit=artifactLimit,imageFormat){
   const {fd,st}=openFile(path,limit);
   try{
     const bytes=readFileSync(fd);
     if(bytes.length!==st.size||!stable(st,fstatSync(fd)))throw invalid();
+    if(imageFormat&&imageEnvelope(bytes.subarray(0,16),bytes.subarray(-12),bytes.length)!==imageFormat)throw invalid();
     return {sha256:digest(bytes),bytes:bytes.length};
   }finally{closeSync(fd);}
 }
@@ -52,7 +53,7 @@ export function createTransfers(queue){
     if(!safeName(name)||!(extname(name).toLowerCase()==='.'+format||(format==='jpg'&&extname(name).toLowerCase()==='.jpeg')))throw invalid();
     const dest=join(localDir(root,'inputs'),name);
     try{
-      const existing=fileHash(dest,imageLimit);
+      const existing=fileHash(dest,imageLimit,format);
       if(existing.sha256!==sha256||existing.bytes!==total_bytes)throw invalid();
       return {name,complete:true,next_offset:total_bytes};
     }catch(e){if(e.code!=='ENOENT')throw e;}
@@ -76,9 +77,9 @@ export function createTransfers(queue){
     }finally{closeSync(fd);}
     if(row.size===row.total){
       try{
-        const identity=fileHash(row.path,imageLimit);
+        const identity=fileHash(row.path,imageLimit,format);
         if(identity.sha256!==sha256||identity.bytes!==total_bytes)throw invalid();
-        try{linkSync(row.path,dest);}catch(e){if(e.code!=='EEXIST')throw e;const v=fileHash(dest,imageLimit);if(v.sha256!==sha256||v.bytes!==total_bytes)throw invalid();}
+        try{linkSync(row.path,dest);}catch(e){if(e.code!=='EEXIST')throw e;const v=fileHash(dest,imageLimit,format);if(v.sha256!==sha256||v.bytes!==total_bytes)throw invalid();}
       }finally{unlinkSync(row.path);partial.delete(name);}
       return {name,complete:true,next_offset:total_bytes};
     }

@@ -25,6 +25,8 @@ test('HTTP prepare/submit pins plan, chunk transfer and collection pin original 
   t.after(async()=>{await c.close();await rm(root,{recursive:true,force:true});});
   const call=async(name,args)=>{const r=await c.client.callTool({name,arguments:args});assert.equal(r.isError,false,JSON.stringify(r));return r.structuredContent;};
   const reject=async(name,args)=>assert.equal((await c.client.callTool({name,arguments:args})).isError,true);
+  const notImage=Buffer.from('this is not an image');
+  await reject('artifact_stage',{sha256:hash(notImage),format:'png',total_bytes:notImage.length,offset:0,data:notImage.toString('base64')});
   const bytes=Buffer.from(png,'base64'),sha256=hash(bytes), format='png',total_bytes=bytes.length;
   const stage=(offset,data)=>({sha256,format,total_bytes,offset,data:data.toString('base64')});
   await reject('artifact_stage',stage(4,bytes.subarray(4)));
