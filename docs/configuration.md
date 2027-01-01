@@ -121,7 +121,7 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 按需在文件里设置下列字段，保留原有密钥。修改后运行 `pm2 restart studio-relay-workbench`。
 
 - `STUDIO_WORKBENCH_WRITE=1` 开启草稿写入，设为 `0` 关闭。
-- `STUDIO_WORKBENCH_LAN=192.168.1.2` 额外监听本机指定的私网 IPv4，留空关闭。仅在可信局域网启用，同网段设备无需登录即可使用已开放的功能，HTTP 不加密。
+- `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>` 额外监听本机指定的私网 IPv4，留空关闭。仅在可信局域网启用，同网段设备无需登录即可使用已开放的功能，HTTP 不加密。
 - `STUDIO_WORKBENCH_CLOUDCLI=1` 开启真实 AI 建议，设为 `0` 关闭。
 
 ### CloudCLI 接入检查
