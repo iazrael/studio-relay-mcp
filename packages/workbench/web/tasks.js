@@ -362,8 +362,8 @@ function renderMeta() {
     status.hidden=!text;status.textContent=text;status.dataset.compact=compact;
     status.setAttribute('aria-label',full);status.title=full;
   };
-  if (state.tasksStatus === 'loading') { box.textContent = '正在读取任务库…';setStatus('读取中',box.textContent);return; }
-  if (state.tasksStatus === 'error') { box.textContent = '任务库读取失败，可在下方重试。';setStatus('读取失败',box.textContent);return; }
+  if (state.tasksStatus === 'loading') { box.textContent = '正在读取生成任务…';setStatus('读取中',box.textContent);return; }
+  if (state.tasksStatus === 'error') { box.textContent = '无法读取生成任务，可在下方重试。';setStatus('读取失败',box.textContent);return; }
   const meta = state.meta;
   if (!meta) { box.textContent = '—';setStatus('状态未知','生成服务状态未知');return; }
   const service = meta.serviceRunning
@@ -500,7 +500,7 @@ function renderList() {
     return;
   }
   if (state.tasksStatus === 'error') {
-    stage.append(buildStateBlock(state.tasksError, '任务库读取失败', true, () => loadTasks()));
+    stage.append(buildStateBlock(state.tasksError, '生成任务读取失败', true, () => loadTasks()));
     renderCount(0);
     return;
   }
@@ -510,7 +510,7 @@ function renderList() {
   if (!state.tasks.length) {
     stage.append(state.serverMode
       ? buildStateBlock('任务很多，当前视图没有内容；换个筛选或搜索词再试。', '暂无匹配任务', false, null)
-      : buildStateBlock('任务库还没有任何任务；运行过生成服务后这里会出现记录。', '暂无任务', false, null));
+      : buildStateBlock('还没有生成任务。提交后可在这里查看进度。', '暂无任务', false, null));
     return;
   }
   if (!items.length) {

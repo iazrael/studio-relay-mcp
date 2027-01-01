@@ -1,4 +1,4 @@
-import {getJob,generationReady,readArtifact,McpOffline} from './mcp-client.mjs';
+import {getJob,generationReady,readArtifact,McpPaused,McpOffline} from './mcp-client.mjs';
 // Project-level narration: durable intent before submission, explicit collection, never automatic adoption.
 import {dirname,join} from 'node:path';
 import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
@@ -15,7 +15,7 @@ const fingerprint=s=>sha(JSON.stringify(s));
 const response=(status,body)=>({status,body});
 class Problem extends Error {constructor(message,status=409){super(message);this.status=status;}}
 const fail=(message,status)=>{throw new Problem(message,status);};
-const error=e=>e instanceof McpOffline?new Problem(e.message,503):e instanceof Problem?e:new Problem('旁白文件或任务凭据未通过校验。请核对原任务，勿重复生成。');
+const error=e=>e instanceof McpOffline?new Problem(e.message,503):e instanceof McpPaused?new Problem(e.message):e instanceof Problem?e:new Problem('旁白文件或任务凭据未通过校验。请核对原任务，勿重复生成。');
 const decode=b=>{try{return JSON.parse(b);}catch{return null;}};
 function writable(s){
   if(!s?.draft||!Number.isSafeInteger(s.version)||s.version<=0||!s.writable?.enabled||s.conflict)

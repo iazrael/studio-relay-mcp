@@ -1,4 +1,4 @@
-import {getJob,generationReady,stageImage,readArtifact,McpOffline} from './mcp-client.mjs';
+import {getJob,generationReady,stageImage,readArtifact,McpPaused,McpOffline} from './mcp-client.mjs';
 // A first frame is a local, explicitly collected candidate, never an automatic draft edit.
 import {dirname,basename,join,extname} from 'node:path';
 import {mkdtemp,readdir,realpath,writeFile,rm,lstat} from 'node:fs/promises';
@@ -18,7 +18,7 @@ const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const terminal=new Set(['complete','blocked']);
 class Problem extends Error{constructor(message,status=409){super(message);this.status=status;}}
 const fail=(message,status)=>{throw new Problem(message,status);};
-const safeError=e=>e instanceof McpOffline?new Problem(e.message,503):e instanceof Problem?e:new Problem('首帧配置、素材或任务凭据未通过校验，请核对原任务。');
+const safeError=e=>e instanceof McpOffline?new Problem(e.message,503):e instanceof McpPaused?new Problem(e.message):e instanceof Problem?e:new Problem('首帧配置、素材或任务凭据未通过校验，请核对原任务。');
 function currentShot(snapshot,id){
   if(!snapshot?.draft||!Number.isSafeInteger(snapshot.version)||snapshot.version<=0||!snapshot.writable?.enabled||snapshot.conflict)
     fail('请先保存无冲突的可写草稿。');

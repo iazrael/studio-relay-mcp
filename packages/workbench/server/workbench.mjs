@@ -858,14 +858,17 @@ async function handle(req, res, ctx) {
     }
     if(segments.length===2&&segments[1]==='tasks'){
       const {searchParams:q}=url,args={};
-      for(const k of ['q','state','class'])if(q.get(k))args[k]=q.get(k);
+      for(const k of ['q','state','class']){
+        const value=q.get(k)?.trim();if(value&&value.length>(k==='q'?80:40))return sendError(res,400,'筛选条件过长。');
+        if(value)args[k]=value;
+      }
       for(const k of ['offset','limit']){const n=Number(q.get(k));if(Number.isSafeInteger(n)&&n>0)args[k]=k==='limit'?Math.min(n,2000):n;}
       const r=await ctx.mcp.call('job_list',args);
       return sendJson(res,200,{...r,tasks:r.tasks.map(taskListItem)});
     }
     if(segments.length===3&&segments[1]==='tasks'){
       const id=decodeSegment(segments[2]);
-      if(!id.ok)return sendError(res,400,'请求路径编码无效。');
+      if(!id.ok||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value))return sendError(res,400,'任务编号无效。');
       const {job,meta}=await ctx.mcp.call('job_detail',{request_id:id.value});
       if(!job||job.id!==id.value)return sendError(res,404,'任务编号不存在。');
       const task=publicTask(job);

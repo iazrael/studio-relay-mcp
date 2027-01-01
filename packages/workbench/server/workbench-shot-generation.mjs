@@ -1,4 +1,4 @@
-import {getJob,generationReady,stageImage,readArtifact,McpOffline} from './mcp-client.mjs';
+import {getJob,generationReady,stageImage,readArtifact,McpPaused,McpOffline} from './mcp-client.mjs';
 import {join,basename,extname} from 'node:path';
 import {realpath,unlink} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -12,7 +12,7 @@ const unique=items=>[...new Set(items)];
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const active=new Set(['queued','preparing','submitted','uncertain','held','download_held','download_queued']);
 class GenerationError extends Error{}
-const message=e=>e instanceof GenerationError||e instanceof McpOffline?e.message:'生成配置、媒体或任务凭据校验失败，请在项目或任务中心核对。';
+const message=e=>e instanceof GenerationError||e instanceof McpPaused||e instanceof McpOffline?e.message:'生成配置、媒体或任务凭据校验失败，请在项目或任务中心核对。';
 async function frame(dir,source){
   let generatedPin;
   if(/^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(basename(source))){

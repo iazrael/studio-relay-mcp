@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto';
 
 const CHUNK=1024*1024;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+export class McpPaused extends Error {}
 export class McpOffline extends Error {
   constructor(){super('MCP 执行服务未连接，请检查本地服务和连接凭证。');}
 }
@@ -35,7 +36,7 @@ export function createMcpClient({url,token,tokenFile}={}){
       if(new URL(input instanceof Request?input.url:input).href!==dest.href)throw new McpOffline();
       return fetch(input,{...init,redirect:'error'});
     }});
-    try{await c.connect(transport);return c;}
+    try{await c.connect(transport,{timeout:3000});return c;}
     catch(e){await c.close().catch(()=>{});throw e;}
   }
   const dispose=entry=>entry.disposed??=entry.ready.then(c=>c.close()).catch(()=>{});
@@ -44,7 +45,10 @@ export function createMcpClient({url,token,tokenFile}={}){
       if(closed)throw new McpOffline();
       const entry=current??={ready:connect(),users:0};entry.users++;
       let reply;
-      try{reply=await (await entry.ready).callTool({name:tool,arguments:args});}
+      try{
+        const options=tool==='job_revision'?{timeout:3000}:undefined;
+        reply=await (await entry.ready).callTool({name:tool,arguments:args},options);
+      }
       catch{if(current===entry)current=null;throw new McpOffline();}
       finally{if(--entry.users===0&&current!==entry)await dispose(entry);}
       const value=reply.structuredContent;
@@ -61,7 +65,7 @@ export function createMcpClient({url,token,tokenFile}={}){
 export async function generationReady(mcp,platform){
   const r=await mcp.call('job_revision',{});
   if(!r.available)throw new McpOffline();
-  if(r.paused.includes(platform))throw Error(platform+' 已暂停。');
+  if(r.paused.includes(platform))throw new McpPaused(platform+' 已暂停，请在任务中心核对。');
 }
 export async function getJob(mcp,id){
   const {job}=await mcp.call('job_detail',{request_id:id});
@@ -85,18 +89,18 @@ export async function stageImage(mcp,bytes,format,requestedName){
 }
 export async function readArtifact(mcp,id,result,{expectedName,maxBytes=80*CHUNK}={}){
   if(!result||!Number.isSafeInteger(result.bytes)||result.bytes<1||result.bytes>maxBytes||!/^[a-f0-9]{64}$/.test(result.sha256))throw Error('缺少原任务的文件指纹。');
-  const chunks=[];
+  const output=Buffer.allocUnsafe(result.bytes);
   let offset=0,name;
   while(offset<result.bytes){
     const r=await mcp.call('job_artifact_read',{request_id:id,sha256:result.sha256,offset});
-    if(r.request_id!==id||r.sha256!==result.sha256||r.bytes!==result.bytes||r.offset!==offset||
+    if(r.sha256!==result.sha256)throw Error('原任务的分块指纹不符。');
+    if(r.request_id!==id||r.bytes!==result.bytes||r.offset!==offset||
        typeof r.filename!=='string'||/[\/\\\0]/.test(r.filename)||name&&r.filename!==name||expectedName&&!expectedName.test(r.filename)||
        result.format&&r.format!==result.format||typeof r.data!=='string'||r.data.length>4*Math.ceil(CHUNK/3))throw Error('原任务的分块回执不符。');
     const bytes=Buffer.from(r.data,'base64');
     if(!bytes.length||bytes.length>CHUNK||bytes.toString('base64')!==r.data||offset+bytes.length>result.bytes||r.eof!==(offset+bytes.length===result.bytes))throw Error('原任务文件不完整。');
-    chunks.push(bytes);name=r.filename;offset+=bytes.length;
+    bytes.copy(output,offset);name=r.filename;offset+=bytes.length;
   }
-  const bytes=Buffer.concat(chunks);
-  if(hash(bytes)!==result.sha256)throw Error('原任务文件指纹不符。');
-  return bytes;
+  if(hash(output)!==result.sha256)throw Error('原任务文件指纹不符。');
+  return output;
 }
