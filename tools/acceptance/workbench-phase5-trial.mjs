@@ -174,7 +174,7 @@ try{
   assert.equal(submissions[0].duration_seconds,6);
   candidate=await collectOnce(genPath,submissions[0].request_id);assert.ok(candidate.id);
   const review=page.locator('#shot-review .sb-review');await review.locator('summary').first().tap();await tap('查看候选 B',review);
-  assert.equal(await review.getByLabel('审片对象',{exact:true}).inputValue(),'B');await review.getByLabel('审片备注',{exact:true}).fill('试作：黄色候选素材完成替代，确认本地解码可用');
+  assert.match(await review.locator('.sb-review__target').textContent(),/^B ·/);await review.getByLabel('审片备注',{exact:true}).fill('试作：黄色候选素材完成替代，确认本地解码可用');
   await uiResponse(apiBase+'/reviews',()=>tap('通过',review));assert.equal((await readDraft()).draft.shots[2].adoptedCandidate??null,null);
   if(!await page.locator('#versions').evaluate(d=>d.open))await page.locator('#versions summary').tap();
   await page.locator('.sb-version').filter({hasText:candidate.id}).getByRole('button',{name:'采用此版本'}).tap();

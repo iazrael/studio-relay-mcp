@@ -32,7 +32,7 @@ const budgets={320:{home:['.projects__list',531],library:['#stage',320],asset:['
 
 const states={
  home:{chrome:['.topbar','.project-list-bar'],content:['.projects__list','.projects__list>li:first-child']},
- library:{chrome:['.topbar','.library__nav','.project-overview','.asset-tabs','.toolbar'],content:['#stage','.card:first-child']},
+ library:{chrome:['.topbar','.library__nav','.project-overview','.asset-tabs','.toolbar','#mobile-library-context'],content:['#stage','.card:first-child']},
  asset:{chrome:['.preview__bar','.preview__meta','.preview__actions'],content:['.preview','#preview img','#preview video']},
  tasks:{chrome:['.topbar','.task-context','.metabar','.task-diagnostics','#recovery-strip','.toolbar'],content:['#stage','.task-row:first-of-type']},
  taskDetail:{chrome:['.detail__bar','.banner','.task-actions'],content:['.detail__scroll','.media-item__body','.job-diagnostics']},
@@ -66,11 +66,12 @@ async function shot(p,state,width,mode='light'){
   const tracks=[...document.querySelectorAll('.timeline-tracks .timeline-row')].map(rect).filter(q=>q&&q.visibleHeight>=43.5);
   return {state,width:W,height:H,scrollY,scrollWidth:document.documentElement.scrollWidth,chrome,chromeUnion:sumUnion(Object.values(chrome).flat()),content,controlBands,controls,targets,visibleTracks:tracks.length};
  },{state,spec:states[state]});
+ if((width<=430||width===852)&&['library','tasks'].includes(state)&&m.chromeUnion>96)issues.push({state,width,kind:'two-row top chrome exceeds 96px',actual:m.chromeUnion});
  if(m.scrollWidth>m.width+1)issues.push({state,width,kind:'page overflow',actual:m.scrollWidth});
  const target=budgets[width]?.[state];
  if(target){const [selector,min]=target;const actual=Math.max(0,...(m.content[selector]??[]).map(r=>r.visibleHeight));if(actual+1<min)issues.push({state,width,kind:'budget',selector,actual,min});m.budget={selector,min,actual,baseline:baseline[width][state],delta:Math.round((actual-baseline[width][state])*10)/10};if(state==='taskDetail'){const media=Math.max(0,...(m.content['.media-item__body']??[]).map(r=>r.visibleHeight));if(media+1<319)issues.push({state,width,kind:'task real media height',actual:media,min:319});}if(state==='timeline'&&m.visibleTracks<3)issues.push({state,width,kind:'complete visual tracks <3',actual:m.visibleTracks});}
  if(state==='timeline'&&m.width>m.height&&m.width<1000&&m.visibleTracks<1)issues.push({state,width,kind:'landscape visible full track',actual:m.visibleTracks});
- if(width<=430){
+ if(width<=430||width===852){
   for(const t of m.targets){
    if(!t.label)issues.push({state,width,kind:'unlabelled target',target:t});
    if(t.width<43.5||t.height<43.5)issues.push({state,width,kind:'target <44',target:t});
@@ -140,8 +141,47 @@ async function runViewport(width,height,mode='light'){
  try{
   await p.goto(origin+'/');await p.locator('#project-list button').first().waitFor();await shot(p,'home',width,mode);
   await touch(p,p.getByRole('button',{name:issue,exact:true}),'open project');await p.locator('#stage .card').first().waitFor();await shot(p,'library',width,mode);
+  if(width===393&&mode==='light'){
+   const filter=p.getByRole('button',{name:'搜索与筛选',exact:true}), dialog=p.locator('#asset-filter-dialog');
+   const beforeCards=await p.locator('#stage .card').count();
+   assert.ok(beforeCards>1);assert.equal(await p.locator('#search').isVisible(),false);
+   await touch(p,filter,'open asset filter');await dialog.waitFor();assert.equal(await p.locator('#search').count(),1);
+   await p.locator('#search').fill('portrait.jpg');
+   await touch(p,dialog.getByRole('button',{name:'图片',exact:true}),'filter pictures');
+   await p.screenshot({path:join(out,'asset-filter-393.png'),scale:'device'});
+   await touch(p,dialog.getByRole('button',{name:'完成筛选',exact:true}),'apply asset filter');
+   await p.locator('#stage .card').filter({hasText:'portrait.jpg'}).waitFor();
+   assert.equal(await p.locator('#stage .card').count(),1);
+   await touch(p,filter,'reopen asset filter');assert.equal(await p.locator('#search').inputValue(),'portrait.jpg');
+   await touch(p,dialog.getByRole('button',{name:'清除筛选',exact:true}),'clear asset filter');
+   await touch(p,dialog.getByRole('button',{name:'完成筛选',exact:true}),'return to all assets');
+   assert.equal(await p.locator('#stage .card').count(),beforeCards);
+   const details=p.locator('#project-more-dialog');
+   await touch(p,p.getByRole('button',{name:'更多项目操作',exact:true}),'open project context');
+   await details.waitFor();assert.equal(await details.locator('#mobile-project-fullname').innerText(),issue);
+   await p.screenshot({path:join(out,'project-more-393.png'),scale:'device'});
+   await touch(p,details.getByRole('button',{name:'关闭更多项目操作',exact:true}),'close project context');
+  }
+
   await touch(p,p.locator('#stage .card').filter({hasText:'portrait.jpg'}),'open actual image');await p.locator('#preview img').waitFor();await shot(p,'asset',width,mode);
   await p.goto(origin+'/tasks.html');await p.locator('.task-row').first().waitFor();await shot(p,'tasks',width,mode);
+  if(width===393&&mode==='light'){
+   const filter=p.getByRole('button',{name:'任务筛选',exact:true}),dialog=p.locator('#task-filter-dialog');
+   assert.equal(await p.locator('#task-search').isVisible(),false);
+   await touch(p,filter,'open task filter');await dialog.waitFor();
+   await p.locator('#task-search').fill('local-audit-video');await touch(p,dialog.locator('#state-filter button[data-class=done]'),'filter completed task');
+   await p.screenshot({path:join(out,'task-filter-393.png'),scale:'device'});
+   await touch(p,dialog.getByRole('button',{name:'完成筛选',exact:true}),'apply task filter');
+   assert.equal(await p.locator('.task-row').count(),1);assert.equal(await p.locator('.task-row').getAttribute('data-id'),'local-audit-video');
+   await touch(p,filter,'reopen task filter');assert.equal(await p.locator('#task-search').inputValue(),'local-audit-video');
+   await touch(p,dialog.getByRole('button',{name:'清除筛选',exact:true}),'clear task filter');
+   await touch(p,dialog.getByRole('button',{name:'完成筛选',exact:true}),'return to task list');assert.equal(await p.locator('.task-row').count(),3);
+   const details=p.locator('#task-more-dialog');
+   await touch(p,p.getByRole('button',{name:'更多任务操作',exact:true}),'open task details context');
+   await details.waitFor();assert.ok(await details.locator('#slots-toggle').isVisible());assert.ok(await details.locator('.task-diagnostics summary').isVisible());
+   await touch(p,details.getByRole('button',{name:'关闭更多任务操作',exact:true}),'close task details context');
+  }
+
   await touch(p,p.locator('.task-row[data-id="local-audit-video"]'),'open completed task');await p.locator('.detail__scroll .banner').waitFor();await shot(p,'taskDetail',width,mode);
   if(scope==='shell')return;
   await p.goto(origin+'/storyboard.html?project='+id);await p.locator('#shot-list button[data-id]').first().waitFor();
@@ -157,13 +197,13 @@ async function runViewport(width,height,mode='light'){
   await touch(p,p.locator('#timeline-open'),'open timeline');
   const draft=p.getByRole('button',{name:'草稿预排',exact:true});if(await draft.getAttribute('aria-pressed')!=='true')await touch(p,draft,'draft preview');
   await p.locator('.timeline-picture').waitFor();await shot(p,'timeline',width,mode);
-  if(state==='timeline'&&m.width>m.height&&m.width<1000&&m.visibleTracks<1)issues.push({state,width,kind:'landscape visible full track',actual:m.visibleTracks});
  if(width<=430){
    const more=p.getByRole('button',{name:'缩放与监听',exact:true});
    if(await more.isVisible()){
     await touch(p,more,'open zoom and monitoring');
-    const zoom=p.getByRole('button',{name:'放大',exact:true}); // actual control label checked again once B is integrated.
-    paths.push({action:'zoom and monitoring opened',visible:await zoom.isVisible()});
+    const zoom=p.getByRole('button',{name:'放大',exact:true});
+    assert.ok(await zoom.isVisible(),'zoom control must remain reachable');
+    paths.push({action:'zoom and monitoring opened',visible:true});
    }
   }
  }finally{await ctx.close();}
@@ -180,13 +220,13 @@ async function longNamesAndKeyboard(){
   const file=join(root,filename);copyFileSync(join(dir,'assets','portrait.jpg'),file);
   const chooser=p.waitForEvent('filechooser');await p.locator('#import-assets').tap();await(await chooser).setFiles(file);
   await p.locator('#stage .card').filter({hasText:filename}).waitFor();
-  await p.locator('#search').tap();await p.keyboard.type('OriginalFootage');
+  await p.getByRole('button',{name:'搜索与筛选',exact:true}).tap();await p.locator('#search').tap();await p.keyboard.type('OriginalFootage');
   assert.equal(await p.locator('#search').inputValue(),'OriginalFootage');await p.setViewportSize({width:393,height:500});
   await p.waitForTimeout(160);const input=await p.locator('#search').boundingBox();
   assert.ok(input&&input.y>=0&&input.y+input.height<=500,'input visible with reduced viewport');
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await p.screenshot({path:join(out,'keyboard-reduced-393.png'),scale:'device'});
-  await p.setViewportSize({width:393,height:852});await p.locator('#search').fill('');await p.locator('#stage .card').filter({hasText:filename}).tap();
+  await p.setViewportSize({width:393,height:852});await p.locator('#search').fill('');await p.getByRole('button',{name:'完成筛选',exact:true}).tap();await p.locator('#stage .card').filter({hasText:filename}).tap();
   await p.locator('#preview img').waitFor();assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await p.screenshot({path:join(out,'long-name-preview-393.png'),scale:'device'});
   paths.push({action:'long-name and reduced viewport keyboard test',scope:'Chromium simulated smaller view, not system iOS keyboard',passed:true});
