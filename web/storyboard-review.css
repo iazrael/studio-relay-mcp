@@ -47,3 +47,25 @@
   .sb-review__card{gap:4px}
   .sb-review__media{height:min(28dvh,200px)}
 }
+
+/* On a phone, side switch and current candidate picker share one row.
+   The selected monitor still owns the whole available content width. */
+@media(max-width:600px){
+ .sb-review__body:has(.sb-review__switch){grid-template-columns:92px minmax(0,1fr);gap:8px}
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair{display:contents}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card{display:contents}
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair[data-visible-side=A] [data-side=B],
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair[data-visible-side=B] [data-side=A]{display:none}
+ .sb-review__body:has(.sb-review__switch) .sb-review__switch{grid-row:1;grid-column:1;gap:4px}
+ .sb-review__body:has(.sb-review__switch) .sb-review__switch button{min-width:44px;padding-inline:0}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card label{grid-row:1;grid-column:2}
+ .sb-review__body:has(.sb-review__switch) .sb-review__media{grid-row:2;grid-column:1/-1}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card small{grid-row:3;grid-column:1/-1}
+ .sb-review__body:has(.sb-review__switch)>.sb-review__controls,
+ .sb-review__body:has(.sb-review__switch)>.sb-review__form,
+ .sb-review__body:has(.sb-review__switch)>.sb-review__history{grid-column:1/-1}
+}
+@media(max-width:360px),(max-width:600px) and (max-height:680px){
+ .sb-review__media{height:200px}
+}
+@media(max-width:767px){.sb-review__controls input[type=range]{min-height:44px}}

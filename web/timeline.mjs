@@ -4,12 +4,25 @@ import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-auth
 export {buildTimeline};
 export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,project}) {
   let snap=true,waveObserver;
-  let editHost={}, editorOpen=false, editorSection='clip';
+  let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false;
   // The editing inspector floats above the timeline so its controls never
   // consume the scroller's track area; anchor it to the actual viewport.
   const anchorInspector=()=>root.style.setProperty('--inspector-bottom',Math.max(0,window.innerHeight-root.getBoundingClientRect().top)+'px');
   new ResizeObserver(anchorInspector).observe(root);
   window.addEventListener('resize',anchorInspector);
+  const setSettingsOpen=(open,focus=false)=>{
+    settingsOpen=open;
+    const settings=root.querySelector('.timeline-settings');
+    if(settings)settings.dataset.open=String(open);
+    const toggle=settings?.querySelector('.timeline-settings-toggle');
+    toggle?.setAttribute('aria-expanded',String(open));
+    if(focus)toggle?.focus({preventScroll:true});
+  };
+  // Ignore a modal listener sheet; its existing close handler returns focus
+  // to the listener control inside this disclosure.
+  document.addEventListener('pointerdown',e=>{
+    if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, dialog[open]'))setSettingsOpen(false);
+  },true);
   const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
@@ -145,7 +158,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     bgm:'M9 17V5l11-2v12 M9 17a3 3 0 1 1-3-3h3m11 1a3 3 0 1 1-3-3h3',
     voiceOff:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0z M5 10a7 7 0 0 0 14 0M12 17v4m-3 0h6 M4 4l16 16',
     bgmOff:'M9 17V5l11-2v12 M9 17a3 3 0 1 1-3-3h3m11 1a3 3 0 1 1-3-3h3 M4 4l16 16',
-    minus:'M5 12h14', plus:'M5 12h14M12 5v14', close:'M6 9l6 6 6-6',
+    settings:'M4 6h16M8 3v6M4 12h16M15 9v6M4 18h16M10 15v6', minus:'M5 12h14', plus:'M5 12h14M12 5v14', close:'M6 9l6 6 6-6',
   };
   const glyph = name => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -204,6 +217,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     });
   };
   function close() {
+    settingsOpen=false;
     if (dragPointer !== null) { head = dragStart; dragPointer = null; }
     pause();
     cancelMetadata();waveObserver?.disconnect();
@@ -264,7 +278,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       b.dataset.focus = id;
       b.setAttribute('aria-pressed',String(mode === id));
       b.replaceChildren(node('span', '', label));
-      modes.append(b);
+      b.setAttribute('aria-label',label);modes.append(b);
     }
     const muteBox = node('div','timeline-mute');
     muteBox.setAttribute('role','group');
@@ -324,7 +338,22 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const collapse = button('收起',close);
     collapse.classList.add('timeline-close');collapse.setAttribute('aria-label','收起');
     collapse.replaceChildren(glyph('close'), node('span', '', '收起'));
-    bar.append(node('strong','','时间轴'),playBtn,time,modes,muteBox,zoom,collapse);
+    const settings=node('div','timeline-settings');
+    const settingsPanel=node('div','timeline-settings-panel');
+    const settingsButton=button('缩放与监听',()=>setSettingsOpen(!settingsOpen));
+    settingsButton.classList.add('timeline-settings-toggle');
+    settingsButton.dataset.focus='settings';
+    settingsButton.setAttribute('aria-label','缩放与监听');
+    settingsButton.setAttribute('aria-expanded',String(settingsOpen));
+    settingsButton.setAttribute('aria-controls','timeline-settings-panel');
+    settingsButton.title='缩放与监听';
+    settingsButton.replaceChildren(glyph('settings'),node('span','','缩放与监听'));
+    settingsPanel.id='timeline-settings-panel';
+    settings.dataset.open=String(settingsOpen);
+    settingsPanel.append(muteBox,zoom);
+    settings.append(settingsButton,settingsPanel);
+    bar.append(node('strong','','时间轴'),playBtn,time,modes,settings,collapse);
+
     root.append(bar);
     const alertText = error
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
@@ -337,7 +366,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       const hints=[];
       if(editHost.edits?.authored?.cues===undefined && m.captions.length) hints.push('原稿镜头绑定字幕随画面移动');
       if([...m.voice,...m.bgm].some(c=>!c.assetId)) hints.push('原稿音轨不拉伸');
-      if(hints.length) root.append(node('p','timeline-note timeline-note--info','预估切点 · '+hints.join('；')+'。'));
+      if(hints.length){const hint=node('p','timeline-note timeline-note--info','预估切点 · '+hints.join('；')+'。');root.append(hint);settingsPanel.append(node('p','timeline-settings-hint',hint.textContent));}
     }
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
@@ -485,7 +514,8 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     }, {passive:true});
     lastHead = head;
     if (focus) root.querySelector('[data-focus="' + focus + '"]')?.focus({preventScroll:true});
-    const note = node('p','timeline-note', noteLine(m));
+    const needsAttention=m.unplaced.length||m.voice.some(v=>v.end>Math.max(0,...m.picture.map(s=>s.end)));
+    const note = node('p','timeline-note '+(!alertText&&needsAttention?'timeline-note--alert':'timeline-note--position'), noteLine(m));
     root.append(note);
     refs = {playBtn, timeText:time.firstChild, ruler, line, scroller, note};
     paintButton();
@@ -539,6 +569,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   // 空格仅在时间轴非表单区域切换播放；按钮和输入保留原生行为。
   root.addEventListener('keydown', e => {
+    if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings')){setSettingsOpen(false,true);return;}
     if (e.key !== ' ' && e.key !== 'Spacebar') return;
     if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
     e.preventDefault();

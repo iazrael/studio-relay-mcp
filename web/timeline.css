@@ -373,3 +373,53 @@
 .timeline-preview--planned .timeline-preview-note{color:var(--text-3)}
 .timeline-preview--planned .timeline-preview-label{color:var(--text-2)}
 .timeline-render-open.btn:not(.btn--primary){background:var(--raised);border-color:var(--line-strong);color:var(--text-2)}
+
+/* Mobile workspace: one transport row. Secondary controls remain in one
+   explicitly labelled disclosure; the desktop controls retain their order. */
+.timeline-settings,.timeline-settings-panel{display:contents}
+.timeline-settings-toggle,.timeline-settings-hint{display:none}
+@media(max-width:767px){
+ .timeline{max-height:calc(100dvh - 356px)}
+ .timeline-bar{display:grid;grid-template-columns:var(--compact-hit,44px) minmax(0,1fr) auto var(--compact-hit,44px) var(--compact-hit,44px);grid-template-rows:44px;gap:var(--compact-gap,4px);padding:2px var(--compact-pad,8px);align-items:center}
+ .timeline-bar .timeline-play,.timeline-bar .timeline-close,.timeline-settings-toggle{width:44px;min-width:44px;min-height:44px;padding:0;justify-content:center}
+ .timeline-bar .timeline-play{grid-column:1;grid-row:1}
+ .timeline-clock{grid-column:2;grid-row:1;display:grid;justify-items:center;align-content:center;min-width:0;margin:0;line-height:1.2}
+ .timeline-bar .timeline-modes{grid-column:3;grid-row:1;padding:0;gap:0;justify-self:center}
+ .timeline-modes .btn{min-width:44px;min-height:44px;padding-inline:4px}
+ .timeline-modes .btn[data-focus=draft] span{max-width:24px;overflow:hidden;white-space:nowrap}
+ .timeline-bar .timeline-close{grid-column:5;grid-row:1;margin:0}
+ .timeline-bar .timeline-settings{grid-row:1;grid-column:4;display:block;min-width:44px}
+ .timeline-bar .timeline-settings-toggle{display:flex}
+ .timeline-settings-toggle span{display:none}
+ .timeline-settings-panel{display:none;position:fixed;inset-inline:8px;bottom:calc(var(--inspector-bottom,44dvh) + 4px);background:var(--surface);border:1px solid var(--line-strong);box-shadow:var(--shadow);border-radius:var(--r-m);padding:8px;z-index:10}
+ .timeline-settings[data-open=true] .timeline-settings-panel{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+ .timeline-settings-panel .timeline-mute,.timeline-settings-panel .timeline-zoom{display:flex;gap:4px;order:0;margin:0}
+ .timeline-settings-panel .timeline-zoom input{display:none}
+ .timeline-settings-hint{display:block;flex-basis:100%;font-size:12px;color:var(--text-2)}
+ .timeline-note--info,.timeline-note--position{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;margin:0}
+ .timeline-inspector{padding:0 8px;gap:4px;min-height:44px}
+}
+@media(max-width:767px) and (min-height:700px){
+ .timeline{max-height:calc(100dvh - 390px)}
+}
+@media(max-width:767px) and (orientation:landscape){
+ .timeline{max-height:48dvh}
+}
+
+@media(max-width:767px){
+ .timeline-ruler,.timeline-units{height:44px}
+ .timeline-units{line-height:44px}
+ .timeline-scroll{scroll-padding-top:44px}
+ .timeline-tick{bottom:0;height:28px}
+ .timeline-settings-panel .timeline-zoom .btn{display:inline-flex}
+ .timeline-settings-panel .timeline-mute .btn span{display:inline}
+ .timeline-settings-panel .timeline-mute .btn{width:auto;padding-inline:8px}
+ .timeline-settings-panel .timeline-mute .timeline-monitor-open{width:auto}
+}
+@media(max-width:767px) and (max-height:699px) and (orientation:portrait){
+ .timeline{max-height:calc(100dvh - 368px)}
+}
+@media(max-width:767px){
+ .timeline-picture .timeline-clip{top:0;height:44px}
+ .timeline-picture .timeline-thumb{height:28px}
+}

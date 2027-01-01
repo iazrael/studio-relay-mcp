@@ -724,3 +724,38 @@ body.sb-page .topbar__note { margin-left: auto; }
     copy below the controls, though the live status remains available. */
  .sb-page:has(.sb-banner--danger:not([hidden])) .sb-feedback .sb-status.is-error{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-height:1.35em}
 }
+
+/* Mobile editing surfaces: keep each independent target at least 44px while
+   combining duplicate headers and making the timeline's fixed chrome cheaper. */
+@media(max-width:767px){
+ .sb-list__head:has(.sb-list-actions > :not([hidden])){display:flex;gap:var(--compact-gap,4px);padding:2px var(--compact-pad,8px);min-height:48px}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])) .sb-list__title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .sb-list__head:has(.sb-list-actions > :not([hidden])) .sb-count{white-space:nowrap;font-size:12px}
+ .sb-list-actions{flex:1;gap:4px;min-width:0}
+ .sb-list-actions .btn{font-size:12px;padding-inline:4px}
+ .sb-list-actions .btn::before{width:14px;height:14px}
+ .sb-prepare-next:has(> :not([hidden])){padding:0 var(--compact-pad,8px) 2px}
+ .sb-list .sb-shots{padding-top:4px}
+ .sb-page .topbar{padding-block:2px;padding-top:calc(2px + env(safe-area-inset-top));min-height:48px}
+ .sb-detail__bar{padding:0 var(--compact-pad,8px);min-height:44px}
+ .sb-monitor{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:44px minmax(0,1fr);height:clamp(262px,43dvh,420px)}
+ .sb-monitor__head{grid-column:1;grid-row:1;min-width:0;height:44px;padding:0 4px 0 8px;gap:4px}
+ .sb-monitor__head .sb-sec-title{display:none}
+ .sb-monitor__head #shot-position{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .sb-monitor__head #show-meta{font-size:0;width:44px;min-width:44px;height:44px;padding:0;justify-content:center}
+ .sb-monitor__head #show-meta::before{width:18px;height:18px}
+ .sb-monitor .sb-media,.sb-monitor .timeline-preview{grid-row:2;grid-column:1/-1;min-height:0;height:auto;margin-inline:8px}
+ .sb-transport{grid-row:1;grid-column:2;padding:0 4px;gap:0;height:44px;justify-content:end}
+ .sb-transport #shot-range{display:none}
+ .sb-transport .btn{width:44px;height:44px;padding:0}
+ .sb-monitor .sb-meta{top:44px;max-height:calc(100% - 44px)}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor__head{height:44px}
+ .sb-page:has(.timeline:not([hidden])) .sb-transport{height:44px;padding:0 4px}
+ .sb-page:has(.timeline:not([hidden])) .sb-monitor{min-height:180px}
+}
+@media(max-width:767px) and (max-height:699px){
+ .sb-page:has(.timeline:not([hidden])) .sb-statusbar{padding-block:2px max(2px,env(safe-area-inset-bottom))}
+}
+@media(max-width:767px){
+ .sb-transport .timeline-edit{width:auto;min-width:60px;padding-inline:6px;white-space:nowrap}
+}
