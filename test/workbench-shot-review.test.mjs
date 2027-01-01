@@ -10,8 +10,8 @@ import {createWorkbench} from '../tools/workbench.mjs';
 const project='第01期-候选审片', encoded=encodeURIComponent(project);
 const shots=Array.from({length:10},(_,i)=>({id:'s'+(i+1),start:i*4,end:(i+1)*4,source:'assets/original.png'}));
 const candidate={id:'Take B',source:'assets/lilac.png'};
-function image(rgb) {
-  const p=new PNG({width:96,height:54});
+function image(rgb, width=96, height=54) {
+  const p=new PNG({width,height});
   for(let n=0;n<p.data.length;n+=4){p.data[n]=rgb[0];p.data[n+1]=rgb[1];p.data[n+2]=rgb[2];p.data[n+3]=255;}
   return PNG.sync.write(p);
 }
@@ -22,7 +22,7 @@ async function fixture(t){
     {id:'Take B',shot:'s3',source:candidate.source},{id:'No media',shot:'s3'},
     {id:'Colliding',shot:'s3',source:candidate.source},{id:'Colliding',shot:'s3',source:'assets/original.png'},
     {id:'Off-project',shot:'s3',source:'../other.png'},{id:'Link',shot:'s3',source:'assets/link.png'},
-  ]}),'assets/original.png':image([21,102,84]),'assets/lilac.png':image([148,92,175])};
+  ]}),'assets/original.png':image([21,102,84]),'assets/lilac.png':image([148,92,175],54,96)};
   for(const [name,bytes] of Object.entries(files))await writeFile(join(dir,name),bytes);
   await symlink(join(dir,'assets/original.png'),join(dir,'assets/link.png'));
   const prev=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
@@ -32,6 +32,18 @@ async function fixture(t){
   const url=origin+'/api/projects/'+encoded+'/storyboard-draft', get=async()=>await(await fetch(url)).json();
   const put=(payload)=>fetch(url,{method:'PUT',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify(payload)});
   return {origin,dir,get,put,files,url};
+}
+// Check the actual replaced element, not just its wrapper: a portrait image/video
+// must fit entirely within the comparison well instead of clipping its lower half.
+async function assertComparisonFit(media) {
+  const fit=await media.evaluate(node=>{
+    const box=node.parentElement.getBoundingClientRect(),r=node.getBoundingClientRect();
+    return {fit:getComputedStyle(node).objectFit,boxWidth:box.width,boxHeight:box.height,
+      dx:Math.abs(r.left-box.left),dy:Math.abs(r.top-box.top),dw:Math.abs(r.width-box.width),dh:Math.abs(r.height-box.height)};
+  });
+  assert.equal(fit.fit,'contain');
+  assert.ok(Math.abs(fit.boxWidth/fit.boxHeight-4/3)<0.02,JSON.stringify(fit));
+  assert.ok(Math.max(fit.dx,fit.dy,fit.dw,fit.dh)<1,JSON.stringify(fit));
 }
 test('candidate adoption requires unique same-shot binding and local media; locked revision survives rejection',async t=>{
   const {get,put,dir}=await fixture(t),snap=await get();
@@ -62,6 +74,7 @@ test('editor adopts real candidate with an unsaved duration, restores original, 
   const missing=page.locator('.sb-version').filter({hasText:'No media'});
   assert.equal(await missing.getByRole('button').isDisabled(),true);
   await take.locator('img').evaluate(img=>img.decode());
+  await assertComparisonFit(take.locator('img'));
   await take.getByRole('button').click();
   assert.equal(await page.inputValue('#f-duration'),'5');
   await page.locator('#version-summary').getByText(/已采用 Take B/).waitFor();
@@ -83,6 +96,10 @@ test('editor adopts real candidate with an unsaved duration, restores original, 
   if(capture){await mkdir(capture,{recursive:true});await page.screenshot({path:join(capture,'candidate-desktop.png')});}
   await page.setViewportSize({width:390,height:844});await page.locator('.sb-shot').nth(2).click();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(!await page.locator('#versions').evaluate(node=>node.open))await page.locator('#versions summary').click();
+  await assertComparisonFit(take.locator('img'));
+  const peek=await page.locator('#version-grid').evaluate(grid=>{const next=grid.children[2].getBoundingClientRect(),r=grid.getBoundingClientRect();return next.left<r.right&&next.right>r.right;});
+  assert.ok(peek,'mobile shows the edge of the next comparison card');
   if(capture)await page.screenshot({path:join(capture,'candidate-phone.png')});
   for(const [name,bytes] of Object.entries(files))assert.deepEqual(await readFile(join(dir,name)),Buffer.from(bytes));
   assert.deepEqual(errors,[]);
@@ -119,7 +136,7 @@ test('official sync-video-ids snapshot + actual receipt digests expose both atte
   await mkdir(join(dir,'jobs'));
   const makeReceipt=async(id,color)=>{
     const path=join(dir,'assets',id+'.mp4');
-    execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+color+':s=96x54:r=10','-t','0.5','-an','-c:v','libx264','-pix_fmt','yuv420p',path]);
+    execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c='+color+':s=54x96:r=10','-t','0.5','-an','-c:v','libx264','-pix_fmt','yuv420p',path]);
     const sha256=createHash('sha256').update(await readFile(path)).digest('hex');
     await writeFile(join(dir,'jobs',id+'.json'),JSON.stringify({args:{request_id:id},sha256,clip_id:id}));};
   await makeReceipt(old,'red');
@@ -137,6 +154,7 @@ test('official sync-video-ids snapshot + actual receipt digests expose both atte
   await older.locator('video').waitFor();
   assert.equal(await older.locator('video').count(),1);assert.equal(await newer.locator('video').count(),1);
   await p.waitForFunction(()=>[...document.querySelectorAll('.sb-version video')].every(v=>v.readyState>=1));
+  await assertComparisonFit(older.locator('video'));await assertComparisonFit(newer.locator('video'));
   await older.getByRole('button').click();
   const ok=p.waitForResponse(r=>r.url()===url && r.request().method()==='PUT');await p.click('#save');assert.equal((await ok).status(),200);
   const selected=await get();assert.equal(selected.draft.shots[2].adoptedCandidate.id,old);assert.equal(selected.draft.shots[2].narration,'已有 v1 旁白');
