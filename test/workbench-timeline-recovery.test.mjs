@@ -172,6 +172,11 @@ test('手机从列表进入详情和时间轴，返回保留滚动及输入', as
   const detail = page.locator('.sb-workspace'); await detail.evaluate(el => { el.scrollTop = 200; });
   const detailScroll = await detail.evaluate(el => el.scrollTop);
   await showTimeline(page);
+  // 两个音轨元数据到达会分别重新渲染滚动容器。先等真实轨道就绪，
+  // 防止 Playwright 在 locator 解析与 evaluate 之间碰到已脱离 DOM 的旧容器。
+  await page.locator('.timeline-picture .timeline-clip').nth(17).waitFor();
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.locator('.timeline-bgm .timeline-clip').waitFor();
   const track = page.locator('.timeline-scroll'); await track.evaluate(el => { el.scrollLeft = 180; });
   const trackScroll = await track.evaluate(el => el.scrollLeft); assert.ok(trackScroll > 0);
   await page.screenshot({path:'/tmp/workbench-timeline-recovery-mobile.png'});
