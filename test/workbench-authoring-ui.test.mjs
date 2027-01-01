@@ -114,3 +114,27 @@ test('仅存续的旧轨有切点说明：转换独立字幕不留误导性文�
   assert.equal(await page.locator('.timeline-note--info').count(),0);
   assert.equal(await page.getByText(/镜头绑定字幕随画面移动/).count(),0);
 });
+
+test('手机时间轴的统一保存保留无效表单，返回字段校验并一次提交',async t=>{
+  const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);
+  let saves=0;page.on('request',r=>{if(r.method()==='PUT'&&r.url().includes('/storyboard-draft'))saves++;});
+  await button(page,'收起').click();
+  await page.locator('.sb-shot').click();
+  const field=page.locator('#f-duration');
+  await field.fill('0');
+  assert.match(await page.locator('#dirty').textContent(),/未保存输入/);
+  await page.locator('#timeline-open').click();
+  assert.ok(await page.locator('#timeline').isVisible());
+  const save=button(page,'保存草稿');
+  assert.equal(await save.count(),1);
+  await save.click();
+  await page.locator('#timeline').waitFor({state:'hidden'});
+  assert.match(await page.locator('#form-error').textContent(),/目标时长必须是正数/);
+  assert.equal(await field.inputValue(),'0');
+  await page.waitForFunction(()=>document.activeElement?.id==='f-duration');
+  assert.equal(saves,0);
+  await field.fill('4.5');
+  await save.click();
+  await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
+  assert.equal(saves,1);
+});
