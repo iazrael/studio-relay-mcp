@@ -1165,7 +1165,9 @@ export function createWorkbench(options = {}) {
   const webDir = resolve(options.staticDir ?? join(REPO_ROOT, 'web'));
   const dbPath = resolve(options.dbPath ?? TASK_DB_DEFAULT);
   const host = options.host ?? '127.0.0.1';
-  const port = options.port ?? 4173;
+  // 端口由进程环境（PM2 通过 env 提供 STUDIO_WORKBENCH_PORT）决定，非法值回退 6888。
+  const envPort = Number(process.env.STUDIO_WORKBENCH_PORT);
+  const port = options.port ?? (Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : 6888);
   // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
   const onRequest = (req, res) => {
@@ -1273,7 +1275,7 @@ async function main() {
   try {
     await workbench.start();
   } catch (err) {
-    if (err.code === 'EADDRINUSE') console.error('127.0.0.1:4173 已被占用：素材服务可能已在运行，先停掉旧进程再启动。');
+    if (err.code === 'EADDRINUSE') console.error(`127.0.0.1:${workbench.port} 已被占用：素材服务可能已在运行，先停掉旧进程再启动。`);
     else console.error('素材服务启动失败：', err);
     process.exitCode = 1;
     return;

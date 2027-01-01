@@ -70,12 +70,24 @@ const rawRequest = (originPort, path, { method = 'GET', headers = {} } = {}) => 
 
 const assetsUrl = (origin, id) => `${origin}/api/projects/${encodeURIComponent(id)}/assets`;
 
-test('默认契约：127.0.0.1:4173，根指向 projects/ 与 web/', () => {
+test('默认契约：127.0.0.1:6888，端口可用 STUDIO_WORKBENCH_PORT 覆盖，根指向 projects/ 与 web/', () => {
   const workbench = createWorkbench({});
   assert.equal(workbench.host, '127.0.0.1');
-  assert.equal(workbench.port, 4173);
+  assert.equal(workbench.port, 6888);
   assert.equal(workbench.root, join(REPO_ROOT, 'projects'));
   assert.equal(workbench.webDir, join(REPO_ROOT, 'web'));
+  const prev = process.env.STUDIO_WORKBENCH_PORT;
+  try {
+    process.env.STUDIO_WORKBENCH_PORT = '7000';
+    assert.equal(createWorkbench({}).port, 7000);
+    process.env.STUDIO_WORKBENCH_PORT = 'not-a-port';
+    assert.equal(createWorkbench({}).port, 6888);
+    process.env.STUDIO_WORKBENCH_PORT = '';
+    assert.equal(createWorkbench({}).port, 6888);
+  } finally {
+    if (prev === undefined) delete process.env.STUDIO_WORKBENCH_PORT;
+    else process.env.STUDIO_WORKBENCH_PORT = prev;
+  }
 });
 
 test('项目列表：只含第NN期真实目录并按期数倒序', async () => {

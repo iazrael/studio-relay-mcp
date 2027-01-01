@@ -166,7 +166,7 @@ export function serve(dataRoot,config,open) {
     return state ??= new JobQueue(dataRoot,config,open);
   };
   // Opt in to one HTTP server in this MCP process. Never create a queue for HTTP.
-  const workbenchPort = process.env.STUDIO_WORKBENCH_PORT ?? '4173';
+  const workbenchPort = process.env.STUDIO_WORKBENCH_PORT ?? '6888';
   const workbench = process.env.STUDIO_WORKBENCH === '1' && /^(?:0|[1-9]\d{0,4})$/.test(workbenchPort) && Number(workbenchPort) <= 65535
     ? createWorkbench({ port: Number(workbenchPort), dbPath: join(dataRoot, 'relay.sqlite'), executor: () => stopping ? undefined : state }) : undefined;
   if (process.env.STUDIO_WORKBENCH === '1' && !workbench) console.error('工作台端口无效。');

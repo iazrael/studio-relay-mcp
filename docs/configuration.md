@@ -109,7 +109,7 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 
 ## 本机工作台与 PM2
 
-在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:4173/>。该配置只启动独立网页服务，MCP 由原客户端启动。若 4173 已有服务，先确认归属，避免同时启动两个管理器。
+在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:6888/>。端口由该配置的 `env.STUDIO_WORKBENCH_PORT` 提供，服务进程与 MCP 的内嵌工作台都读同名环境变量，默认 6888。该配置只启动独立网页服务，MCP 由原客户端启动。若 6888 已有服务，先确认归属，避免同时启动两个管理器。
 
 - 查看和重启用 `pm2 show studio-relay-workbench` 和 `pm2 restart studio-relay-workbench`。
 - 停止用 `pm2 stop studio-relay-workbench`。退出 PM2 管理用 `pm2 delete studio-relay-workbench`，之后可恢复 `node tools/workbench.mjs`。如需更新恢复清单，核对其他进程后运行 `pm2 save`。

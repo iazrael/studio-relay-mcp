@@ -12,5 +12,7 @@ module.exports = {
     autorestart: true,
     restart_delay: 2000,
     kill_timeout: 10000,
+    // 服务端口由 PM2 提供，workbench.mjs 读同名环境变量。
+    env: { STUDIO_WORKBENCH_PORT: '6888' },
   }],
 };
