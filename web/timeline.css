@@ -459,3 +459,8 @@
  .timeline-tracks{flex:1;min-height:0}
  .timeline-note--alert{max-height:28px}
 }
+@media(max-height:500px) and (orientation:landscape){
+ .timeline-bar .btn,.timeline-bar .sb-transport .btn,.timeline-bar .timeline-modes .btn{min-height:44px;min-width:44px}
+ .timeline-bar .timeline-play{width:44px;min-width:44px;padding:0}
+ .timeline-bar .timeline-play span{display:none}
+}

@@ -850,3 +850,7 @@ body.sb-page .topbar__note { margin-left: auto; }
  #shot-review .sb-review:not([open])>summary::after{content:"";margin-left:auto;width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg)}
  #shot-review .sb-review:not([open])>summary::-webkit-details-marker{display:none}
 }
+@media(max-height:500px) and (orientation:landscape){
+ .sb-monitor__head .btn,.sb-transport .btn,.sb-detail__scroll .sb-versions summary,
+ .sb-detail__scroll #shot-generation summary{min-height:44px;min-width:44px}
+}

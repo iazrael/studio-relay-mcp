@@ -345,6 +345,9 @@ test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨�
   assert.ok(preview.x+preview.width<=timeline.x && preview.height>=90);
   const trackBox=await page.locator('.timeline-tracks').boundingBox();
   assert.ok(trackBox.height>=88,'横屏至少同时显示标尺和完整一轨');
+  for(const sel of ['.timeline-play','#prev-shot','#next-shot','.timeline-modes button','.timeline-settings-toggle']){
+    for(const control of await page.locator(sel).all()){const hit=await control.boundingBox();assert.ok(hit.width>=44&&hit.height>=44,sel+JSON.stringify(hit));}
+  }
   await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   const ruler=page.locator('.timeline-ruler');
   if(!await page.locator('#show-meta').isVisible())await page.locator('#storyboard-more summary').click();
