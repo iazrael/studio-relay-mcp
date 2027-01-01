@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import {fixtureCall} from './production-fixture.mjs';
+import {mockMcp,makeRecord} from './mcp-fixture.mjs';
 import { createHash } from 'node:crypto';
-import { production,videoBatch,syncVideoIds,ledger } from '../tools/production.mjs';
+import { production as runProduction,videoBatch as runVideoBatch,syncVideoIds,ledger } from '../tools/production.mjs';
+const production=(input,dir,mode,call,managed,continuous)=>runProduction(input,dir,mode,fixtureCall(call),managed,continuous);
+const videoBatch=(dir,rows,call,...rest)=>runVideoBatch(dir,rows,fixtureCall(call),...rest);
 
 function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'production-'));
@@ -176,19 +179,17 @@ test('--continuous 越过独立步骤的审核，角色卡未审时仍停下',as
   assert.deepEqual(seen.filter(Boolean),['ep03-draw-cast-a01','ep03-draw-s01-a01']);
 });
 
-test('ledger 只读汇总本期原号，按工具对账并缩短截图路径',t=>{
+test('ledger 只读汇总本期原号，按工具对账并保留服务端脱敏截图路径',async t=>{
   const home=mkdtempSync(join(tmpdir(),'ledger-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const db=new DatabaseSync(join(home,'relay.sqlite'));
-  db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,args TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL,result TEXT,error TEXT,created TEXT NOT NULL)');
-  const insert=db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)');
+  const rows=new Map(),insert={run:(id,kind,args,plan,state,result,error,created)=>rows.set(id,{id,kind,args,plan,state,result,error,created})};
+  const wire=mockMcp(()=>({rows,root:home}));
   const created='2026-12-15T16:21:14.254Z', local=new Date(created).toLocaleString('sv-SE',{hour12:false}).slice(5);
   insert.run('ep03-draw-cast-a01','draw','{}','{}','complete',JSON.stringify({timings_ms:{prepare:1000,generate:32970}}),null,created);
-  insert.run('ep03-draw-s01-a01','draw','{}','{}','blocked','{}',`${join(home,'debug','shot.png')}|x\n换行`,created);
+  insert.run('ep03-draw-s01-a01','draw','{}','{}','blocked','{}','.studio/debug/shot.png|x\n换行',created);
   insert.run('ep03-tts-voice-a01','tts','{}','{}','uncertain','{}','等待生成',created);
   insert.run('ep04-draw-other-a01','draw','{}','{}','complete','{}',null,created);
-  db.close();
-  const text=ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},home);
+  const text=await ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},wire.call.bind(wire));
   assert.match(text,/共 3 个原号/);
   assert.doesNotMatch(text,/ep04-/);
   assert.match(text,new RegExp(`${local.replaceAll('.','\\.')} \\| 33\\.0 \\|`));
@@ -382,17 +383,15 @@ test('--continuous 遇平台限流/条款阻断时暂停同平台后续步骤，
   assert.deepEqual(readdirSync(join(dir,'jobs','studio')),['ep10-draw-I01-a01.json']);
 });
 
-test('ledger 展示阶段总秒（含阻断任务耗时）并注明人工排障未入库',t=>{
+test('ledger 展示阶段总秒（含阻断任务耗时）并注明人工排障未入库',async t=>{
   const home=mkdtempSync(join(tmpdir(),'ledger-stages-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const db=new DatabaseSync(join(home,'relay.sqlite'));
-  db.exec('CREATE TABLE jobs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,args TEXT NOT NULL,plan TEXT NOT NULL,state TEXT NOT NULL,result TEXT,error TEXT,created TEXT NOT NULL)');
-  const insert=db.prepare('INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?)');
+  const rows=new Map(),insert={run:(id,kind,args,plan,state,result,error,created)=>rows.set(id,{id,kind,args,plan,state,result,error,created})};
+  const wire=mockMcp(()=>({rows,root:home}));
   const created='2026-12-31T01:00:00.000Z';
   insert.run('ep10-draw-I05-a01','draw','{}','{}','blocked',JSON.stringify({timings_ms:{preflight:50,browser:450,prepare:90000}}),'上传超时',created);
   insert.run('ep10-draw-I06-a01','draw','{}','{}','uncertain',JSON.stringify({timings_ms:{preflight:50,generate:12000}}),'等待超时',created);
-  db.close();
-  const text=ledger({episode:'ep10',steps:[{tool:'draw',shot:'I05',role:'scene',args:{prompt:'p'}}]},home);
+  const text=await ledger({episode:'ep10',steps:[{tool:'draw',shot:'I05',role:'scene',args:{prompt:'p'}}]},wire.call.bind(wire));
   assert.match(text,/阶段总秒/);
   assert.match(text,/90\.5/);
   // uncertain 任务不计入生成秒，只在阶段总秒展示耗时

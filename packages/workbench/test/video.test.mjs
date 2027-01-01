@@ -5,7 +5,9 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'no
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { batch } from '../tools/flow-batch.mjs';
+import { batch as runBatch } from '../tools/flow-batch.mjs';
+import {fixtureCall} from './production-fixture.mjs';
+const batch=(project,call,inputs,batchSize,cooldown)=>runBatch(project,fixtureCall(call,inputs),{},batchSize,cooldown);
 import { createHash } from 'node:crypto';
 
 const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');

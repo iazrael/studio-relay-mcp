@@ -29,8 +29,8 @@ test('项目上下文、成片、筛选后的预览与手机空工程引导', as
   if (process.env.WORKBENCH_SAMPLE_VIDEO) await copyFile(process.env.WORKBENCH_SAMPLE_VIDEO, join(production,'assets/近景镜头.mp4'));
   // A discovered but undecodable output is still listed; it must not acquire a made-up duration.
   await writeFile(join(production, 'renders/v1/样片.mp4'), 'not a video');
-  const { dbPath } = await seedTaskDb(join(projects,'isolated-db'));
-  const app = createWorkbench({ projectsRoot: projects, dbPath,
+  const { mcp } = await seedTaskDb(join(projects,'isolated-db'));
+  const app = createWorkbench({ projectsRoot: projects, mcp,
     staticDir: join(root,'web'), port: 0, host: '127.0.0.1' });
   await app.start();
   t.after(() => app.close());
