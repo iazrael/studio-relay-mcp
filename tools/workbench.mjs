@@ -16,6 +16,7 @@ import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { availableActions, performAction } from './workbench-actions.mjs';
 import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
+import { workbenchSettings } from './workbench-cloudcli-check.mjs';
 import { liveSuggestions } from './workbench-cloudcli.mjs';
 import { readTimeline } from './workbench-timeline.mjs';
 
@@ -1125,7 +1126,9 @@ export function createWorkbench(options = {}) {
 }
 
 async function main() {
-  const workbench = createWorkbench({ lanAddress: process.env.STUDIO_WORKBENCH_LAN, cloudCLI: process.env.STUDIO_WORKBENCH_CLOUDCLI === '1' });
+  const {write, lanAddress, cloudCLI} = await workbenchSettings();
+  process.env.STUDIO_WORKBENCH_WRITE = write ? '1' : '0';
+  const workbench = createWorkbench({lanAddress, cloudCLI});
   try {
     await workbench.start();
   } catch (err) {

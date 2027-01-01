@@ -8,18 +8,40 @@ import { parseEnv } from 'node:util';
 
 const config = join(homedir(), '.config/studio-relay/cloudcli.env');
 
+async function readPrivateConfig(path) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 8192)
+      throw new Error('工作台配置需要本人所有的私有小文件');
+    return parseEnv(await file.readFile('utf8'));
+  } finally {
+    await file.close();
+  }
+}
+
+// 独立工作台只取这三个开关，不将密钥或其他字段导入进程环境。
+export async function workbenchSettings(path = config, env = process.env) {
+  let local = {};
+  try {
+    local = await readPrivateConfig(path);
+  } catch (err) {
+    if (err.code !== 'ENOENT') {
+      console.error('无法安全读取 cloudcli.env，请检查文件、所有者和权限 600。仅启用本机只读模式。');
+      return {write: false, cloudCLI: false, lanAddress: ''};
+    }
+  }
+  return {
+    write: (local.STUDIO_WORKBENCH_WRITE ?? env.STUDIO_WORKBENCH_WRITE) === '1',
+    cloudCLI: (local.STUDIO_WORKBENCH_CLOUDCLI ?? env.STUDIO_WORKBENCH_CLOUDCLI) === '1',
+    lanAddress: local.STUDIO_WORKBENCH_LAN ?? env.STUDIO_WORKBENCH_LAN ?? '',
+  };
+}
+
 export async function connectCloudCLI(path = config, request = fetch) {
   let key;
   try {
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 8192)
-        return '配置必须是本人所有的私有小文件，请检查文件和权限 600。';
-      key = parseEnv(await file.readFile('utf8')).CLOUDCLI_API_KEY;
-    } finally {
-      await file.close();
-    }
+    key = (await readPrivateConfig(path)).CLOUDCLI_API_KEY;
   } catch {
     return '无法读取 CloudCLI 配置，请检查文件、格式和权限。';
   }

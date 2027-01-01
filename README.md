@@ -111,12 +111,6 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 ### 家庭局域网访问独立工作台
 
-默认只监听本机。要额外开放一个入口，把下面的 IP 换成运行工作台的电脑当前使用的私网 IPv4。
+在本机私有文件 `~/.config/studio-relay/cloudcli.env`（权限 600）中设置 `STUDIO_WORKBENCH_LAN=192.168.1.2`，把地址换成工作台电脑的私网 IPv4。运行 `pm2 restart studio-relay-workbench` 或重新启动 `node tools/workbench.mjs`。同网段设备即可打开 <http://192.168.1.2:4173/>。
 
-```sh
-STUDIO_WORKBENCH_LAN=192.168.1.2 node tools/workbench.mjs
-# 已经用 PM2 管理时，改用这一行
-STUDIO_WORKBENCH_LAN=192.168.1.2 pm2 restart studio-relay-workbench --update-env
-```
-
-同网段设备打开 http://192.168.1.2:4173/ 。HTTP 没有加密，也没有额外登录，能访问的设备可以查看素材、使用已开启的功能。只在可信网络开启，不做公网端口转发。地址失效时只保留本机入口。关闭时去掉变量重启，PM2 用 `STUDIO_WORKBENCH_LAN='' pm2 restart studio-relay-workbench --update-env`。
+HTTP 没有加密，工作台没有额外登录。同网段设备可以查看素材、使用已开启的功能。只在可信网络开启，不做公网端口转发。关闭时将 `STUDIO_WORKBENCH_LAN=` 留空并重启。写入和 AI 开关见[本机工作台与 PM2](docs/configuration.md#本机工作台与-pm2)。

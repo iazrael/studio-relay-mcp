@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, chmod, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkCloudCLI } from '../tools/workbench-cloudcli-check.mjs';
+import { checkCloudCLI, workbenchSettings } from '../tools/workbench-cloudcli-check.mjs';
 
 test('只查询本机能力，工具权限或模型不明均停用，不回显上游内容', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'relay-config-'));
@@ -43,4 +43,23 @@ test('命令行在空 HOME 明确停用并返回非零状态', async t => {
   const cli = spawnSync(process.execPath, [file], {env: {HOME: home}, encoding:'utf8'});
   assert.equal(cli.status, 1);
   assert.match(cli.stderr, /GLM-5.3-Flash 仍停用。无法读取/);
+});
+
+test('独立工作台逐项优先读取私有配置，空地址关闭局域网，不导入其他变量', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'workbench-settings-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const path = join(dir, 'cloudcli.env');
+  const defaults = {write:false, cloudCLI:false, lanAddress:''};
+  const env = {STUDIO_WORKBENCH_WRITE:'1', STUDIO_WORKBENCH_LAN:'192.168.1.8', STUDIO_WORKBENCH_CLOUDCLI:'1'};
+  assert.deepEqual(await workbenchSettings(path, {}), defaults);
+  assert.deepEqual(await workbenchSettings(path, env), {write:true, cloudCLI:true, lanAddress:'192.168.1.8'});
+  await writeFile(path, 'STUDIO_WORKBENCH_WRITE=0\nSTUDIO_WORKBENCH_LAN=\nWORKBENCH_TEST_EXTRA=ignored\n', {mode:0o600});
+  assert.deepEqual(await workbenchSettings(path, env), {...defaults, cloudCLI:true});
+  assert.equal(process.env.WORKBENCH_TEST_EXTRA, undefined);
+  await writeFile(path, 'STUDIO_WORKBENCH_WRITE=1\nSTUDIO_WORKBENCH_LAN=10.0.0.5\nSTUDIO_WORKBENCH_CLOUDCLI=0\n');
+  assert.deepEqual(await workbenchSettings(path, env), {write:true, cloudCLI:false, lanAddress:'10.0.0.5'});
+  await symlink(path, path+'.link');
+  assert.deepEqual(await workbenchSettings(path+'.link', env), defaults);
+  await chmod(path, 0o644);
+  assert.deepEqual(await workbenchSettings(path, env), defaults);
 });
