@@ -249,3 +249,49 @@ test('independent Workbench stages a real reference, recovers an original receip
   assert.equal((await f.clicks()).length,2,'uncertain original ID was generated again');
   assert.equal((await draft()).draft.shots[1].duration,4);
 });
+
+test('MCP provider unavailable before click is blocked; a real isolated TTS receipt survives both services',async t=>{
+  const f=await makeEnv(t);
+  let owner=await f.owner(0,{FIXTURE_OPEN_FAIL:'1'}),client=await f.connect(owner.url);
+  const port=Number(new URL(owner.url).port);
+  const input={request_id:'blocked-before-provider-click',prompt:'未点击故障',session:'wire-blocked'};
+  await tool(client,'draw',input);
+  await finalJob(client,input.request_id,'blocked');
+  assert.deepEqual(await f.clicks(),[]);
+  await client.close();await owner.stop();
+  owner=await f.owner(port);client=await f.connect(owner.url);
+  await finalJob(client,input.request_id,'blocked');
+  let wb=await f.workbench(owner.url),request=http(wb.url);
+  const path='/api/projects/'+encodeURIComponent('第02期-旁白隔离'),narrations=path+'/narrations';
+  await request('/api/projects',{method:'POST',body:{number:2,name:'旁白隔离'},status:201});
+  let snap=await json(request(path+'/storyboard-draft'));
+  const narrationText='清晨雾起。';
+  await request(path+'/storyboard-draft',{method:'PUT',body:{baseRevision:0,sources:snap.sources,
+    doc:{projectId:'第02期-旁白隔离',warnings:snap.storyboard.warnings,shots:[],
+      timeline:{authored:{narrationText}}}}});
+  const preview=(await json(request(narrations))).preview;
+  assert.ok(preview);assert.equal(preview.text,narrationText);assert.deepEqual(await f.clicks(),[]);
+  const submit={action:'submit',confirmed:true,digest:preview.digest};
+  await Promise.all([request(narrations,{method:'POST',body:submit}),request(narrations,{method:'POST',body:submit})]);
+  const complete=await finalJob(client,preview.requestId,'complete');
+  assert.equal(complete.result.format,'wav');
+  assert.equal((await f.clicks()).length,1);assert.equal((await f.clicks())[0].input,narrationText);
+  snap=await json(request(path+'/storyboard-draft'));
+  snap.draft.timeline.authored.narrationText='修改后的旁白';
+  await request(path+'/storyboard-draft',{method:'PUT',body:{baseRevision:snap.version,doc:snap.draft}});
+  await client.close();await owner.stop();await wb.stop();
+  owner=await f.owner(port);client=await f.connect(owner.url);
+  wb=await f.workbench(owner.url);request=http(wb.url);
+  await finalJob(client,preview.requestId,'complete');
+  const record=(await json(request(narrations))).records.find(x=>x.requestId===preview.requestId);
+  assert.equal(record?.collect,true);
+  const {asset}=await json(request(narrations,{method:'POST',body:{action:'collect',confirmed:true,requestId:preview.requestId}}));
+  const bytes=Buffer.from(await(await request('/media/'+asset.id)).arrayBuffer());
+  assert.equal(sha(bytes),complete.result.sha256);
+  assert.equal(asset.sha256,sha(bytes));assert.equal(bytes.subarray(0,4).toString(),'RIFF');
+  assert.equal(bytes.subarray(8,12).toString(),'WAVE');
+  const latest=await json(request(path+'/storyboard-draft'));
+  assert.equal(latest.draft.timeline.authored.narrationText,'修改后的旁白');
+  assert.equal(latest.draft.timeline.authored.audioClips,undefined);
+  assert.equal((await f.clicks()).length,1);
+});
