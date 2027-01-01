@@ -171,3 +171,37 @@
 @media(max-width:600px){.timeline-edit-controls button,.timeline-edit-controls select,.timeline-edit-controls input{min-height:44px}}
 .timeline-clip .timeline-trim-in,.timeline-clip .timeline-trim-out{position:absolute;inset-block:0;width:9px;z-index:2;cursor:ew-resize;touch-action:none;background:color-mix(in srgb,currentColor 28%,transparent)}
 .timeline-trim-in{left:0}.timeline-trim-out{right:0}
+
+/* The inspector uses the empty monitor space above the timeline instead of
+   squeezing the editing tracks. Its disclosure and export stay in one row. */
+.timeline-inspector{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px var(--sp-3,12px);flex:none;border-top:1px solid var(--hairline)}
+.timeline-editor{padding:0;border:0;max-height:none;overflow:visible;flex:none}
+.timeline-editor summary{display:list-item;padding:6px 4px;color:var(--text);font-size:13px}
+.timeline-editor[open] summary{color:var(--accent)}
+.timeline-edit-controls{position:fixed;bottom:calc(var(--inspector-bottom,45dvh) + 6px);right:12px;z-index:20;width:min(690px,calc(100vw - 24px));max-height:max(56px,calc(100dvh - var(--inspector-bottom,45dvh) - 68px));overflow:auto;overscroll-behavior:contain;align-content:start;padding:12px;gap:8px;margin:0;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);box-shadow:0 5px 28px #0b192d38}
+.timeline-edit-controls fieldset{flex:1 1 auto;min-width:0;border-color:var(--hairline);background:var(--raised);gap:8px;padding:6px 8px}
+.timeline-edit-controls .timeline-edit-status:empty,.timeline-export-status:empty{display:none}
+.timeline-export-action{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0}
+.timeline-export-button.btn{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;font-size:12px;white-space:nowrap}
+.timeline-export-button.btn:disabled{background:var(--well);border-color:var(--hairline);color:var(--text-3);opacity:.8}
+.timeline-export-status{max-width:240px;font-size:12px;color:var(--text-2);overflow-wrap:anywhere;max-height:36px;overflow:auto}
+.timeline-clip .timeline-trim-in,.timeline-clip .timeline-trim-out{width:min(14px,24%)}
+.timeline-preview,.timeline-preview>img,.timeline-preview>video{background:#171c20}
+.timeline-preview-label,.timeline-preview-note{color:#e1e7e9}
+@media(max-width:767px){
+  .timeline-inspector{padding:2px 8px}
+  .timeline-editor summary{min-height:44px;align-content:center}
+  .timeline-export-button.btn{min-height:44px;padding:4px 8px}
+  .timeline-export-status{max-width:88px}
+  .timeline-edit-controls{right:8px;width:calc(100vw - 16px);padding:8px}
+  .timeline-edit-controls fieldset{flex:1 1 100%;padding:6px}
+  .timeline-clip .timeline-trim-in,.timeline-clip .timeline-trim-out{width:min(18px,24%)}
+  .timeline-mute,.timeline-modes{padding:0}
+}
+.timeline-edit-controls{width:min(540px,calc(100vw - 24px))}
+.timeline-inspector-tabs{display:flex;align-items:center;gap:4px;flex:1 0 100%;min-width:0}
+.timeline-inspector-tabs .btn{font-size:12px;padding:5px 10px;border-color:transparent;background:transparent}
+.timeline-inspector-tabs .btn[aria-pressed=true]{color:var(--accent);background:var(--accent-fill);font-weight:600}
+.timeline-inspector-tabs .timeline-inspector-close{margin-left:auto;border-color:var(--hairline)}
+.timeline-edit-controls fieldset[hidden]{display:none!important}
+@media(max-width:767px){.timeline-edit-controls{width:calc(100vw - 16px)}}

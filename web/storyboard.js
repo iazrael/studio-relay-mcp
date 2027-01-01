@@ -1045,7 +1045,7 @@ function undoBlocker() {
 
 // ── 渲染 ──────────────────────────────────────────────────
 function canExportNow() {return MODE==='real' && !!state.disk.revision && !state.saving && !readOnlyNow() && !state.lastConflict && !needPersist() && !formDirty();}
-function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow();}
+function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow() || b.dataset.timelineBlocked==='true';}
 function updateTimelineView() {
   const shots=state.session.doc.shots.map((shot,i)=>({...shot,key:rowKeyOf(shot,i)}));
   timeline.update(shots,state.selectedKey,{edits:state.session.doc.timeline,editable:!state.saving && !readOnlyNow() && !state.lastConflict, canExport:canExportNow()});

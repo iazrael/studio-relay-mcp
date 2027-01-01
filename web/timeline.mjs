@@ -2,7 +2,13 @@ import {buildTimeline,validateTimelineEdits} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles} from './timeline-editor.mjs';
 export {buildTimeline};
 export function createTimeline(root, {select,onEdit,onExport}) {
-  let editHost={}, editorOpen=false;
+  let editHost={}, editorOpen=false, editorSection='clip';
+  // The editing inspector floats above the timeline so its controls never
+  // consume the scroller's track area; anchor it to the actual viewport.
+  const anchorInspector=()=>root.style.setProperty('--inspector-bottom',Math.max(0,window.innerHeight-root.getBoundingClientRect().top)+'px');
+  new ResizeObserver(anchorInspector).observe(root);
+  window.addEventListener('resize',anchorInspector);
+  const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
@@ -298,10 +304,11 @@ export function createTimeline(root, {select,onEdit,onExport}) {
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
-      const ed=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
+      const {editor:ed,exportArea}=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
         edits:editHost.edits??{},captions:projection.captions??[],shots:current,editable:Boolean(editHost.editable&&onEdit),
-        canExport:Boolean(editHost.canExport&&!m.exportBlock),onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
-      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected)editorOpen=ed.open;};root.append(ed);
+        canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
+      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
+      const inspector=node('div','timeline-inspector');inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
     const tracks = node('div','timeline-tracks');
     const rail = node('div','timeline-rail');
@@ -364,14 +371,14 @@ export function createTimeline(root, {select,onEdit,onExport}) {
         const asset = kind === 'picture' && item.source ? assets.get(`制作/${item.source}`) : null;
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
-        clip.append(node('span', '', kind === 'picture' ? `${item.id || '缺编号'} · ${item.end-item.start}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        clip.append(node('span', '', kind === 'picture' ? `${item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
           attachTrimHandles(clip,item,{scale,pause,getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
             commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
             onError:message=>{error=message;render();}});
         }
         if (kind === 'picture' && item.key === selected) clip.setAttribute('aria-current', 'true');
-        clip.title = `${name} ${item.start}–${item.end} 秒`; row.append(clip);
+        clip.title = `${name} ${shortTime(item.start)}–${shortTime(item.end)} 秒`; row.append(clip);
       }
       if (kind === 'picture' && lanes.length > 1) row.style.height = label.style.height = `${4 + lanes.length * 48}px`;
       canvas.append(row);
@@ -499,7 +506,7 @@ function createPlayer({onBlocked} = {}) {
   const notify = typeof onBlocked === 'function' ? onBlocked : () => {};
   const DRIFT = 0.1, STALL_MS = 4000;
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-  const fmt = value => String(Number(value));
+  const fmt = value => String(Number(value.toFixed(2)));
   const segKey = s => `${s.key ?? ''}|${s.source ?? ''}|${s.start}`;
   const assetOf = (seg, assets) => seg.source && assets instanceof Map ? assets.get(`制作/${seg.source}`) ?? null : null;
 
@@ -524,11 +531,15 @@ function createPlayer({onBlocked} = {}) {
   let captionY=null, sizing=null, observedMedia=null;
   function alignCaption(){
     if(!view)return;
-    if(!Number.isFinite(captionY)||!media?.el){view.caption.style.removeProperty('bottom');return;}
+    if(!media?.el){for(const prop of ['bottom','left','right'])view.caption.style.removeProperty(prop);return;}
     const frame=media.el.getBoundingClientRect(), pane=view.root.getBoundingClientRect();
     // ASS coordinates use the composed 1080x1920 film, not the whole monitor panel.
-    const h=Math.min(frame.height,frame.width*16/9);
-    view.caption.style.bottom=Math.max(0,pane.bottom-frame.top-(frame.height-h)/2-h*captionY/1920)+'px';
+    const h=Math.min(frame.height,frame.width*16/9),w=h*9/16;
+    const inset=Math.max(0,(frame.width-w)/2);
+    view.caption.style.left=Math.max(4,frame.left-pane.left+inset+4)+'px';
+    view.caption.style.right=Math.max(4,pane.right-frame.right+inset+4)+'px';
+    const bottom=pane.bottom-frame.top-(frame.height-h)/2-h;
+    view.caption.style.bottom=Math.max(0,bottom+(Number.isFinite(captionY)?h*(1-captionY/1920):10))+'px';
   }
   function ensureDom() {
     if (view?.root?.isConnected) return view;

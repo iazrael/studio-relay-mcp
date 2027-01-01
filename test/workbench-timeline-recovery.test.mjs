@@ -358,3 +358,38 @@ test('连播验收：配乐仍在载入时收起，再展开保留配音尾段�
   await page.click('#timeline-open');
   assert.equal(await ruler.getAttribute('aria-valuenow'),'14');
 });
+
+test('手机剪辑检查器不挡时间轴轨道，切换工具且未保存不可导出', async t => {
+  const {page,url,writes} = await fixture(t,{mobile:true}); await open(page,url);
+  await page.locator('#shot-list button').nth(1).click();
+  await showTimeline(page);
+  await page.getByRole('button',{name:'草稿预排',exact:true}).click();
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.locator('.timeline-bgm .timeline-clip').waitFor();
+  const exportButton = page.getByRole('button',{name:'导出已保存草稿'});
+  assert.equal(await exportButton.isDisabled(),true);
+  const track = page.locator('.timeline-scroll');
+  const initial = await track.boundingBox();
+  await page.locator('.timeline-editor summary').click();
+  const panel = page.locator('.timeline-edit-controls');
+  await panel.waitFor();
+  const opened = await track.boundingBox(), inspector = await panel.boundingBox();
+  assert.equal(opened.height,initial.height,'展开检查器应保持全部轨道可用空间');
+  assert.ok(opened.height >= 128,'手机至少能同时查看画面、字幕和部分配音');
+  assert.ok(inspector.y + inspector.height <= opened.y);
+  assert.equal(await exportButton.isVisible(),true);
+  await panel.getByRole('button',{name:'字幕',exact:true}).click();
+  assert.equal(await panel.getByLabel('字幕文本').isVisible(),true);
+  await panel.getByRole('button',{name:'声音',exact:true}).click();
+  assert.equal(await panel.getByLabel('延后（秒）').isVisible(),true);
+  await panel.getByRole('button',{name:'片段',exact:true}).click();
+  await panel.getByLabel('出点',{exact:true}).fill('3.4');
+  await panel.getByRole('button',{name:'应用入出点'}).click();
+  assert.equal(await exportButton.isDisabled(),true);
+  assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).textContent(),/ · 3\.4秒/);
+  assert.equal(await panel.getByLabel('出点',{exact:true}).inputValue(),'3.4');
+  await panel.getByRole('button',{name:'完成',exact:true}).click();
+  assert.equal(await panel.isVisible(),false);
+  assert.equal(await exportButton.isVisible(),true);
+  assert.deepEqual(writes,[]);
+});
