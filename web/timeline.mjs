@@ -346,8 +346,13 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
       const inspector=node('div','timeline-inspector');
-      if(onRenderJobs){const open=button(m.unbound?.length?'成片记录':'导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');if(!m.exportBlock&&!error)open.classList.add('btn--primary');else open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph=m.unbound?.length?'clock':'export';exportArea.append(open);}
-      if(editHost.edits?.authored && editHost.dirty && editHost.editable && project?.save){const save=button('保存草稿',project.save);save.dataset.glyph='save';save.classList.add('timeline-save-draft');exportArea.prepend(save);}
+      if(onRenderJobs){
+        const blocked=Boolean(m.exportBlock||error||m.unbound?.length);
+        const mayExport=()=>!blocked&&(project?.canExport?.()??editHost.canExport);
+        const open=button(m.unbound?.length?'成片记录':'导出成片',()=>openRenderJobs(onRenderJobs,mayExport()));
+        open.classList.add('timeline-render-open');open.classList.toggle('btn--primary',mayExport());open.dataset.timelineBlocked=String(blocked);
+        if(!mayExport())open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph=m.unbound?.length?'clock':'export';exportArea.append(open);
+      }
       inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
     const tracks = node('div','timeline-tracks');

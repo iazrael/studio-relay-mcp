@@ -452,8 +452,7 @@ body.sb-page .topbar__note { margin-left: auto; }
 .sb-field { gap: 6px; }
 .sb-field textarea,.sb-field input { font-size: 14px; line-height: 1.5; background: var(--raised); border-color: var(--line-strong); }
 .sb-field textarea:focus,.sb-field input:focus { background: var(--surface); }
-#editor > .sb-actions { position: sticky; bottom: 0; z-index: 1; background: var(--surface); padding-block: 8px; }
-#save { flex: 1; }
+
 .sb-list__head { align-items: center; padding: 0 16px; min-height: 52px; }
 .sb-shots { gap: 4px; }
 .sb-shot { position: relative; align-items: center; gap: 12px; border-color: transparent; transition: background-color var(--ui-hover), transform var(--ui-press); }
@@ -643,8 +642,8 @@ body.sb-page .topbar__note { margin-left: auto; }
  .planning-footer{padding-bottom:calc(12px + env(safe-area-inset-bottom))}
  .planning-dialog :is(input,textarea,select){font-size:16px}
 }
-.sb-plan-save:has(> :not([hidden])){padding:0 16px 8px}
-.sb-plan-save .btn{width:100%;min-height:44px}
+.sb-prepare-next:has(> :not([hidden])){padding:0 16px 8px}
+.sb-prepare-next .btn{width:100%;min-height:44px}
 .planning-shot{padding:0;gap:0}
 .planning-card-summary{display:grid;grid-template-columns:1fr auto;gap:3px 8px;align-items:center;padding:10px 12px;cursor:pointer;list-style:none}
 .planning-card-summary::-webkit-details-marker{display:none}
@@ -683,3 +682,44 @@ body.sb-page .topbar__note { margin-left: auto; }
  body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))) .sb-workspace:has(#shot-review:not([hidden]) details.sb-review[open])>.sb-monitor{display:none}
 }
 .sb-monitor #media.sb-media--planning{background:var(--raised);color:var(--text-3)}
+
+/* One document-level save; the editor remains a normal form and all three
+   work surfaces share this fixed command bar. Context actions stay on the shot. */
+.sb-shot-actions{align-items:center;justify-content:space-between;margin-bottom:8px}
+.sb-shot-actions .btn,.sb-order__btns .btn{min-width:0;min-height:44px;white-space:nowrap}
+.sb-statusbar{display:grid;grid-template-columns:auto minmax(116px,auto) minmax(0,1fr) auto auto;align-items:center;gap:8px;overflow:visible;max-height:none}
+.sb-state-summary{min-width:0;display:grid;gap:1px;justify-items:start}
+.sb-state-summary .sb-dirty{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0}
+.sb-state-summary .sb-rev{font-size:11px;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.sb-feedback{min-width:0;max-width:100%;overflow:hidden}
+.sb-feedback .sb-status{min-width:0;max-width:100%;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:1.35}
+.sb-feedback .sb-status.is-error{white-space:normal;max-height:2.7em;overflow:auto;overflow-wrap:anywhere}
+.sb-statusbar #save,.sb-statusbar #undo,.sb-statusbar #reread{min-height:44px;white-space:nowrap}
+.sb-statusbar #save{grid-column:5;min-width:96px;justify-content:center}
+.sb-statusbar #save:disabled{background:var(--well);color:var(--text-3);border-color:var(--hairline)}
+.sb-statusbar #reread{grid-column:4}
+.sb-page[data-normal-write="true"] #top-note{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;margin:0;white-space:nowrap}
+@media(max-width:767px){
+ .sb-page[data-normal-write="true"] .sb-banner--info{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;margin:0}
+ .sb-statusbar{grid-template-columns:44px minmax(0,1fr) auto;grid-template-rows:minmax(22px,auto) minmax(16px,auto);align-items:center;gap:1px 6px;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+ .sb-statusbar:has(#reread:not([hidden])){grid-template-columns:44px minmax(0,1fr) 44px auto}
+ .sb-statusbar #undo,.sb-statusbar #reread,.sb-statusbar #save{grid-row:1/3;min-height:44px}
+ .sb-statusbar #undo{grid-column:1;width:44px;padding:0;justify-content:center}
+ .sb-statusbar #undo span,.sb-statusbar #reread span{display:none}
+ .sb-statusbar #reread{grid-column:3;width:44px;padding:0;justify-content:center}
+ .sb-statusbar #save{grid-column:3;min-width:86px;padding-inline:7px}
+ .sb-statusbar:has(#reread:not([hidden])) #save{grid-column:4}
+ .sb-state-summary{grid-row:1;grid-column:2;align-self:end;min-width:0}
+ .sb-state-summary .sb-dirty{font-size:12px;padding:2px 6px}
+ .sb-feedback{grid-row:2;grid-column:2;align-self:start}
+ .sb-feedback .sb-status{font-size:11px}
+ /* Timeline mode retains the editing mirror rather than a redundant last-action
+    line; error/status remains live with the same global save and recovery. */
+ .sb-page:has(.timeline:not([hidden])) .sb-state-summary{grid-row:1/3;align-self:center}
+ .sb-page:has(.timeline:not([hidden])) .sb-statusbar:not(:has(.sb-status.is-error)) .sb-feedback{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+ .sb-statusbar:has(.sb-status.is-error) .sb-feedback{grid-column:1/-1;grid-row:3;max-height:40px}
+ .sb-statusbar:has(.sb-status.is-error) .sb-state-summary{grid-row:1/3;align-self:center}
+ /* The alert banner already owns the detailed conflict text; no second long
+    copy below the controls, though the live status remains available. */
+ .sb-page:has(.sb-banner--danger:not([hidden])) .sb-feedback .sb-status.is-error{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-height:1.35em}
+}

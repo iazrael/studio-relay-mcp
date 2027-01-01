@@ -1,7 +1,7 @@
 // 分镜建议面板。真实模式由工作台服务端配置，演示页复用同一套校验。
 // 三条建议带差异展示。「带入编辑区」是显式操作：先重核建议仍 ready（服务端按磁盘最新
 // 镜头重算版本，变化/加锁即 stale），再核对选中镜头、锁与表单脏输入，最后经分镜编辑器
-// 的命令通道（applyCommand）写入内存会话——可撤回、不落盘；保存仍靠编辑器「保存修改」
+// 的命令通道（applyCommand）写入内存会话——可撤回、不落盘；保存仍靠编辑器「保存草稿」
 // 手动 PUT。旧回复不能覆盖新编辑：每条差异的 before 与当前会话值不一致即拒绝。
 const $ = id => document.getElementById(id);
 const FIELD_LABELS = { prompt: '提示词', narration: '旁白' };
@@ -291,8 +291,8 @@ export async function initAiPanel(bridge, projectDir, live = false) {
       }
       const result = await bridge.applySuggestionFields(sentShotId, suggestion.diff.map(diff => ({ field: diff.field, before: diff.before, value: diff.after })));
       if (result.ok) {
-        panelMessage(`已把建议 ${marked.itemId} 带入编辑区（仅内存，未保存）。请核对后手动「保存修改」落盘，或用状态栏撤回。`);
-        bridge.announce(`AI 建议 ${marked.itemId} 已带入分镜 ${sentShotId}（未保存，点「保存修改」落盘）。`);
+        panelMessage(`已把建议 ${marked.itemId} 带入编辑区（仅内存，未保存）。请核对后手动「保存草稿」落盘，或用状态栏撤回。`);
+        bridge.announce(`AI 建议 ${marked.itemId} 已带入分镜 ${sentShotId}（未保存，点「保存草稿」落盘）。`);
       } else panelMessage(`带入被拒绝：${result.error}`);
     } catch { if (current(ticket, id)) panelMessage('连接中断，无法核对建议；未带入，请重新核对状态。'); }
   };

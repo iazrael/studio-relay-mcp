@@ -33,12 +33,19 @@ function wav(){
   for(let i=8000;i<samples;i++)b[44+i]=128+Math.round(100*Math.sin(i*2*Math.PI*250/8000));return b;
 }
 test('320px：从空项目写字幕和旁白，不消费 TTS；重载草稿可再编辑',async t=>{
-  const page=await fixture(t),writes=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/narrations'))writes.push(r.url());});
+  const page=await fixture(t),writes=[],saves=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/narrations'))writes.push(r.url());if(r.method()==='PUT'&&r.url().includes('/storyboard-draft'))saves.push(r.url());});
   await add(page,'字幕');await sheet(page).getByLabel('字幕文本').fill('开场');await sheet(page).getByLabel('位置').selectOption('top');await apply(page);
   await page.locator('.timeline-captions [data-authored-id]').waitFor();
   await add(page,'旁白');await sheet(page).getByText('旁白文稿与生成').click();await sheet(page).getByLabel('旁白文稿',{exact:true}).fill('欢迎来到制作台。');await button(sheet(page),'带入草稿').click();await sheet(page).waitFor({state:'hidden'});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
-  await button(page,'保存草稿').click();await button(page,'保存草稿').waitFor({state:'hidden'});
+  const save=button(page,'保存草稿');
+  assert.match(await page.locator('#dirty').textContent(),/尚未保存/);
+  await page.setViewportSize({width:1440,height:900});
+  assert.equal(await save.count(),1);
+  await page.setViewportSize({width:320,height:780});
+  assert.equal(await save.getAttribute('id'),'save');assert.equal(await save.isVisible(),true);
+  await save.click();await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
+  assert.equal(saves.length,1);assert.equal(await save.isVisible(),true);
   await page.reload();await page.locator('.timeline-captions [data-authored-id]').click();
   assert.equal(await sheet(page).getByLabel('字幕文本').inputValue(),'开场');assert.equal(await sheet(page).getByLabel('位置').inputValue(),'top');
   await button(sheet(page),'关闭').click();await add(page,'旁白');await sheet(page).getByText('旁白文稿与生成').click();

@@ -23,7 +23,13 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   const open=async()=>{await p.locator('#plan-shots').click();const d=p.locator('#planning-dialog');await d.waitFor();await d.getByText('粘贴多行剧本',{exact:true}).click();await d.locator('#planning-text').fill('4｜欢迎｜晨雾\n4｜进去｜近景\n4｜再见｜远景');await btn(d,'读取到分镜').click();await snap('script-cards');await btn(d,'预览分镜').click();await snap('preview-confirm');assert.match(await d.innerText(),/3 个镜头/);assert.match(await d.innerText(),/12 秒/);assert.equal(await p.locator('#shot-list button[data-id]').count(),0);await btn(d,'加入草稿').click();};
   await open();assert.equal(await p.locator('#shot-list button[data-id]').count(),3);await p.locator('#undo').click();assert.equal(await p.locator('#shot-list button[data-id]').count(),0);
   if(await p.locator('#back-to-list').isVisible())await p.locator('#back-to-list').click();await open();
-  await snap('planned-list');await p.locator('#save-plan').click();await p.waitForFunction(()=>document.body.textContent.includes('已落盘版本 1'));
+  await p.setViewportSize({width:1440,height:900});
+  const saveControl=p.getByRole('button',{name:/^保存(草稿|修改)$/});
+  assert.equal(await saveControl.count(),1,'桌面同时只存在一个草稿保存入口');
+  assert.equal(await saveControl.getAttribute('id'),'save');
+  await snap('desktop-planned');
+  await p.setViewportSize({width:393,height:852});
+  await snap('planned-list');await saveControl.click();await p.waitForFunction(()=>document.body.textContent.includes('已落盘版本 1'));
   await p.reload();await p.getByText('3 个镜头',{exact:true}).first().waitFor();assert.equal(await p.locator('#shot-list .sb-shot:has-text("待准备")').count(),3);
   await btn(p,'准备画面').click();await p.locator('#bind-source-dialog').waitFor();
   assert.equal(await p.locator('#plan-shots').evaluate(b=>b.classList.contains('btn--primary')),false);

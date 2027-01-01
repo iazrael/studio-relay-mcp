@@ -49,7 +49,7 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   await page.reload();await page.locator('.sb-shot').first().click();await page.locator('#shot-generation summary').click();await page.getByText('历史候选 · 原版本 1，不代表当前输入').waitFor();await page.getByRole('button',{name:'收录为候选',exact:true}).click();await page.getByText('已收录候选',{exact:true}).waitFor();
   const after=await get(draft),take=after.storyboard.candidates.find(c=>c.id===preview.requestId);assert.equal(take.sha256,hash(bytes));assert.equal(take.shotId,'s1');assert.equal(take.generationRevision,1);assert.equal(after.draft.shots[0].adoptedCandidate,undefined);
   assert.deepEqual(await readFile(join(dir,'project.json')),original);assert.deepEqual(await readFile(join(dir,'assets/frame.jpg')),jpg);
-  await page.locator('#versions summary').click();await page.locator('.sb-version').filter({hasText:preview.requestId}).getByRole('button',{name:'采用此版本'}).click();await page.getByRole('button',{name:'保存修改'}).click();
+  await page.locator('#versions summary').click();await page.locator('.sb-version').filter({hasText:preview.requestId}).getByRole('button',{name:'采用此版本'}).click();await page.getByRole('button',{name:'保存草稿'}).click();
   await page.waitForFunction(()=>document.querySelector('#dirty')?.textContent.includes('已落盘版本 4'));const saved=await get(draft);assert.equal(saved.draft.shots[0].adoptedCandidate.id,preview.requestId);assert.equal(saved.version,4);assert.equal(saved.draft.shots[0].prompt,'当前新输入，不被旧生成结果覆盖');assert.equal(saved.draft.shots[1].narration,'其他镜头修改后保存');assert.equal(submits,1);
   if(process.env.RELAY_GENERATION_CAPTURE)await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'candidate-adopted.png')});
 });

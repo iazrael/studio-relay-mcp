@@ -65,8 +65,9 @@ async function uiResponse(path,click,method='POST'){
 }
 const readDraft=async()=>{const got=await get(apiBase+'/storyboard-draft');assert.equal(got.status,200);return got.body;};
 async function save(){
- const control=page.locator('#save-plan');
- const saved=await uiResponse(apiBase+'/storyboard-draft',()=>((control.isVisible()).then(visible=>visible?control:page.locator('#save')).then(c=>c.click())),'PUT');
+ const control=page.getByRole('button',{name:'保存草稿',exact:true});
+ assert.equal(await control.count(),1);assert.equal(await control.getAttribute('id'),'save');assert.ok(await control.isVisible());
+ const saved=await uiResponse(apiBase+'/storyboard-draft',()=>control.click(),'PUT');
  revision=saved.body.version;return saved.body.draft;
 }
 async function openEditor(){
@@ -206,7 +207,7 @@ try{
   assert.deepEqual(d.shots.map(s=>s.duration),[4,4,4]);assert.ok(d.shots.every(s=>s.draftAdded&&s.source===null));
   await page.reload();await page.locator('#shot-list button[data-id]').first().waitFor();assert.deepEqual((await readDraft()).draft.shots.map(s=>s.id),shots);
   let saved=await cleanRead();assert.equal(saved.readiness.revision,revision);assert.equal(saved.readiness.counts.prepare,3);
-  await backToShots();await matrix('planned-shots','#plan-shots,#add-shot,#save-plan,#bind-source,#production-readiness button');
+  await backToShots();await matrix('planned-shots','#plan-shots,#add-shot,#prepare-next,#save,#bind-source,#production-readiness button');
   await openTimeline();assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'12');
   assert.ok(await page.locator('.timeline-play').isDisabled());
   assert.equal(await page.getByRole('button',{name:'导出成片',exact:true}).count(),0,'missing picture must not offer export action');
