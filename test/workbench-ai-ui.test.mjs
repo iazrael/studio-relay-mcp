@@ -176,26 +176,81 @@ test('发送断线结果不明时清空确认并阻止新请求', async t => {
 
 
 test('新单不继承偏好，也不被旧单迟到的刷新覆盖', async t => {
-  const demo = createDemo(); await demo.start(); t.after(() => demo.close());
-  const browser = await chromium.launch(); t.after(() => browser.close());
-  const page = await browser.newPage();
+  const demo = createDemo(); await demo.start();
+  let browser;
+  t.after(async()=>{await browser?.close();await demo.close();});
+  browser = await chromium.launch();
+  const page = await browser.newPage();page.setDefaultTimeout(10000);
+  // Mark the held GET only after its JSON has been read and the application's
+  // response microtasks have run. This avoids asserting before the late
+  // response is actually consumed.
+  await page.addInitScript(()=>{
+    const json=Response.prototype.json;
+    Response.prototype.json=async function(...args){
+      const value=await json.apply(this,args);
+      if(this.headers.get('x-test-late-refresh')==='1')
+        setTimeout(()=>{window.lateRefreshRead=value.id;},0);
+      return value;
+    };
+  });
   await page.goto(`http://127.0.0.1:${demo.server.address().port}/ai.html`);
-  await page.fill('#intent', '调整镜头'); await page.click('#prepare'); await page.check('#confirmed'); await page.click('#send');
+  const waitSubmit=()=>page.waitForResponse(r=>new URL(r.url()).pathname==='/api/ai/suggestions'&&r.request().method()==='POST');
+  await page.fill('#intent', '调整镜头'); await page.click('#prepare'); await page.check('#confirmed');
+  const oldSent=waitSubmit();await page.click('#send');const oldJob=await(await oldSent).json();
   await page.waitForSelector('.suggestion:nth-child(3)');
   await page.locator('.suggestion button').first().click();
   await page.waitForFunction(() => document.querySelector('.suggestion button')?.getAttribute('aria-pressed') === 'true');
-  let release, captured; const held = new Promise(resolve => { release = resolve; });
-  const seen = new Promise(resolve => { captured = resolve; }); let intercepted = false;
-  await page.route('**/api/ai/suggestions/*', async route => {
-    if (!intercepted && route.request().method() === 'GET') { intercepted = true; const response = await route.fetch(); captured(); await held; await route.fulfill({response}); }
-    else await route.continue();
+
+  let release,captured,timer;
+  const held=new Promise(resolve=>{release=resolve;});
+  const seen=new Promise(resolve=>{captured=resolve;});
+  let intercepted=false;
+  await page.route('**/api/ai/suggestions/*',async route=>{
+    if(intercepted||route.request().method()!=='GET'||!new URL(route.request().url()).pathname.endsWith('/'+oldJob.id))return route.continue();
+    intercepted=true;
+    try{
+      const response=await route.fetch({timeout:5000});
+      captured({snapshot:await response.json()});
+      await held;
+      await route.fulfill({response,headers:{...response.headers(),'x-test-late-refresh':'1'}});
+    }catch(error){
+      captured({error});
+      await route.abort().catch(()=>{});
+    }
   });
-  await page.click('#refresh'); await seen;
-  await page.click('#prepare'); await page.check('#confirmed'); await page.click('#send');
-  await page.waitForFunction(() => document.querySelector('#status').textContent.includes('模拟处理中'));
-  release(); await page.waitForSelector('.suggestion:nth-child(3)');
-  assert.equal(await page.locator('.suggestion button[aria-pressed="true"]').count(), 0);
-  assert.equal(demo.upstream.calls.submit.length, 2);
+  try{
+    await page.click('#refresh');
+    const read=await Promise.race([seen,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('旧单刷新未进入延迟闸门')),10000);})]);
+    clearTimeout(timer);
+    assert.ifError(read.error);assert.equal(read.snapshot.id,oldJob.id);assert.equal(read.snapshot.state,'ready');
+
+    // Deterministically reproduce a fast second run: it finishes before the
+    // submit response reaches the browser, so “模拟处理中” need never appear.
+    const submit=demo.upstream.submit;
+    demo.upstream.submit=async input=>{
+      const ref=await submit(input);
+      demo.upstream.runs.find(run=>run.runId===ref.runId).finish([1,2,3].map(i=>({
+        id:String(i),reason:'第二单专属',generationCount:1,changes:{prompt:'第二单新镜头 '+i}
+      })));
+      return ref;
+    };
+    await page.click('#prepare');await page.check('#confirmed');
+    const newSent=waitSubmit();await page.click('#send');const newJob=await(await newSent).json();
+    assert.notEqual(newJob.id,oldJob.id);
+    await page.waitForFunction(()=>[...document.querySelectorAll('.suggestion strong')].filter(n=>n.textContent.includes('第二单专属')).length===3);
+    assert.equal(await page.locator('.suggestion button[aria-pressed="true"]').count(),0);
+    release();
+    await page.waitForFunction(id=>window.lateRefreshRead===id,oldJob.id);
+    // The late old ready payload actually arrived. The second job's distinct
+    // content and unselected state must survive it.
+    assert.equal(await page.locator('.suggestion').count(),3);
+    assert.equal(await page.locator('.suggestion strong').filter({hasText:'第二单专属'}).count(),3);
+    assert.equal(await page.locator('.suggestion button[aria-pressed="true"]').count(),0);
+    assert.equal(demo.upstream.calls.submit.length,2);
+  }finally{
+    clearTimeout(timer);release();
+    await page.unrouteAll({behavior:'wait'});
+  }
 });
 
 test('旧单后新请求明确过期，刷新不会回到旧单', async t => {
