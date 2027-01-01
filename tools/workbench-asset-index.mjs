@@ -50,4 +50,3 @@ export async function scanAssets(rootReal, issue, {sourceAudioOnly=false}={}) {
     return { id, name: file.name, path: file.path, kind: file.kind, bytes: file.bytes, url: `/media/${id}` };
   });
 }
-

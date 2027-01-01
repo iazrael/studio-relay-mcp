@@ -63,8 +63,12 @@ function authoredTracks(raw) {
 // Both players and the exporter consume this same projection. The catalog is supplied
 // by the server, never reconstructed from an opaque ID sent by the editor.
 export function resolveAuthoredTracks(authored,assets=[]) {
-  const catalog=new Map(Array.from(assets instanceof Map?assets.values():assets).filter(a=>a.kind==='audio'&&a.path?.startsWith('制作/assets/')).map(a=>[a.id,a]));
-  const clips=(authored?.audioClips??[]).map(c=>{
+  const items=authored?.audioClips??[];
+  const catalog=new Map();
+  if(items.length)for(const a of assets instanceof Map?assets.values():assets){
+    if(a.kind==='audio'&&a.path?.startsWith('制作/assets/'))catalog.set(a.id,a);
+  }
+  const clips=items.map(c=>{
     const asset=catalog.get(c.assetId);
     return {...c,end:sec(c.start+c.sourceOut-c.sourceIn),url:asset?.url,source:asset?.path.slice('制作/'.length),text:asset?.name??'缺少音频素材'};
   });
