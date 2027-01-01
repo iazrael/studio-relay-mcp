@@ -655,3 +655,42 @@ input { accent-color: var(--accent); }
   .preview__bar::before { content: "素材预览"; font-size: 16px; font-weight: 600; }
   .preview__bar > * { display: none; }
 }
+
+/* Project overview belongs to the selected project, not the global library. */
+.project-overview:not([hidden]) {
+  display: flex; align-items: center; gap: 16px; padding: 10px 16px 14px;
+  background: var(--surface); flex: none;
+}
+.project-cover {
+  position: relative; flex: 0 0 96px; aspect-ratio: 16/10; border-radius: 8px;
+  overflow: hidden; display: grid; place-items: center; background: #20334d; color: #b8d1ef;
+}
+.project-cover > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.project-overview__body { min-width: 0; }
+.project-stage { font-size: 13px; color: var(--accent); font-weight: 650; }
+.project-next { color: var(--text-2); font-size: 13px; margin: 2px 0; overflow-wrap: anywhere; }
+.project-actions, .asset-tabs:not([hidden]) { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.project-action { color: var(--accent); font-size: 13px; font-weight: 600; text-underline-offset: 3px;
+  display: inline-flex; align-items: center; min-height: 32px; }
+.asset-tabs { background: var(--surface); padding: 0 16px; border-bottom: 1px solid var(--hairline); }
+.asset-tabs button { cursor: pointer; appearance: none; background: none; border: 0;
+  border-bottom: 2px solid transparent; padding: 8px 4px; font: inherit; font-size: 14px; color: var(--text-2); }
+.asset-tabs button[aria-pressed=true] { color: var(--accent); font-weight: 650; border-color: var(--accent); }
+.card__duration { position: absolute; right: 6px; bottom: 6px; padding: 2px 5px;
+  border-radius: 4px; color: white; background: #111b2dd9; font: 11px var(--font-mono); }
+.preview .media-stage:has(>video), .preview .media-stage:has(>img) { background: #17263a; }
+@media (max-width: 767px) {
+  .project-overview:not([hidden]) { padding: 8px 12px; gap: 12px; }
+  .project-cover { flex-basis: 64px; }
+  .project-action, .asset-tabs button, .library__back { min-height: 44px; }
+  .project-actions { gap: 16px; }
+}
+@media (max-width: 410px) {
+  body[data-view] .topbar__title::before { display: none; }
+  body[data-view] .topbar a .icon { display: none; }
+}
+.project-actions { gap: 8px; margin-top: 6px; }
+.project-action { padding-inline: 10px; border-radius: 6px; text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--line-strong); }
+.project-action:first-child { color: var(--accent-ink); background: var(--accent); box-shadow: none; }
+.project-action:hover { filter: brightness(.94); }

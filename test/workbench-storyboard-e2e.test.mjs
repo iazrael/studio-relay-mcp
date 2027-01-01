@@ -633,9 +633,13 @@ test('手机逐层返回：列表→详情→返回→返回素材库，无横�
     await page.click('#back-to-list');
     assert.equal(await page.locator('.sb-list').isVisible(), true);
 
-    // 返回素材库：还原 ?project= 的当期选中
+    // 从分镜直接返回该期素材；项目选择器留在上一级，切换入口可达。
     await page.click('#back-to-library');
-    await page.waitForSelector('.project-item');
+    await page.waitForSelector('#current-project');
+    await page.click('#back-to-projects');
+    const activeProject = page.locator('.project-item[aria-current="true"]');
+    assert.equal(await activeProject.getAttribute('data-id'), '第10期-联调牧场');
+    await activeProject.click();
     assert.match(await page.locator('#current-project').innerText(), /第10期-联调牧场/);
     assert.equal(await page.locator('#storyboard-link').isHidden(), false);
     await shotPath(page, 'mobile-index.png');
