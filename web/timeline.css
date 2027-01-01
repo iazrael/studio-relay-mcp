@@ -373,3 +373,4 @@
 .timeline-preview.timeline-preview--planned{background:var(--raised);border:1px dashed var(--line-strong)}
 .timeline-preview--planned .timeline-preview-note{color:var(--text-3)}
 .timeline-preview--planned .timeline-preview-label{color:var(--text-2)}
+.timeline-render-open.btn:not(.btn--primary){background:var(--raised);border-color:var(--line-strong);color:var(--text-2)}

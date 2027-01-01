@@ -28,6 +28,11 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   await p.locator('#timeline-open').click();await p.getByRole('button',{name:'草稿预排',exact:true}).click();
   assert.equal(await p.locator('.timeline-play').isDisabled(),true);assert.match(await p.locator('.timeline-note--alert').innerText(),/未绑定画面/);
   assert.equal(await p.locator('.timeline-picture .timeline-clip').count(),3);await snap('timeline-blocked');
+  assert.equal(await p.getByRole('button',{name:'导出成片',exact:true}).count(),0);
+  await p.getByRole('button',{name:'成片记录',exact:true}).click();
+  const jobs=p.locator('#timeline-render-jobs');assert.equal(await jobs.getByRole('button',{name:'预检',exact:true}).isDisabled(),true);
+  assert.equal(await jobs.getByRole('button',{name:'开始本地导出',exact:true}).isDisabled(),true);
+  await jobs.getByRole('button',{name:'关闭',exact:true}).click();
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await btn(p,'收起').click();
   const file=fileURLToPath(new URL('../examples/demo/jiangnan-portrait.jpg',import.meta.url));

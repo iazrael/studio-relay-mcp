@@ -346,7 +346,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
       const inspector=node('div','timeline-inspector');
-      if(onRenderJobs){const open=button('导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');if(!m.exportBlock&&!error)open.classList.add('btn--primary');else open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph='export';exportArea.append(open);}
+      if(onRenderJobs){const open=button(m.unbound?.length?'成片记录':'导出成片',()=>openRenderJobs(onRenderJobs,Boolean(editHost.canExport&&!m.exportBlock&&!error)));open.classList.add('timeline-render-open');if(!m.exportBlock&&!error)open.classList.add('btn--primary');else open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph=m.unbound?.length?'clock':'export';exportArea.append(open);}
       if(editHost.edits?.authored && editHost.dirty && editHost.editable && project?.save){const save=button('保存草稿',project.save);save.dataset.glyph='save';save.classList.add('timeline-save-draft');exportArea.prepend(save);}
       inspector.append(ed,exportArea);root.append(inspector);anchorInspector();
     }
@@ -921,6 +921,7 @@ function createPlayer({onBlocked} = {}) {
     const plannedMissing=Boolean(missingSeg&&seg?.draftAdded&&!seg.source);
     if (blocked) parts.push(blockedMsg);
     else if (decodeBroken && media) parts.push(`${media.shotId} 无法解码`);
+    else if (plannedMissing) parts.push('待准备 · 绑定画面后预览');
     else if (missingSeg) parts.push(`${missingSeg} 缺少素材`);
     else if (!seg && !beyond) parts.push('此处无画面');
     if (stalled && playing && !blocked) parts.push('加载中…');
