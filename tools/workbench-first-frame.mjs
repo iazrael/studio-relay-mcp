@@ -69,7 +69,7 @@ export async function firstFramePin(dir,projectId,source,shotId){
   if(!r||(shotId!==undefined&&r.input.shotId!==shotId))return null;
   const p=await receipt(dir,r);
   if(!p||p.format!==m[2]||(await lstat(join(dir,source)).catch(()=>null))?.size!==p.bytes||await candidateMediaHash(dir,source)!==p.sha256)return null;
-  return p;
+  return {...p,shotId:r.input.shotId};
 }
 async function sourceFingerprint(dir,projectId,shotId,source){
   if(source===null)return null;
@@ -92,14 +92,14 @@ export async function canBindFirstFrame(dir,projectId,source,prior,nextShot){
   for(const ref of r.input.references)if(await candidateMediaHash(dir,ref.source)!==ref.sha256)return false;
   return true;
 }
-function assetOf(projectId,p){
+function assetOf(projectId,p,shotId){
   const name=p.requestId+'.'+p.format,source='assets/'+name,path='制作/'+source,id=encodeId(projectId+'/'+path);
-  return {id,url:'/media/'+id,name,kind:'image',source,path,sha256:p.sha256,bytes:p.bytes,width:p.width,height:p.height};
+  return {id,url:'/media/'+id,name,kind:'image',source,path,sha256:p.sha256,bytes:p.bytes,width:p.width,height:p.height,firstFrame:{shotId,requestId:p.requestId}};
 }
 async function status(dir,r,queue,snapshot){
   let state='unverified',collect=false,canAbandon=false,asset=null;
   const p=await receipt(dir,r);
-  if(p&&await firstFramePin(dir,r.input.projectId,'assets/'+r.requestId+'.'+p.format,r.input.shotId))asset=assetOf(r.input.projectId,p);
+  if(p&&await firstFramePin(dir,r.input.projectId,'assets/'+r.requestId+'.'+p.format,r.input.shotId))asset=assetOf(r.input.projectId,p,r.input.shotId);
   try{
     const row=jobFor(queue,r);
     if(row){state=row.state;collect=!asset&&state==='complete';}
@@ -186,7 +186,7 @@ async function collect(dir,r,queue,recheck){
   const bytes=await safeBytes(outputs,name);
   if(!bytes?.length||bytes.length!==result.bytes||sha(bytes)!==result.sha256)fail('原图片与下载时的指纹不符。');
   const size=await verifyImage(bytes,result.format), pin={requestId:r.requestId,format:result.format,bytes:bytes.length,sha256:result.sha256,imageKey:result.browserResult.imageKey,...size};
-  const asset=assetOf(r.input.projectId,pin);
+  const asset=assetOf(r.input.projectId,pin,r.input.shotId);
   if(asset.id.length>512)fail('项目名过长，无法生成可用素材编号。');
   await recheck();
   const current=jobFor(queue,r);

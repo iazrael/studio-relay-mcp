@@ -56,6 +56,10 @@ test('预览不消费独立首帧提示词，确认一次；重启只读、可�
  row.result=JSON.stringify({...JSON.parse(original),browserResult:{imageKey:'1'.repeat(64)}});
  assert.equal((await f.post(collect)).status,409);row.result=original;
  const resp=await f.post(collect);assert.equal(resp.status,200,await resp.text());const {asset}=await (await f.post(collect)).json();assert.equal(asset.sha256,sha(bytes));assert.equal(asset.width,64);assert.equal(asset.height,96);
+ assert.deepEqual(asset.firstFrame,{shotId:shotId('a'),requestId:preview.requestId});
+ const catalog=(await(await f.request('/assets')).json()).assets;
+ assert.deepEqual(catalog.find(x=>x.id===asset.id).firstFrame,asset.firstFrame);
+ assert.equal(catalog.find(x=>x.name==='reference.png').firstFrame,undefined);
  const media=await f.media(asset.id);assert.equal(media.status,200);assert.deepEqual(Buffer.from(await media.arrayBuffer()),bytes);
  assert.equal((await f.draft()).draft.shots[0].source,null);
  assert.equal((await f.save(d=>d.shots[1].source=asset.source)).status,400);
@@ -105,6 +109,7 @@ test('读历史仍能收录但旧版本和锁镜不能绑定；伪造名/跨项�
  const c=await f.post({action:'collect',confirmed:true,requestId:preview.requestId});assert.equal(c.status,200);const {asset,record}=await c.json();assert.equal(record.current,false);
  assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,400);
  const history=await f.get();assert.equal(history.records[0].asset.id,asset.id);assert.equal(history.records[0].current,false);
+ assert.deepEqual((await(await f.request('/assets')).json()).assets.find(a=>a.id===asset.id).firstFrame,{shotId:shotId('a'),requestId:preview.requestId});
  assert.equal((await f.save(d=>d.shots[0].locked=true)).status,200);
  assert.equal((await f.get()).preview,null);
  assert.equal((await f.post({action:'collect',confirmed:true,requestId:preview.requestId})).status,409);
