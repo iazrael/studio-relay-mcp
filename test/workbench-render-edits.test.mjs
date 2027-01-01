@@ -90,3 +90,93 @@ integrationTest('视频裁剪实际读取源入点；延后的配音保持音高
   const energy=(from,to)=>{let acc=0,sign=0;for(let i=from*8000|0;i<(to*8000|0);i++){const x=audio.readInt16LE(i*2);acc+=x*x;if(x>=0&&audio.readInt16LE(Math.max(0,i-1)*2)<0)sign++;}return [Math.sqrt(acc/((to-from)*8000)),sign/(to-from)];};
   assert.ok(energy(.1,.25)[0]<20);const [rms,hz]=energy(.42,.57);assert.ok(rms>400&&Math.abs(hz-440)<12,`信号 ${rms} RMS, ${hz} Hz`);assert.ok(energy(.72,.88)[0]<20);
 });
+
+const sampleCue={id:'cue-a',start:.5,end:1,text:'A',position:'top',style:{size:90,color:'yellow'}};
+const sampleClip={id:'clip-a',role:'voice',assetId:'a123',start:.25,sourceIn:.3,sourceOut:.8,gainDb:-6,fadeIn:.1,fadeOut:.2};
+test('作者轨是草稿绝对时间；独立素材 ID、字幕整轨替换、音频显式替换与锁',()=>{
+  const shot={id:'s',source:'assets/a.png',start:0,end:2,duration:2};
+  const a={id:'a123',kind:'audio',path:'制作/assets/a.wav',name:'a.wav',url:'/media/a123'};
+  const caps=[{start:0,end:.25,text:'旧'}],voice=[{start:0,end:.6,url:'/old'}];
+  const valid=authored=>validateTimelineEdits({authored},[shot]);
+  const model=(authored,mode='draft',catalog=[a])=>buildTimeline({shots:[shot],assets:catalog,captions:caps,voice,mode,edits:valid(authored)});
+  const authored={cues:[sampleCue],audioClips:[sampleClip],replaceLegacy:['voice']};
+  const m=model(authored);
+  assert.equal(m.captions.length,1);assert.equal(m.captions[0].y,360);
+  assert.deepEqual(m.voice[0],{...sampleClip,end:.75,url:a.url,source:'assets/a.wav',text:a.name});
+  assert.deepEqual(model({...authored,replaceLegacy:[]}).voice.map(x=>x.url),['/old',a.url]);
+  assert.deepEqual(model({},'draft').captions,caps);
+  assert.deepEqual(model({cues:[]}).captions,[]);
+  assert.deepEqual(model(authored,'original').captions,caps);
+  assert.deepEqual(model(authored,'original').voice,voice);
+  assert.match(model(authored,'draft',[]).exportBlock,/音频素材/);
+  assert.throws(()=>assertTimelineLocks({shots:[{...shot,locked:true}]},{shots:[shot],timeline:valid(authored)}),/解锁/);
+  for(const cue of [{...sampleCue,position:'0px'}, {...sampleCue,style:{color:'__proto__'}},{...sampleCue,text:'A\\N'},{...sampleCue,text:'{bad}'}])
+    assert.throws(()=>valid({cues:[cue]}));
+  assert.throws(()=>valid({cues:[sampleCue,{...sampleCue,id:'b',start:.9}]}),/重叠/);
+  for(const clip of [{...sampleClip,gainDb:Infinity},{...sampleClip,sourceOut:0},{...sampleClip,fadeIn:.6},{...sampleClip,assetId:'../a.wav'}])
+    assert.throws(()=>valid({audioClips:[clip]}));
+});
+
+integrationTest('真实保存与解码：字幕切点/样式、同源多轨增益和渐变、撤换审计、资产边界', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
+  const {createWorkbench}=await import('../tools/workbench.mjs');
+  const root=await mkdtemp(join(tmpdir(),'wb-authored-')),id='第1期-多轨',base=join(root,id,'制作');
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await mkdir(join(base,'assets'),{recursive:true});
+  await writeFile(join(base,'assets/plain.png'),art([24,26,30]));
+  const source=JSON.stringify({shots:[{id:'shotA',start:0,end:3,source:'assets/plain.png'}],captions:[{start:0,end:3,text:'LEGACY'}]});
+  await writeFile(join(base,'draft.json'),source);
+  const tone=join(base,'assets/tone.wav');
+  // Single frequencies for DSP measurement, not a melody.
+  execFileSync(ff,['-v','error','-f','lavfi','-i','sine=f=500:r=48000:d=1','-f','lavfi','-i','sine=f=1000:r=48000:d=1','-filter_complex','[0:a][1:a]concat=n=2:v=0:a=1',tone]);
+  const prev=process.env.STUDIO_WORKBENCH_WRITE;
+  let app;
+  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0,dbPath:join(root,'missing.sqlite')});}
+  finally{if(prev===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prev;}
+  await app.start();t.after(()=>app.close());
+  const origin='http://127.0.0.1:'+app.server.address().port,api=origin+'/api/projects/'+encodeURIComponent(id);
+  const req=(path,method,body)=>fetch(api+path,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const snapshot=await(await fetch(api+'/storyboard-draft')).json();
+  const {assets}=await(await fetch(api+'/assets')).json();const assetId=assets.find(a=>a.kind==='audio').id;
+  const clips=[
+    {id:'v',role:'voice',assetId,start:.2,sourceIn:0,sourceOut:1,gainDb:0,fadeIn:.3,fadeOut:.3},
+    {id:'b',role:'bgm',assetId,start:.7,sourceIn:1,sourceOut:2,gainDb:-6,fadeIn:0,fadeOut:0},
+    {id:'e',role:'sfx',assetId,start:2,sourceIn:0,sourceOut:.4,gainDb:-6,fadeIn:0,fadeOut:0},
+  ];
+  const cues=[{...sampleCue,start:.5,end:1},{...sampleCue,id:'cue-b',text:'B',start:1,end:1.5,position:'bottom',style:{size:70,color:'cream'}}];
+  const doc={...snapshot.storyboard,timeline:{authored:{cues,audioClips:clips,narrationText:'旁白',replaceLegacy:['voice','bgm']}}};
+  delete doc.candidates;
+  const put=(d,version=0)=>req('/storyboard-draft','PUT',{baseRevision:version,...(version?{}:{sources:snapshot.sources}),doc:d});
+  const badClip=c=>({...doc,timeline:{authored:{audioClips:[{...clips[0],...c}]}}});
+  assert.equal((await put(badClip({assetId:Buffer.from('第2期-其他/制作/assets/tone.wav').toString('base64url')}))).status,400);
+  assert.equal((await put(badClip({sourceOut:2.1}))).status,400);
+  const saved=await put(doc);assert.equal(saved.status,200,await saved.text());
+  const reload=await (await fetch(api+'/storyboard-draft')).json();assert.deepEqual(reload.draft.timeline,doc.timeline);
+  assert.equal((await put(doc)).status,409);
+  const r=await req('/export','POST',{baseRevision:1});const res=await r.json();assert.equal(r.status,200,JSON.stringify(res));
+  const result=res.result??res,file=join(root,id,result.file),dir=join(root,id,result.directory);
+  const receipt=JSON.parse(await readFile(join(dir,'edit.json'),'utf8'));
+  assert.deepEqual(receipt.inputs.filter(x=>x.track).map(x=>x.clip_id),['v','b','e']);
+  // Standard and preview should differ only in encoding resolution and frame cadence.
+  const standard=await exportTimeline(root,id,{revision:1,preset:'standard',doc:reload.draft,sources:reload.sources,audioHashes:reload.audioHashes});
+  for(const [preset,fps,film] of [['preview',24,file],['standard',30,join(root,id,standard.file)]]){
+    const pcm=execFileSync(ff,['-v','error','-i',film,'-vn','-ac','1','-ar','8000','-f','s16le','pipe:1']);
+    function amp(t,hz){let a=0,b=0;const N=320;for(let i=0;i<N;i++){const x=pcm.readInt16LE((Math.round(t*8000)+i)*2),angle=2*Math.PI*i*hz/8000;a+=x*Math.cos(angle);b+=x*Math.sin(angle);}return 2*Math.hypot(a,b)/N;}
+    const full=amp(.55,500),quiet=amp(2.15,500),db=20*Math.log10(quiet/full);
+    t.diagnostic(preset+' 3 s / '+(3*fps)+' 帧；500Hz 实测增益 '+db.toFixed(2)+' dB；淡入 / 稳态 / 淡出振幅 '+[.24,.36,.55,.95,1.12].map(t=>Math.round(amp(t,500))).join(' / '));
+    assert.ok(full>500&&Math.abs(db+6)<1,'实测设定 -6dB = '+db);
+    assert.ok(amp(.24,500)<amp(.36,500)&&amp(.36,500)<full&&amp(.95,500)>amp(1.12,500),'淡入/淡出没有变成硬切');
+    assert.ok(amp(.8,500)>500&&amp(.8,1000)>500,'跨角色的不同源窗同时可闻');
+    assert.ok(amp(.1,500)<20&&amp(1.83,1000)<20&&amp(2.15,1000)<20,'区间外或错位源窗不得有声');
+    const pixels=execFileSync(ff,['-v','error','-i',film,'-vf','scale=180:320,format=rgb24','-an','-f','rawvideo','pipe:1'],{maxBuffer:20e6});
+    const count=(frame,y1,y2)=>{let n=0;for(let y=y1;y<y2;y++)for(let x=45;x<135;x++){const off=(frame*180*320+y*180+x)*3;if(pixels[off]>160&&pixels[off+1]>130)n++;}return n;};
+    assert.equal(pixels.length,3*fps*180*320*3);
+    assert.ok(count(fps/2-1,36,67)<3&&count(fps/2,36,67)>8&&count(fps-1,36,67)>8&&count(fps,36,67)<3,'上位字幕按半开时间切换');
+    assert.ok(count(fps-1,240,279)<3&&count(fps,240,279)>5&&count(fps*1.5,240,279)<3,'下位字幕恰在相邻切点出现、消失');
+  }
+  assert.equal(await readFile(join(base,'draft.json'),'utf8'),source);
+  const originalOutput=await readFile(file);
+  await writeFile(tone,'changed');
+  assert.equal((await put(doc,1)).status,409);
+  const changed=await req('/export','POST',{baseRevision:1});assert.equal(changed.status,409,await changed.text());
+  assert.deepEqual(await readFile(file),originalOutput);
+});

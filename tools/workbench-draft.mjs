@@ -39,6 +39,9 @@ import { link, lstat, open, readdir, readFile, realpath, rename, unlink, writeFi
 import { dirname, join } from 'node:path';
 import { nativeCandidates,candidateMediaHash } from './workbench-shot-candidates.mjs';
 import { readTimeline } from './workbench-timeline.mjs';
+import {scanAssets} from './workbench-asset-index.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import { assertTimelineLocks } from '../web/timeline-model.mjs';
 import { buildStoryboard } from './workbench-storyboard.mjs';
 import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
@@ -46,12 +49,13 @@ import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs
 export const DRAFT_FILE = 'workbench-draft.json';
 export const DRAFT_LOCK = 'workbench-draft.lock';
 const DRAFT_DIR = '制作';
+const probe=promisify(execFile);
 const DRAFT_FORMAT = 1;
 const BODY_LIMIT = 256 * 1024;
 const SOURCE_FILES = [['draft', 'draft.json'], ['project', 'project.json'], ['production', 'production.json']];
 const SAVE_FIELDS = ['baseRevision', 'sources', 'doc'];
 const UNLOCK_FIELDS = ['action', 'shotId', 'confirmed', 'baseRevision'];
-const DISK_FIELDS = ['candidateHashes','format', 'version', 'projectId', 'savedAt', 'sources', 'doc'];
+const DISK_FIELDS = ['audioHashes','candidateHashes','format', 'version', 'projectId', 'savedAt', 'sources', 'doc'];
 const IMMUTABLE_LABELS = {
   draftAdded:'新增镜头标记', source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
 };
@@ -114,7 +118,10 @@ function validateDiskEnvelope(raw, projectId) {
   const sourcesUsed=new Set(doc.shots.flatMap(s=>s.adoptedCandidate?[s.adoptedCandidate.source]:[]));
   if ('candidateHashes' in raw && (raw.format!==2 || !object(raw.candidateHashes) || Object.entries(raw.candidateHashes).some(([source,hash])=>!sourcesUsed.has(source)||typeof hash!=='string'||!/^[0-9a-f]{64}$/.test(hash))))
     throw new Error('草稿采用素材的指纹无效');
-  return {format:raw.format,version:raw.version,savedAt:raw.savedAt,sources:raw.sources,doc,candidateHashes:raw.candidateHashes ?? {}};
+  const audioIds=new Set((doc.timeline?.authored?.audioClips??[]).map(c=>c.assetId));
+  const audioHashes=raw.audioHashes??{};
+  if(!object(audioHashes)||Object.keys(audioHashes).length!==audioIds.size||[...audioIds].some(id=>!Object.hasOwn(audioHashes,id)||!/^[a-f0-9]{64}$/.test(audioHashes[id])))throw new Error('草稿音频素材指纹无效');
+  return {audioHashes,format:raw.format,version:raw.version,savedAt:raw.savedAt,sources:raw.sources,doc,candidateHashes:raw.candidateHashes ?? {}};
 }
 
 // 只读普通文件：不跟随符号链接（O_NOFOLLOW）。missing=不存在，unsafe=是链接。
@@ -516,11 +523,12 @@ async function preserveV1(path,prior) {
   if(saved.kind!=='raw'||current.kind!=='raw'||!saved.raw.equals(prior.originalBytes)||!current.raw.equals(prior.originalBytes))
     fail(409,'旧版备份与待升级草稿不一致，未覆盖草稿或备份；请人工核对。');
 }
-async function persist(rootReal, projectId, version, baselineSources, doc, ownedToken, prior=null, candidateHashes={}) {
+async function persist(rootReal, projectId, version, baselineSources, doc, ownedToken, prior=null, candidateHashes={}, audioHashes={}) {
   const envelope = {
     format: prior?.format===2 || doc.timeline || doc.shots.some(s=>s.adoptedCandidate||s.draftAdded) ? 2 : DRAFT_FORMAT,
     version,
     projectId,
+    ...(Object.keys(audioHashes).length?{audioHashes}:{}),
     ...(Object.keys(candidateHashes).length?{candidateHashes}:{}),
     savedAt: new Date().toISOString(),
     sources: {draft: baselineSources.draft ?? null, project: baselineSources.project ?? null, production: baselineSources.production ?? null},
@@ -552,6 +560,21 @@ async function persist(rootReal, projectId, version, baselineSources, doc, owned
   return envelope;
 }
 
+// Cache only by digest of the verified file, not basename or browser metadata.
+const audioDurations=new Map();
+async function sourceDuration(path,hash) {
+  if(audioDurations.has(hash))return audioDurations.get(hash);
+  let info;
+  try {
+    const {stdout}=await probe('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist','wav,mp3,mov,mp4,m4a,3gp,3g2,mj2,aac,flac,ogg','-show_entries','stream=codec_type,duration:format=duration','-of','json',path],{timeout:10000,maxBuffer:512*1024});
+    info=JSON.parse(stdout);
+  }catch(e){if(e.code==='ENOENT')fail(503,'需要本地 ffprobe 来核对音频源时长。');fail(400,'音频素材无法探测。');}
+  const audio=info.streams?.find(s=>s.codec_type==='audio'),duration=Number(audio?.duration??info.format?.duration);
+  if(!audio||!Number.isFinite(duration)||duration<=0)fail(400,'媒体缺少有效音轨。');
+  if(audioDurations.size>=1024)audioDurations.clear();
+  audioDurations.set(hash,duration);
+  return duration;
+}
 async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=null) {
   const hashes=new Map();
   // Indices address the same filtered source caption list that the UI displays.
@@ -575,7 +598,30 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
       fail(409,'已采用的媒体发生变化或缺少历史指纹，请先恢复原稿并保存，重新核对媒体后再采用。');
     hashes.set(c.source,sha);
   }
-  return Object.fromEntries(hashes);
+  const audioHashes={};
+  const clips=doc.timeline?.authored?.audioClips??[];
+  if(clips.length){
+    const entries=await scanAssets(root,projectId,{sourceAudioOnly:true});
+    const index=new Map(entries.map(a=>[a.id,a]));
+    for(const id of new Set(clips.map(c=>c.assetId))){
+      const a=index.get(id),base=join(root,projectId,DRAFT_DIR);
+      if(!a) fail(400,'所选音频未收录在本项目制作素材目录。');
+      if(a.bytes>100*1024*1024)fail(400,'单个音频素材不得超过 100 MiB。');
+      const source=a.path.slice('制作/'.length),sha=await candidateMediaHash(base,source);
+      if(!sha)fail(400,'音频素材已缺失或路径不安全，请重新选择。');
+      if(prior?.audioHashes?.[id] && prior.audioHashes[id]!==sha) fail(409,'已保存的音频素材内容变化，请先移除旧引用、保存后重新选择。');
+      if(/^wb-tts-[a-f0-9]{64}\.(?:wav|mp3)$/u.test(a.name)){
+        const {narrationPin}=await import('./workbench-narration.mjs');
+        const pin=await narrationPin(base,projectId,a.name);
+        if(a.path!=='制作/assets/'+a.name || pin?.sha256!==sha)fail(409,'配音素材与已确认的生成回执不一致。');
+      }
+      const duration=await sourceDuration(join(base,source),sha);
+      if(clips.some(c=>c.assetId===id&&c.sourceOut>duration+.001))fail(400,'音频片段出点超出素材时长。');
+      if(await candidateMediaHash(base,source)!==sha)fail(409,'音频素材在校验期间发生变化。');
+      audioHashes[id]=sha;
+    }
+  }
+  return {video:Object.fromEntries(hashes),audio:audioHashes};
 }
 async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc}) {
   const dirState = await checkDirWritable(rootReal, projectId);
@@ -596,8 +642,8 @@ async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc})
     checkGroundShots(state.draft.doc.shots, doc, true);
     try {assertTimelineLocks(state.draft.doc,doc);} catch(e){fail(400,e.message);}
     const hashes=await checkMediaAndCaptions(rootReal,projectId,state.storyboard,doc,state.draft);
-    const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId),state.draft,hashes);
-    return {draft:envelope.doc,...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
+    const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId),state.draft,hashes.video,hashes.audio);
+    return {draft:envelope.doc,...(envelope.audioHashes?{audioHashes:envelope.audioHashes}:{}),...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
   }
   if (baseRevision !== 0) {
     fail(409, '尚无草稿：请以 baseRevision 0 首存。', {currentVersion: 0, sources: state.sources});
@@ -607,9 +653,10 @@ async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc})
   try { validateDoc({projectId, shots: state.storyboard.shots, warnings: state.storyboard.warnings}); }
   catch (err) { fail(400, `当前分镜不能保存草稿（缺号、重号保持只读）：${err.message}`); }
   checkGroundShots(state.storyboard.shots, doc, false);
+  if(doc.timeline?.authored)try{assertTimelineLocks(state.storyboard,doc);}catch(e){fail(400,e.message);}
   const hashes=await checkMediaAndCaptions(rootReal,projectId,state.storyboard,doc);
-  const envelope = await persist(rootReal, projectId, 1, state.sources, doc, store.heldLocks.get(projectId),null,hashes);
-  return {draft:envelope.doc,...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: 1, sources: state.sources, writable: {enabled: true, reason: null}};
+  const envelope = await persist(rootReal, projectId, 1, state.sources, doc, store.heldLocks.get(projectId),null,hashes.video,hashes.audio);
+  return {draft:envelope.doc,...(envelope.audioHashes?{audioHashes:envelope.audioHashes}:{}),...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: 1, sources: state.sources, writable: {enabled: true, reason: null}};
 }
 
 async function unlockJob(store, rootReal, projectId, {shotId, baseRevision}) {
@@ -633,8 +680,8 @@ async function unlockJob(store, rootReal, projectId, {shotId, baseRevision}) {
   if (!state.draft.doc.shots[index].locked) fail(400, `分镜 ${shotId} 本就未锁定，无需解锁。`);
   const doc = {...state.draft.doc, shots: state.draft.doc.shots.map((shot, i) => i === index ? {...shot, locked: false} : shot)};
   // 解锁只改锁状态：来源指纹基线原样保留，后续保存仍按原基线检测来源漂移。
-  const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId),state.draft,state.draft.candidateHashes);
-  return {draft:envelope.doc,...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
+  const envelope = await persist(rootReal, projectId, state.draft.version + 1, state.draft.sources, doc, store.heldLocks.get(projectId),state.draft,state.draft.candidateHashes,state.draft.audioHashes);
+  return {draft:envelope.doc,...(envelope.audioHashes?{audioHashes:envelope.audioHashes}:{}),...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: envelope.version, sources: state.sources, writable: {enabled: true, reason: null}};
 }
 
 function writableFor(lockView, state, drift, saveable) {
@@ -662,7 +709,7 @@ async function getDraftHandler(store, rootReal, projectId, knownProject) {
   const conflict = drift ? {kind: 'source_drift', baseline: state.draft.sources} : null;
   if (state.draft) {
     return {status: 200, body: {
-      draft: state.draft.doc, version:state.draft.version, sources:state.sources, ...(Object.keys(state.draft.candidateHashes).length?{candidateHashes:state.draft.candidateHashes}:{}),
+      draft: state.draft.doc, version:state.draft.version, ...(Object.keys(state.draft.audioHashes).length?{audioHashes:state.draft.audioHashes}:{}), sources:state.sources, ...(Object.keys(state.draft.candidateHashes).length?{candidateHashes:state.draft.candidateHashes}:{}),
       storyboard: state.storyboard, conflict, writable,
     }};
   }

@@ -13,7 +13,6 @@ import sys
 import tempfile
 import unicodedata
 
-from overlay_cards import card_layout_bounds
 
 WATERMARK_CONFIG = Path(__file__).resolve().parents[1]/'projects/watermarks.json'
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
@@ -21,6 +20,16 @@ FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
 LOCAL_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg'
+
+def card_layout_bounds(overlay, duration):
+    # Import Pillow only for declarative cards. Both `python tools/videokit.py`
+    # and `import tools.videokit` remain valid for ordinary rendering.
+    if __package__:
+        from .overlay_cards import card_layout_bounds as layout
+    else:
+        from overlay_cards import card_layout_bounds as layout
+    return layout(overlay, duration)
+
 
 def local_input(path):
     # Workbench accepts uploaded local media, never media playlists or URL
@@ -141,8 +150,10 @@ def caption_bounds(header, events):
     return boxes
 
 
-def layout_captions(header, entries, keys, size):
+def layout_captions(header, entries, keys, size, prefix=''):
     def style(text):
+        if prefix:
+            return prefix + text
         if not keys:
             return text
         return re.sub('|'.join(map(re.escape, keys)), lambda m: r'{\c&H36E7FF&\fs'+str(round(size*1.2))+'}'+m[0]+r'{\r}', text)
@@ -192,7 +203,7 @@ def layout_captions(header, entries, keys, size):
                 continue
             # Preserve original SRT timing. Split only the on-screen caption, never a static overlay.
             split = next((i for i, _ in choices if min(i, len(text)-i)*(end-t)/len(text) >= 1), None)
-            require(not layer and split, f'{t:.2f}s 字幕超过两行或超出安全区，请手动拆分')
+            require(not prefix and not layer and split, f'{t:.2f}s 字幕超过两行或超出安全区，请手动拆分')
             middle = t+(end-t)*split/len(text)
             pending.extend([(layer, t, middle, y, text[:split]), (layer, middle, end, y, text[split:])])
     return sorted(result, key=lambda event: event[:2])
@@ -215,12 +226,13 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Main,{font},{size},&H00FFFFFF,&H00FFFFFF,&H0017100D,&H70000000,-1,0,0,0,100,100,1,0,1,6,3,2,45,45,305,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""]
-    entries, srt, last = [], [], 0
+    entries, srt, last = {}, [], 0
+    colors = {'white':'FFFFFF', 'cream':'CEF1FF', 'yellow':'6AE7FF'}  # ASS uses BBGGRR
     for layer, items in enumerate([p.get('captions', []), p.get('overlays', [])]):
         for i, item in enumerate(items):
             if layer:
                 modes = [k for k in ('text', 'source', 'card') if k in item]
-                require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+                require(len(modes) == 1, '叠层不能同时指定 text、source 或 card；须且仅能指定其中之一')
                 if 'source' in item or 'card' in item:
                     continue
             t = number(item['start'], 0, p['shots'][-1]['end'])
@@ -232,10 +244,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
                 last = end
                 srt.append(f'{i+1}\n{stamp(t,True)} --> {stamp(end,True)}\n{text}\n')
             y = item.get('y', 300 if layer else None)
-            entries.append((layer, t, end, number(y, 220, 1850) if y is not None else None, text))
+            prefix = ''
+            if 'style' in item:
+                style = item['style']
+                require(not layer and isinstance(style, dict) and set(style) == {'color', 'size'}
+                        and style['color'] in colors and type(style['size']) is int and 42 <= style['size'] <= 120,
+                        '作者字幕样式无效')
+                prefix = r'{\fs'+str(style['size'])+r'\c&H'+colors[style['color']]+'&}'
+            entries.setdefault(prefix, []).append((layer, t, end, number(y, 220, 1850) if y is not None else None, text))
     # Split the caption once, then follow the shot-specific baseline without replaying its text.
     positioned = []
-    for layer, t, end, fixed, text, _ in layout_captions(ass[0], entries, keys, size):
+    measured = [event for prefix, group in entries.items()
+                for event in layout_captions(ass[0], group, keys if not prefix else [], size, prefix)]
+    for layer, t, end, fixed, text, _ in sorted(measured, key=lambda e: e[:2]):
         for shot in p['shots']:
             start, stop = max(t, shot['start']), min(end, shot['end'])
             if start >= stop or stamp(start) == stamp(stop):
@@ -495,7 +516,7 @@ def render(file, out, preset, interpolate, asset_root=None):
             video_label = 'vbase'
         for k, ov in enumerate(visual_overlays):
             modes = [m for m in ('text', 'source', 'card') if m in ov]
-            require(len(modes) == 1, '叠层须且仅能指定 text、source 或 card 之一')
+            require(len(modes) == 1, '叠层不能同时指定 text、source 或 card；须且仅能指定其中之一')
             if 'card' in ov:
                 cinfo = card_layout_bounds(ov, duration)
                 ov_start, ov_end = cinfo['start'], cinfo['end']
@@ -531,10 +552,10 @@ def render(file, out, preset, interpolate, asset_root=None):
             ov_idx = in_idx
             in_idx += 1
             if is_img:
-                cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', '-i', ov_src]
+                cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', *local_input(ov_src)]
                 chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
             else:
-                cmd += ['-i', ov_src]
+                cmd += local_input(ov_src)
                 chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
             if fade_in > 0:
                 chain += f',fade=t=in:st=0:d={fade_in:.4f}:alpha=1'
@@ -568,11 +589,43 @@ def render(file, out, preset, interpolate, asset_root=None):
             require(audio and (name != 'voiceover' or delay+audio <= duration+.02), '缺少音频或会截断旁白')
             trim = f",atrim=duration={number(p['bgm_limit'], .01, 86400)}" if name == 'bgm' and 'bgm_limit' in p else ''
             shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
-            cmd += ['-i', path]
+            cmd += local_input(path)
             gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
             fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
             filters.append(f'[{in_idx}:a]{trim.lstrip(",")}{"," if trim else ""}aresample=48000,aformat=channel_layouts=stereo{shift},volume={gain}dB{fade}[{name}]')
             labels += f'[{name}]'
+            in_idx += 1
+        # Additional author tracks: one independent media window per clip. Trim before
+        # applying fades, and delay after fading, so envelopes use local clip time.
+        audio_clips = p.get('audio_clips', [])
+        require(isinstance(audio_clips, list) and len(audio_clips) <= 64, '音频片段过多或无效')
+        for i, clip in enumerate(audio_clips):
+            path = asset(clip['source'])
+            require(clip['role'] in ('voice','bgm','sfx'), '音频角色无效')
+            seconds = probe(path)['audio']
+            require(seconds and seconds > 0, '素材缺少音频流')
+            start = number(clip['start'], 0, duration)
+            a = number(clip['source_in'], 0, seconds)
+            b = number(clip['source_out'], a, seconds+.001)
+            length = round(b-a, 6)
+            require(length >= .01 and start+length <= duration+.000001, '音频源窗或画面放置超界')
+            gain = number(clip['gain_db'], -60, 0)
+            fade_in = number(clip['fade_in'], 0, length)
+            fade_out = number(clip['fade_out'], 0, length)
+            require(fade_in+fade_out <= length+.000001, '淡入淡出长度超过音频片段')
+            chain = [f'[{in_idx}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
+                     f'atrim=start_sample={round(a*48000)}:end_sample={round(b*48000)}', 'asetpts=PTS-STARTPTS', f'volume={gain}dB']
+            if fade_in:
+                chain.append(f'afade=t=in:ss=0:ns={max(1,round(fade_in*48000))}')
+            if fade_out:
+                chain.append(f'afade=t=out:ss={round((length-fade_out)*48000)}:ns={max(1,round(fade_out*48000))}')
+            if start:
+                chain.append(f'adelay={round(start*48000)}S:all=1')
+            label = f'[authored{i}]'
+            filters.append(','.join(chain)+label)
+            cmd += local_input(path)
+            inputs.append(dict(track=clip['role'], clip_id=clip['id'], source=clip['source'], sha256=sha256_file(path), duration=seconds))
+            labels += label
             in_idx += 1
         normalize = ''
         if 'target_lufs' in p:
@@ -592,6 +645,8 @@ def render(file, out, preset, interpolate, asset_root=None):
         if card_stage is not None and card_stage.exists():
             import shutil as _shutil
             _shutil.rmtree(card_stage, ignore_errors=True)
+    if os.getenv('STUDIO_RENDER_PHASES') == '1':
+        print('STUDIO_RENDER_PHASE validating', file=sys.stderr, flush=True)
     result = validate(out/'film.mp4', out, shots, dict(source_out_trimmed=trimmed) if trimmed else None)
     require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
     require(result['frames'] == target_frames, f'渲染帧数错误：预期 {target_frames}，实得 {result["frames"]}')

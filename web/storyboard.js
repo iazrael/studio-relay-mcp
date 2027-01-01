@@ -150,7 +150,11 @@ if (MODE === 'sim') {
   try {
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = 'timeline.css'; document.head.append(link);
     const { createTimeline } = await import('./timeline.mjs');
-    timeline = createTimeline($('timeline'), {onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
+    timeline = createTimeline($('timeline'), {project:{
+      import:async file=>{if(file.size>100*1024*1024)throw Error('文件超过 100 MiB');const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});await loadAssets(timelineDataEpoch);return out;},
+      refresh:()=>loadAssets(timelineDataEpoch), save:()=>onSave({preventDefault(){}}),
+      narrations:body=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/narrations`,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined),
+    },onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
       if (!canExportNow()) throw new Error('请先保存当前修改，再导出。');
       return await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/export`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({baseRevision:state.disk.revision})});
     },onRenderJobs:{
@@ -1063,7 +1067,7 @@ function canExportNow() {return MODE==='real' && !!state.disk.revision && !state
 function timelineExportAvailability() {const b=document.querySelector('[data-timeline-export]'); if(b)b.disabled=!canExportNow() || b.dataset.timelineBlocked==='true';}
 function updateTimelineView() {
   const shots=state.session.doc.shots.map((shot,i)=>({...shot,key:rowKeyOf(shot,i)}));
-  timeline.update(shots,state.selectedKey,{edits:state.session.doc.timeline,editable:!state.saving && !readOnlyNow() && !state.lastConflict, canExport:canExportNow()});
+  timeline.update(shots,state.selectedKey,{edits:state.session.doc.timeline,editable:!state.saving && !readOnlyNow() && !state.lastConflict, dirty:needPersist(), canExport:canExportNow()});
 }
 function editDraft(command,note) {
   if(!state.session || state.saving || readOnlyNow() || state.lastConflict || state.formRevision!==state.session.revision) {announce('当前草稿不可修改，请先核对或重读。',true);return false;}

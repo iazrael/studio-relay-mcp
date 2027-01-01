@@ -600,7 +600,7 @@ async function imageViewer(page,result,r,action) {
   }
 }
 
-async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false,flowArtifact) {
+async function transferResult(page,button,root,id,audio,transferTimeout,signal,transparent,afterSave,context,video=false,flowArtifact,pinAudio=false) {
   const dir=join(root,'outputs');
   await mkdir(dir,{recursive:true,mode:0o700});
   const scratch=await mkdtemp(join(dir,'.partial-'));
@@ -641,7 +641,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
     else await capture();
     const bytes=(await stat(tmp)).size;
     if (bytes > artifactLimit) throw new Error('下载超过 80 MB。');
-    let format;
+    let format, audioSha;
     if (audio) {
       const data=await readFile(tmp);
       // Studio 曾把 24 kHz 单声道 PCM16 的字节率写成双声道值。仅修正此签名，仍校验全部块。
@@ -651,6 +651,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         data.readUInt16LE(32)===2 && data.readUInt16LE(34)===16;
       if (repair) data.writeUInt32LE(48000,28);
       format=audioFormat(data);
+      if (pinAudio) audioSha=createHash('sha256').update(data).digest('hex');
       if (repair) await writeFile(tmp,data);
     } else {
       const fd=openSync(tmp,'r'), prefix=Buffer.alloc(Math.min(32,bytes));
@@ -678,7 +679,7 @@ async function transferResult(page,button,root,id,audio,transferTimeout,signal,t
         throw new Error('产物路径已存在且内容不同，未覆盖原文件。');
       }
     }
-    return {path,bytes,format};
+    return {path,bytes,format,...(audioSha?{sha256:audioSha}:{})};
   } finally { await cleanup(); }
 }
 
@@ -905,7 +906,7 @@ export class Studio {
   async saveArtifact(job,plan,r,context,page,result,audioKey) {
     const audio=isAudio(job.kind);
     const transparent=job.kind==='draw' && String(plan.options?.background).trim().toLowerCase()==='transparent';
-    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context);
+    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context,false,undefined,job.kind==='tts' && /^wb-tts-[a-f0-9]{64}$/.test(job.id));
     if (audio) {
       const verify=async includeData=>{
         const media=await audioProof(result,includeData);

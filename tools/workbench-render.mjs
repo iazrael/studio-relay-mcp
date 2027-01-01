@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
+import {scanAssets} from './workbench-asset-index.mjs';
 import {timelineProjection} from './workbench-timeline.mjs';
 const exec=promisify(execFile);
 const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
@@ -58,13 +59,14 @@ async function freezeMedia(base,cache,src,expectedHash,expectedStamp,signal){
     return {origin,stamp:identity(before),source:src,sha256:digest};
   }finally{await h.close();}
 }
-export function makeRenderPlan({doc,project={},draft={},projection={}}){
+export function makeRenderPlan({doc,project={},draft={},projection={},assets=[]}){
   const edits=validateTimelineEdits(doc.timeline,doc.shots);
   const cap=projection.captions??[];
   if(Object.keys(edits.captions??{}).some(i=>Number(i)>=cap.length))fail('字幕来源已变化，请重新读取草稿');
-  const m=buildTimeline({shots:doc.shots,captions:cap,edits,timing:projection.timing,mode:'draft'});
+  const m=buildTimeline({shots:doc.shots,captions:cap,edits,assets,timing:projection.timing,mode:'draft'});
   if(!m.picture.length||m.unplaced.length)fail('尚有未定位的镜头，不能导出');
   const filmEnd=m.picture.at(-1).end;
+  if(m.exportBlock)fail(m.exportBlock);
   if(m.captions.some(c=>c.end>filmEnd))fail('字幕超出画面，请调整绝对时间后再导出');
   const originalById=new Map([...(project.shots??[]),...(draft.shots??[])].map(s=>[s.id,s]));
   const model={...project,...draft}, manifest={};
@@ -86,20 +88,22 @@ export function makeRenderPlan({doc,project={},draft={},projection={}}){
     }
     return out;
   });
-  manifest.captions=m.captions.map(({start,end,text,y})=>({start,end,text,...(y!==undefined?{y}:{})})).sort((a,b)=>a.start-b.start);
+  manifest.captions=m.captions.map(({start,end,text,y,style})=>({start,end,text,...(y!==undefined?{y}:{}),...(style?{style}:{})})).sort((a,b)=>a.start-b.start);
   for(const [id,name] of [['voice','voiceover'],['bgm','bgm']]){
-    if(projection[name]&&!edits.audio?.[id]?.muted){
+    if(projection[name]&&!edits.authored?.replaceLegacy?.includes(id)&&!edits.audio?.[id]?.muted){
       manifest[name]=projection[name];
       if(edits.audio?.[id]?.start)manifest[name+'_start']=edits.audio[id].start;
       if(id==='bgm'&&projection.bgmEnd)manifest.bgm_limit=projection.bgmEnd;
     }
   }
+  const authored=[...m.voice,...m.bgm,...m.sfx].filter(c=>c.assetId);
+  if(authored.length)manifest.audio_clips=authored.map(c=>({id:c.id,role:c.role,source:c.source,start:c.start,source_in:c.sourceIn,source_out:c.sourceOut,gain_db:c.gainDb,fade_in:c.fadeIn,fade_out:c.fadeOut}));
   return {manifest,duration:filmEnd,notes:m.notes,cuts:m.picture.map(s=>({shotId:s.id,part:s.part,start:s.start,end:s.end,localIn:s.localIn,localOut:s.localOut}))};
 }
 
 // Stable preflight plan and source fingerprints. Never accept a path or manifest
 // from HTTP; only use the already-validated storyboard snapshot.
-export async function prepareRender(root,projectId,{revision,doc,sources:expectedSources,candidateHashes={},preset='preview',signal,probeMedia=false}){
+export async function prepareRender(root,projectId,{revision,doc,sources:expectedSources,candidateHashes={},audioHashes={},preset='preview',signal,probeMedia=false}){
   if(!Number.isSafeInteger(revision)||revision<=0||!projectId||projectId==='.'||projectId==='..'||/[\\/\x00-\x1f]/.test(projectId)||doc?.projectId!==projectId||!Object.hasOwn(RENDER_PRESETS,preset))fail('项目、已保存版本或规格无效');
   checkAbort(signal);
   const projectDir=await dir(join(await realpath(root),projectId));
@@ -107,8 +111,15 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
   const readSource=key=>json(join(base,key+'.json'),expectedSources?.[key]);
   const [project,draft]=await Promise.all([readSource('project'),readSource('draft'),readSource('production')]);
   const projection=timelineProjection(draft,project);
-  const plan=makeRenderPlan({doc,project,draft,projection}),p=plan.manifest;
-  const sources=[...new Set([...p.shots.flatMap(s=>[s.source,s.end_source]),...(p.overlays??[]).map(o=>o.source),p.bgm,p.voiceover].filter(Boolean))];
+  const assets=doc.timeline?.authored?.audioClips?.length?await scanAssets(await realpath(root),projectId,{sourceAudioOnly:true}):[];
+  const plan=makeRenderPlan({doc,project,draft,projection,assets}),p=plan.manifest;
+  const pins={...candidateHashes},byId=new Map(assets.map(a=>[a.id,a]));
+  for(const c of doc.timeline?.authored?.audioClips??[]){
+    const a=byId.get(c.assetId),pin=Object.hasOwn(audioHashes,c.assetId)&&audioHashes[c.assetId];
+    if(!a || !pin || !/^[a-f0-9]{64}$/.test(pin))throw Object.assign(Error('缺少已保存音频的素材指纹'),{code:'LOCAL_RENDER_CONFLICT'});
+    pins[a.path.slice('制作/'.length)]=pin;
+  }
+  const sources=[...new Set([...p.shots.flatMap(s=>[s.source,s.end_source]),...(p.overlays??[]).map(o=>o.source),p.bgm,p.voiceover,...(p.audio_clips??[]).map(c=>c.source)].filter(Boolean))];
   const stamps={};
   for(const src of sources){checkAbort(signal);await media(base,src);Object.defineProperty(stamps,src,{value:identity(await lstat(join(base,src),{bigint:true})),enumerable:true});}
   if(probeMedia){
@@ -119,7 +130,7 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
     }catch(e){checkAbort(signal);if(e.code==='LOCAL_RENDER_INVALID')throw e;throw errorUnavailable();}
     for(const src of sources){
       checkAbort(signal);
-      const abs=join(base,src),pinned=Object.hasOwn(candidateHashes,src)?candidateHashes[src]:undefined;
+      const abs=join(base,src),pinned=Object.hasOwn(pins,src)?pins[src]:undefined;
       try{
         if(pinned!==undefined){
           const hash=createHash('sha256'),h=await open(abs,constants.O_RDONLY|constants.O_NOFOLLOW);
@@ -129,9 +140,11 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
         }
         const {stdout}=await exec('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist',LOCAL_FORMATS,'-show_entries','stream=codec_type,width,height,duration:format=duration','-of','json',abs],{signal,timeout:10000,maxBuffer:1024*1024});
         const info=JSON.parse(stdout),streams=info.streams??[];
-        if(src===p.voiceover||src===p.bgm){
+        const clips=(p.audio_clips??[]).filter(c=>c.source===src);
+        if(src===p.voiceover||src===p.bgm||clips.length){
           const audio=streams.find(s=>s.codec_type==='audio'),duration=Number(audio?.duration??info.format?.duration);
           if(!audio||!Number.isFinite(duration)||duration<=0)fail('音轨无法解码');
+          if(clips.some(c=>c.source_out>duration+.001))fail('音频片段出点超出素材时长');
           if(src===p.voiceover&&(p.voiceover_start??0)+duration>plan.duration+.02)fail('旁白会被截断');
         }else if(!streams.some(s=>s.codec_type==='video'&&s.width>0&&s.height>0))fail('画面素材无法解码');
       }catch(e){checkAbort(signal);if(['LOCAL_RENDER_INVALID','LOCAL_RENDER_CONFLICT'].includes(e.code))throw e;if(e.code==='ENOENT')throw errorUnavailable();fail('素材无法读取或解码：'+src);}
@@ -140,7 +153,7 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
     }
     if(expectedSources)await Promise.all(['draft','project','production'].map(readSource));
   }
-  return {base,plan,sources,stamps,readSource,spec:{revision,preset,...RENDER_PRESETS[preset],duration:plan.duration,shots:p.shots.length,captions:p.captions.length,assets:sources.length,notes:plan.notes}};
+  return {base,plan,sources,stamps,pins,readSource,spec:{revision,preset,...RENDER_PRESETS[preset],duration:plan.duration,shots:p.shots.length,captions:p.captions.length,assets:sources.length,notes:plan.notes}};
 }
 
 // Abort the one owned process tree, not unrelated FFmpeg instances. On POSIX
@@ -184,9 +197,9 @@ function runKit(args,{signal,onStage}){
 }
 
 export async function exportTimeline(root,projectId,options){
-  const {revision,candidateHashes={},preset='preview',signal,onStage,jobId,prepared}=options;
+  const {revision,preset='preview',signal,onStage,jobId,prepared}=options;
   await stage(onStage,'preflight',signal);
-  const {base,plan,sources,stamps,readSource,spec}=prepared??await prepareRender(root,projectId,options);
+  const {base,plan,sources,stamps,pins,readSource,spec}=prepared??await prepareRender(root,projectId,options);
   const p=plan.manifest;
   const renders=join(base,'renders');
   await mkdir(renders,{recursive:true});await dir(renders);
@@ -195,7 +208,7 @@ export async function exportTimeline(root,projectId,options){
     await stage(onStage,'freezing',signal);
     const frozen=join(staging,'media');await mkdir(frozen);
     const receipts=[];
-    for(const src of sources) receipts.push(await freezeMedia(base,frozen,src,Object.hasOwn(candidateHashes,src)?candidateHashes[src]:undefined,stamps[src],signal));
+    for(const src of sources) receipts.push(await freezeMedia(base,frozen,src,Object.hasOwn(pins,src)?pins[src]:undefined,stamps[src],signal));
     const input=join(staging,'timeline.json');
     await writeFile(input,JSON.stringify(p,null,2),{flag:'wx'});
     await stage(onStage,'rendering',signal);

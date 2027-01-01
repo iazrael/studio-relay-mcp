@@ -19,15 +19,7 @@ import { readTimeline } from './workbench-timeline.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
-// 常用媒体后缀 → [kind, Content-Type]。扫描收录与按编号播放共用一份，保证“已收录”口径一致。
-const MEDIA_TYPES = new Map([
-  ['.png', ['image', 'image/png']], ['.jpg', ['image', 'image/jpeg']], ['.jpeg', ['image', 'image/jpeg']],
-  ['.webp', ['image', 'image/webp']], ['.gif', ['image', 'image/gif']],
-  ['.mp4', ['video', 'video/mp4']], ['.mov', ['video', 'video/quicktime']],
-  ['.webm', ['video', 'video/webm']], ['.m4v', ['video', 'video/x-m4v']],
-  ['.wav', ['audio', 'audio/wav']], ['.mp3', ['audio', 'audio/mpeg']], ['.m4a', ['audio', 'audio/mp4']],
-  ['.aac', ['audio', 'audio/aac']], ['.flac', ['audio', 'audio/flac']], ['.ogg', ['audio', 'audio/ogg']],
-]);
+import {scanAssets,MEDIA_TYPES,encodeId} from './workbench-asset-index.mjs';
 const ISSUE_RE = /^第(\d+)期-/;
 // 约定静态文件白名单：四批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
@@ -36,6 +28,7 @@ const STATIC_FILES = new Map([
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
   ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
+  ['/timeline-authoring.mjs', 'timeline-authoring.mjs'],
   ['/timeline-editor.mjs', 'timeline-editor.mjs'], ['/timeline-model.mjs', 'timeline-model.mjs'],
   ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
@@ -57,6 +50,7 @@ const STATIC_TYPES = {
   'storyboard.css': 'text/css; charset=utf-8',
   'storyboard.js': 'text/javascript; charset=utf-8',
   'timeline.mjs': 'text/javascript; charset=utf-8',
+  'timeline-authoring.mjs': 'text/javascript; charset=utf-8',
   'timeline-editor.mjs': 'text/javascript; charset=utf-8',
   'timeline-model.mjs': 'text/javascript; charset=utf-8',
   'timeline.css': 'text/css; charset=utf-8',
@@ -80,9 +74,6 @@ const UNKNOWN_MEDIA = '素材编号不存在或不可访问。';
 class DriveOfflineError extends Error {
   constructor() { super(OFFLINE_MESSAGE); this.name = 'DriveOfflineError'; }
 }
-
-// 素材编号 = “期数目录/当期相对路径”的 base64url，天然 URL 安全且可逆。
-const encodeId = rel => Buffer.from(rel, 'utf8').toString('base64url');
 
 // 编号 → 相对路径。逐项按“扫描收录”同款规则校验：期数目录开头、无隐藏段、无点段、媒体后缀。
 export function decodeAssetId(id) {
@@ -149,39 +140,6 @@ async function listProjects(rootReal) {
   }
   found.sort((a, b) => b.num - a.num || (a.id < b.id ? -1 : b.id < a.id ? 1 : 0));
   return found;
-}
-
-// 递归收录常用媒体。隐藏项、各级符号链接跳过；文件消失按“允许缺文件”跳过。
-async function scanAssets(rootReal, issue) {
-  const collected = [];
-  const walk = async (dir, rel) => {
-    let entries;
-    try { entries = await readdir(dir, { withFileTypes: true }); }
-    catch (err) {
-      if (err.code === 'ENOENT') return;
-      throw err;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-      const childAbs = join(dir, entry.name);
-      if (entry.isDirectory()) { await walk(childAbs, childRel); continue; }
-      if (!entry.isFile()) continue;
-      const media = MEDIA_TYPES.get(extname(entry.name).toLowerCase());
-      if (!media) continue;
-      let bytes;
-      try { bytes = (await stat(childAbs)).size; }
-      catch { continue; }
-      collected.push({ name: entry.name, path: childRel, kind: media[0], mime: media[1], bytes });
-    }
-  };
-  await walk(join(rootReal, issue), '');
-  collected.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return collected.map(file => {
-    // 契约：path 相对当期（如 制作/assets/a.mp4）；编号仍编码期数内完整路径，播放时按编号定位。
-    const id = encodeId(`${issue}/${file.path}`);
-    return { id, name: file.name, path: file.path, kind: file.kind, bytes: file.bytes, url: `/media/${id}` };
-  });
 }
 
 // ── 任务中心（第二批 · 只读）────────────────────────────
@@ -673,7 +631,7 @@ async function savedSnapshot(res, ctx, root, projectId, baseRevision) {
   if (!body.draft || !body.writable?.enabled) { sendError(res, 409, '当前草稿只读或已锁定，不能导出。'); return null; }
   const hashes = selectedCandidateHashes(body);
   if (!hashes) { sendError(res, 409, '已采用候选的来源或文件指纹已变化，请重新核对并选择后保存。'); return null; }
-  return {revision:baseRevision, doc:body.draft, sources:body.sources, ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})};
+  return {revision:baseRevision, doc:body.draft, sources:body.sources, ...(body.audioHashes?{audioHashes:body.audioHashes}:{}), ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})};
 }
 async function knownProjectFor(res,ctx,rawProject) {
   const id = decodeSegment(rawProject);
@@ -838,6 +796,29 @@ async function handleGeneration(req,res,ctx,segments,url){
     readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true}),method:req.method,body,settings:Object.fromEntries(url.searchParams)});
   return sendJson(res,out.status,out.body);
 }
+async function handleNarrations(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+  if(url.search)return sendError(res,400,'旁白操作不接受地址参数。');
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res);
+    if(body===undefined)return;
+    const valid=body?.confirmed===true && (
+      body.action==='submit' && exactFields(body,['confirmed','action','digest']) && typeof body.digest==='string' && /^[a-f0-9]{64}$/.test(body.digest) ||
+      ['collect','abandon'].includes(body.action) && exactFields(body,['confirmed','action','requestId']) && typeof body.requestId==='string' && /^wb-tts-[a-f0-9]{64}$/.test(body.requestId));
+    if(!valid)return sendError(res,400,'请明确确认旁白操作。');
+  }
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root:rootReal,projectId}=project;
+  const {handleNarrations:run}=await import('./workbench-narration.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const out=await run({rootReal,projectId,method:req.method,body,queue:ctx.executor?.(),draftStore:ctx.draft,
+    readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
+  return sendJson(res,out.status,out.body);
+}
 async function handleProjectWrite(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
   const upload=segments.length===5;
@@ -925,6 +906,7 @@ async function handle(req, res, ctx) {
       } finally { ctx.busy.delete(id.value); }
     }
     if (segments[1] === 'projects') {
+      if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
       if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
       if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);
       if (segments.length===2&&!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
