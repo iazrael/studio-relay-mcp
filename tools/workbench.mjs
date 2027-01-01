@@ -849,6 +849,8 @@ async function handleProjectWrite(req,res,ctx,segments,url){
     if(!project)return;
     ({root,projectId}=project);
     if(url.searchParams.getAll('name').length!==1||[...url.searchParams.keys()].some(k=>k!=='name')) return sendError(res,400,'上传文件名参数无效。');
+    const intended=projectId+'/制作/assets/'+url.searchParams.get('name');
+    if(encodeId(intended).length>512||intended.length>400)return sendError(res,400,'项目与文件名组合过长，请缩短文件名。');
   }else root=await openRoot(ctx.root);
   const {createProject,importAsset,ProjectRequestError}=await import('./workbench-projects.mjs');
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');

@@ -263,5 +263,6 @@ test('new generation/import operations reject origin, unexpected fields and unkn
   assert.equal((await fetch(importTo,{method:'POST',headers:f.headers,body:'bytes'})).status,415);
   const h={Origin:f.origin,'Content-Type':'application/octet-stream'};
   assert.equal((await fetch(importTo+'&name=y.mp4',{method:'POST',headers:h,body:'bytes'})).status,400);
+  assert.equal((await fetch(f.api(id)+'/assets/import?name='+encodeURIComponent('花'.repeat(130)+'.mp4'),{method:'POST',headers:h,body:'bytes'})).status,400);
   assert.equal((await fetch(f.api('第99期-缺失')+'/assets/import?name=x.mp4',{method:'POST',headers:h,body:'bytes'})).status,404);
 });
