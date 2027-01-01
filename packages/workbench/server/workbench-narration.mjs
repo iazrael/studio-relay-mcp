@@ -27,9 +27,16 @@ async function intent(rootReal,projectId,snapshot,mcp){
   if(typeof text!=='string'||!text.trim()||text.length>16000)fail('请先填写并保存旁白文稿。');
   await generationReady(mcp,'AI Studio');
   let prepared;
-  try{prepared=await mcp.call('generation_prepare',{tool:'tts',args:{request_id:'validation',text}});}
+  try{
+    const args={request_id:'validation',text};
+    const selected=await mcp.call('generation_prepare',{tool:'tts',args});
+    // Pin the exact explicit model used by submit. Its page URL can differ
+    // from the unpinned default even when both resolve to the same model ID.
+    prepared=await mcp.call('generation_prepare',{tool:'tts',args:{...args,model:selected.model.id}});
+    if(prepared.plan.modelId!==selected.model.id)fail('配音模型已变化，请重新确认。');
+  }
   catch(e){if(e instanceof McpOffline)throw e;fail('本机语音生成尚未完成校准，请校准 AI Studio 配音或导入录音。');}
-  const model=prepared.model.id,plan=prepared.plan;
+  const model=prepared.plan.modelId,plan=prepared.plan;
   // Bind execution choices, not the mutable DB path, browser session or credentials.
   const input={projectId,revision:snapshot.version,sources:snapshot.sources,text,model,plan};
   const digest=fingerprint([rootReal,input]);
