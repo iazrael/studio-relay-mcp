@@ -46,9 +46,9 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     const selectionControls=[];
     const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
     const slider=el('input');slider.type='range';slider.min='0';slider.step='.01';slider.setAttribute('aria-label','共同播放时间');
-    const elapsed=el('output','0.00 秒'),play=el('button','同时播放','btn');play.type='button';
+    const elapsed=el('output','0.00 秒'),play=el('button','播放','btn');play.type='button';play.dataset.glyph='play';
     let time=0,playing=false,raf=0,startWall=0,startTime=0;
-    function pause(){playing=false;cancelAnimationFrame(raf);players.forEach(({video})=>video.pause());play.textContent='同时播放';}
+    function pause(){playing=false;cancelAnimationFrame(raf);players.forEach(({video})=>video.pause());play.textContent='播放';play.dataset.glyph='play';}
     function seek(t){
       time=Math.max(0,Math.min(t,Number(slider.max)||0));slider.value=String(time);elapsed.textContent=displayTime(time);
       for(const {video,m} of players){if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.03)video.currentTime=m.sourceIn+time;}
@@ -101,7 +101,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     play.onclick=async()=>{
       if(playing){pause();return;}
       if(time>=Number(slider.max))seek(0);
-      seek(time);playing=true;play.textContent='同时暂停';
+      seek(time);playing=true;play.textContent='暂停';play.dataset.glyph='pause';
       try{await Promise.all(playingPlayers().map(({video})=>video.play()));}
       catch{pause();return;}
       if(!playing)return;

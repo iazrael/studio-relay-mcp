@@ -39,3 +39,11 @@
 .sb-review select,.sb-review__switch button,.sb-review__actions button,.sb-review__controls button{min-height:44px}
 .sb-review__form>label{min-height:44px}
 .sb-review__form input[type=checkbox]{width:20px;height:20px}
+/* Compact phones have a much smaller workspace after the editor chrome.
+   Keep A/B, its monitor, and transport visible together without shrinking targets. */
+@media(max-width:360px),(max-width:600px) and (max-height:680px){
+  .sb-review>summary{padding:10px}
+  .sb-review__body{padding:8px;gap:8px}
+  .sb-review__card{gap:4px}
+  .sb-review__media{height:min(28dvh,200px)}
+}

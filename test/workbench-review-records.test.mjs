@@ -97,6 +97,16 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.equal(mediaFit.fit,'contain');assert.ok(mediaFit.height/mediaFit.width>1.7);
   assert.equal(mediaFit.layout,mediaFit.viewport);
   if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT});
+  await page.setViewportSize({width:320,height:640});
+  await page.evaluate(()=>window.scrollTo(0,0));
+  const compactMonitor=await b.boundingBox(),compactTransport=await page.locator('.sb-review__controls').boundingBox();
+  const compactPanel=await page.locator('.sb-review').boundingBox();
+  assert.ok(compactMonitor.height<=640*.28+1,JSON.stringify(compactMonitor));
+  assert.ok(compactTransport.y+compactTransport.height-compactPanel.y<=427,JSON.stringify({compactTransport,compactPanel}));
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT.replace(/\.png$/,'-compact.png')});
+  await page.setViewportSize({width:390,height:844});
+
 
   await page.setViewportSize({width:1200,height:844});
   assert.equal(await a.isVisible(),true);assert.equal(await b.isVisible(),true);
