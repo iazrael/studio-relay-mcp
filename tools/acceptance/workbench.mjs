@@ -187,7 +187,7 @@ try {
   await step('Export saved 41s draft from phone; decode film, validate both cuts and failed re-export',async()=>{
     const endpoint=origin+'/api/projects/'+encodeURIComponent(issue)+'/export';
     if(!await page.locator('.timeline-editor').evaluate(d=>d.open)) await page.locator('.timeline-editor summary').click();
-    const button=page.getByRole('button',{name:'导出已保存草稿'});
+    const button=page.getByRole('button',{name:'快速预览'});
     await button.waitFor();assert.ok(await button.isEnabled(),'saved draft should be exportable');
     const [result]=await Promise.all([page.waitForResponse(r=>r.url()===endpoint && r.request().method()==='POST',{timeout:240_000}),button.click()]);
     const receipt=await result.json();

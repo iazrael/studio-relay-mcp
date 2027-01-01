@@ -1,3 +1,4 @@
+import {workbenchCandidates} from './workbench-generation-ledger.mjs';
 // 制作工作台 · 分镜草稿持久化（第四批 4A3，按 main bf49c04 已批准的 4A2 方案实现）。
 // 本模块只做逻辑与请求体解析，返回 {status, body, allow?} 由 workbench.mjs 统一发送。
 // 契约（docs/实施/制作工作台.md 4A2 独立草稿方案）：
@@ -52,7 +53,7 @@ const SAVE_FIELDS = ['baseRevision', 'sources', 'doc'];
 const UNLOCK_FIELDS = ['action', 'shotId', 'confirmed', 'baseRevision'];
 const DISK_FIELDS = ['candidateHashes','format', 'version', 'projectId', 'savedAt', 'sources', 'doc'];
 const IMMUTABLE_LABELS = {
-  source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
+  draftAdded:'新增镜头标记', source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
 };
 const EDITABLE_OF = shot => ({adoptedCandidate:shot.adoptedCandidate ?? null,duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
 const WRITE_LOCKED = {writable: {enabled: false, reason: 'write_locked'}};
@@ -171,7 +172,8 @@ async function readState(rootReal, projectId) {
   }
   const built = buildStoryboard({projectId, draft: parsed.draft, project: parsed.project, production: parsed.production});
   const native = await nativeCandidates(dir,parsed.project,built.shots);
-  const all = [...native,...(built.candidates ?? [])];
+  const workbench = await workbenchCandidates(dir,projectId);
+  const all = [...native,...workbench,...(built.candidates ?? [])];
   const candidates = all.filter((c,index)=>!all.some(other=>other.id===c.id && (other.shotId!==c.shotId || other.source!==c.source)) && all.findIndex(other=>other.id===c.id)===index);
   // Old manifests report 'no video record' when the actual Flow evidence lives
   // only in the project/receipt pair; don't contradict the verified catalog.
@@ -269,7 +271,7 @@ async function checkDirWritable(rootReal, projectId) {
 
 // 写前复核：本实例必须确实持有锁文件（内容含自己的 token）。
 // 失效（被替换/链接化）→ 停止写；消失＝无人持有 → 原子重取。
-async function verifyLockOwnership(store, rootReal, projectId) {
+export async function verifyLockOwnership(store, rootReal, projectId) {
   const token = store.heldLocks.get(projectId);
   if (token === undefined) return ensureLock(store, rootReal, projectId);
   const path = lockPathOf(rootReal, projectId);
@@ -455,7 +457,7 @@ async function ensureLock(store, rootReal, projectId) {
   return false;
 }
 
-function runExclusive(store, projectId, job) {
+export function runExclusive(store, projectId, job) {
   const prev = store.chains.get(projectId);
   const run = (prev ?? Promise.resolve()).then(job, job); // 前任成败不阻塞后续
   store.chains.set(projectId, run);
@@ -473,13 +475,14 @@ function assertSameSources(baseline, recomputed, currentVersion) {
 // 镜头集合与不可变字段必须与服务端口径一致；enforceLocks 时锁定镜头的位置与可编辑
 // 字段必须原样保留（加锁允许，解锁与改写、移动一律拒绝）。
 function checkGroundShots(groundShots, doc, enforceLocks) {
-  const groundIds = new Set(groundShots.map(shot => shot.id));
-  if (doc.shots.length !== groundShots.length || doc.shots.some(shot => !groundIds.has(shot.id))) {
-    fail(400, '草稿镜头集合与服务器口径不一致：缺号、重号或增删镜头不可保存。');
-  }
+  const groundIds = new Set(groundShots.map(shot=>shot.id));
   const clientById = new Map(doc.shots.map(shot => [shot.id, shot]));
+  if(groundShots.some(s=>!clientById.has(s.id)&&(!s.draftAdded||s.locked))
+    || doc.shots.some(s=>!groundIds.has(s.id)&&(!s.draftAdded||s.locked||s.adoptedCandidate||!(s.duration>0))))
+    fail(400, '草稿镜头集合与服务器口径不一致：缺号、重号或非法增删镜头不可保存。');
   for (const ground of groundShots) {
     const client = clientById.get(ground.id);
+    if(!client)continue;
     for (const [key, label] of Object.entries(IMMUTABLE_LABELS)) {
       if (!sameJson(ground[key], client[key])) fail(400, `分镜 ${ground.id} 的${label}与服务器口径不一致，拒绝保存。`);
     }
@@ -515,7 +518,7 @@ async function preserveV1(path,prior) {
 }
 async function persist(rootReal, projectId, version, baselineSources, doc, ownedToken, prior=null, candidateHashes={}) {
   const envelope = {
-    format: prior?.format===2 || doc.timeline || doc.shots.some(s=>s.adoptedCandidate) ? 2 : DRAFT_FORMAT,
+    format: prior?.format===2 || doc.timeline || doc.shots.some(s=>s.adoptedCandidate||s.draftAdded) ? 2 : DRAFT_FORMAT,
     version,
     projectId,
     ...(Object.keys(candidateHashes).length?{candidateHashes}:{}),
@@ -557,6 +560,10 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
     if (Object.keys(doc.timeline.captions).some(index=>Number(index)>=captions.length)) fail(400,'字幕索引已失效，请重读时间轴。');
   }
   for(const shot of doc.shots) {
+    // New shots own only a safe, existing project asset, never an arbitrary host path.
+    // An ordinary source cannot be substituted after it becomes a saved shot.
+    if(shot.draftAdded && !await candidateMediaHash(join(root,projectId,DRAFT_DIR),shot.source))
+      fail(400,'新增镜头来源缺失或路径不安全，请重新选择。');
     const c=shot.adoptedCandidate;
     if(!c) continue;
     if(!storyboard.candidates?.some(row=>row.shotId===shot.id && row.id===c.id && row.source===c.source))

@@ -366,7 +366,7 @@ test('手机剪辑检查器不挡时间轴轨道，切换工具且未保存不�
   await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   await page.locator('.timeline-voice .timeline-clip').waitFor();
   await page.locator('.timeline-bgm .timeline-clip').waitFor();
-  const exportButton = page.getByRole('button',{name:'导出已保存草稿'});
+  const exportButton = page.getByRole('button',{name:'快速预览'});
   assert.equal(await exportButton.isDisabled(),true);
   const track = page.locator('.timeline-scroll');
   const initial = await track.boundingBox();

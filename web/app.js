@@ -30,6 +30,7 @@ const SOURCE_LABEL = '原始素材';
 
 const state = {
   projects: [],
+  writable:false,
   projectId: null,
   assets: [],
   assetsStatus: 'idle',      // idle | loading | ready | error
@@ -183,6 +184,13 @@ function renderProjectsError(message) {
   box.hidden = false;
 }
 
+// Do not advertise authoring until the workbench confirms its write switch.
+function setProjectWriteState(writable, note) {
+  state.writable = writable;
+  $('#project-write-note').textContent = note;
+  $('#create-project').hidden = !writable;
+  $('#import-assets').hidden = !writable || !state.projectId;
+}
 let projectsToken = 0;
 let projectsAbort = null;
 async function loadProjects() {
@@ -190,17 +198,20 @@ async function loadProjects() {
   projectsAbort?.abort();
   projectsAbort = new AbortController();
   renderProjectsSkeleton();
+  setProjectWriteState(false, '本机 · 正在读取');
   try {
     const data = await fetchJson('/api/projects', projectsAbort.signal);
     if (token !== projectsToken) return;
     state.projects = Array.isArray(data.projects) ? data.projects : [];
+    const writable = data.writable === true;
+    setProjectWriteState(writable, writable ? '本机 · 可制作' : '本机 · 只读');
     if (!state.projects.length) {
       renderProjects();
       const box = $('#projects-state');
-      box.replaceChildren(buildStateBlock('在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, null));
+      box.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, null));
       box.hidden = false;
       const stage = $('#stage');
-      stage.replaceChildren(buildStateBlock('在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, () => loadProjects(), '重新读取'));
+      stage.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, () => loadProjects(), '重新读取'));
       renderCount(0);
       return;
     }
@@ -213,6 +224,7 @@ async function loadProjects() {
     }
   } catch (err) {
     if (err.name === 'AbortError' || token !== projectsToken) return;
+    setProjectWriteState(false, '本机 · 权限未确认');
     renderProjects();
     renderProjectsError(err.message);
     announce(`期数列表加载失败：${err.message}`);
@@ -280,7 +292,7 @@ function renderGrid() {
   }
   renderCount(items.length);
   if (!state.assets.length) {
-    stage.append(buildStateBlock('将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取'));
+    stage.append(buildStateBlock(state.writable?'点击「导入素材」，选择本机图片、视频或音频。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取'));
     return;
   }
   if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
@@ -457,6 +469,8 @@ function selectProject(id, { initial = false, deepLink = false } = {}) {
   const project = state.projects.find((p) => p.id === id);
   if (!project) return;
   state.projectId = id;
+  $('#import-assets').hidden = !state.writable;
+  $('#import-status').hidden = true;
   clearTimeout(searchTimer);
   state.q = $('#search').value = '';
   setKind('all');
@@ -844,6 +858,49 @@ mqDesktop.addEventListener('change', handleBreakpointChange);
 window.addEventListener('resize', () => placeSegmentedIndicator(false));
 
 /* ── 启动 ─────────────────────────────────────────────── */
+
+// Authoring uses explicit user-selected files and same-origin requests only.
+const createDialog=$('#project-create-dialog'), createForm=$('#project-create-form');
+$('#create-project').addEventListener('click',()=>{
+  $('#project-number').value=Math.min(9999,1+Math.max(0,...state.projects.map(p=>Number(/^第(\d+)期-/.exec(p.id)?.[1])||0)));
+  $('#project-name').value='';$('#create-status').textContent='';createDialog.showModal();
+});
+$('#cancel-create').onclick=()=>createDialog.close();
+createForm.addEventListener('submit',async e=>{
+  e.preventDefault();const btn=createForm.querySelector('button[type=submit]');
+  if(!state.writable||btn.disabled)return;
+  btn.disabled=true;$('#cancel-create').disabled=true;
+  $('#create-status').textContent='正在创建…';
+  try {
+    const res=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:$('#project-number').valueAsNumber,name:$('#project-name').value.trim()})});
+    const data=await res.json();if(!res.ok)throw Error(data.error||'创建失败');
+    state.projects=[data,...state.projects];selectProject(data.id);createDialog.close();announce('项目已创建');
+  }catch(err){$('#create-status').textContent=err.message;}
+  finally{btn.disabled=false;$('#cancel-create').disabled=false;}
+});
+createDialog.addEventListener('cancel',e=>{if(createForm.querySelector('button[type=submit]').disabled)e.preventDefault();});
+let importing=false;
+$('#import-assets').onclick=()=>{if(!importing)$('#asset-files').click();};
+$('#asset-files').onchange=async e=>{
+  const files=[...e.target.files],id=state.projectId;
+  e.target.value='';if(!files.length||!id||!state.writable||importing)return;
+  importing=true;$('#import-assets').disabled=true;
+  const status=$('#import-status'),errors=[];let success=0;
+  const report=message=>{if(state.projectId===id){status.hidden=false;status.textContent=message;}};
+  try{
+    for(const file of files){
+      report(`导入 ${success+errors.length+1}/${files.length}：${file.name}`);
+      try {
+        if(file.size>100*1024*1024)throw Error('超过 100 MiB');
+        const res=await fetch(`/api/projects/${encodeURIComponent(id)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+        const data=await res.json();if(!res.ok)throw Error(data.error||'导入失败');
+        success++;
+      }catch(err){errors.push(`${file.name}：${err.message}`);}
+    }
+    if(state.projectId===id){if(success)await loadAssets(id);report(`已导入 ${success} 个素材${errors.length?' · '+errors.join('；'):''}`);}
+    else announce(`原项目导入完成：${success} 个，失败 ${errors.length} 个。`);
+  }finally{importing=false;$('#import-assets').disabled=false;}
+};
 
 renderProjectsSkeleton();
 renderGrid();

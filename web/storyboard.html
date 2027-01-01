@@ -8,6 +8,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="storyboard.css">
+<link rel="stylesheet" href="storyboard-generation.css">
 </head>
 <body class="sb-page" data-view="list">
 
@@ -40,7 +41,7 @@
   <p class="sb-loadstate__title" id="load-state-title">分镜载入失败</p>
   <p class="sb-loadstate__detail" id="load-state-detail"></p>
   <div class="sb-loadstate__actions">
-    <button type="button" class="btn ui-press" id="load-retry">重试</button>
+    <button type="button" class="btn ui-press" id="load-retry" data-glyph="refresh">重试</button>
     <a class="btn btn--ghost ui-press" id="load-back" href="/index.html"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>返回素材库</a>
   </div>
 </div>
@@ -55,6 +56,7 @@
     <div class="sb-list__head">
       <p class="sb-list__title" id="list-title">分镜列表</p>
       <p class="sb-count" id="shot-count"></p>
+      <button type="button" class="btn btn--primary" id="add-shot" data-glyph="plus" hidden>添加镜头</button>
     </div>
     <ul class="sb-shots" id="shot-list"></ul>
   </section>
@@ -72,7 +74,7 @@
         <div class="sb-monitor__head">
           <h2 class="sb-sec-title">预览</h2>
           <span id="shot-position"></span>
-          <button class="btn ui-press" id="show-meta" aria-controls="meta" aria-expanded="false">镜头信息</button>
+          <button class="btn ui-press" id="show-meta" data-glyph="info" aria-controls="meta" aria-expanded="false">镜头信息</button>
         </div>
         <div class="sb-media" id="media"></div>
         <div class="sb-transport">
@@ -84,7 +86,8 @@
       </section>
 
       <div class="sb-detail__scroll" id="detail-scroll">
-      <details id="versions" class="sb-versions" hidden><summary id="version-summary">候选版本</summary><div id="version-grid"></div></details>
+      <details id="versions" class="sb-versions" hidden><summary id="version-summary" data-glyph="film">候选版本</summary><div id="version-grid"></div></details>
+      <details id="shot-generation" hidden><summary data-glyph="spark">生成候选视频</summary><div class="generation-body"></div></details>
       <form id="editor" novalidate>
         <div class="sb-sec-head">
           <h2 class="sb-sec-title">编辑镜头</h2>
@@ -111,12 +114,12 @@
           </div>
           <div class="sb-field">
             <span class="sb-field__label" id="refs-label">参考素材</span>
-            <button type="button" id="pick-ref" class="btn" hidden>从项目选择素材</button>
+            <button type="button" id="pick-ref" data-glyph="image" class="btn" hidden>从项目选择素材</button>
             <ul class="sb-refs" id="refs-list" aria-labelledby="refs-label"></ul>
             <div class="sb-ref-add">
               <label class="visually-hidden" for="f-ref">添加参考素材编号</label>
               <input type="text" id="f-ref" placeholder="素材编号，如 mat-1" autocomplete="off" spellcheck="false">
-              <button type="button" class="btn ui-press" id="ref-add">添加</button>
+              <button type="button" class="btn ui-press" id="ref-add" data-glyph="plus">添加</button>
             </div>
             <div class="sb-ref-links" id="ref-links" hidden>
               <span class="sb-field__label" id="ref-links-title">反查</span>
@@ -127,7 +130,7 @@
         </fieldset>
         <p class="sb-form-error" id="form-error" role="alert" hidden></p>
         <div class="sb-actions">
-          <button type="submit" class="btn btn--primary ui-press" id="save">保存修改</button>
+          <button type="submit" class="btn btn--primary ui-press" id="save" data-glyph="save">保存修改</button>
           <button type="button" class="btn ui-press" id="toggle-lock"></button>
           <button type="button" class="btn ui-press" id="reread" hidden>重读最新（放弃表单输入）</button>
         </div>
@@ -236,6 +239,14 @@
   </div>
 </dialog>
 
+<dialog id="add-shot-dialog" class="project-create-dialog" aria-labelledby="add-shot-title">
+<form id="add-shot-form">
+<h2 id="add-shot-title">从素材添加镜头</h2>
+<label>镜头素材<select id="shot-source" required></select></label>
+<label>目标时长（秒）<input id="shot-duration" type="number" min="0.2" max="86400" step="0.1" value="4" required></label>
+<p id="add-shot-status" role="status"></p>
+<div class="create-actions"><button type="button" class="btn" id="cancel-add-shot">取消</button><button type="submit" class="btn btn--primary" id="confirm-add-shot">添加到草稿</button></div>
+</form></dialog>
 <dialog id="ref-dialog" aria-labelledby="ref-dialog-title"><header><h2 id="ref-dialog-title">选择项目素材</h2><button class="btn" type="button" id="ref-close">关闭</button></header><input type="search" id="ref-search" placeholder="搜索文件名或路径" aria-label="筛选项目素材"><p id="picker-count" role="status"></p><div id="ref-grid"></div></dialog>
 <script type="module" src="storyboard.js"></script>
 </body>

@@ -18,6 +18,15 @@ FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
+LOCAL_FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg'
+
+def local_input(path):
+    # Workbench accepts uploaded local media, never media playlists or URL
+    # references masquerading as a supported extension. Legacy CLI keeps its
+    # established input behavior. mov external references default off.
+    opts = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', LOCAL_FORMATS] if os.getenv('STUDIO_RENDER_PHASES') == '1' else []
+    return [*opts, '-i', path]
+
 
 
 def is_image(path):
@@ -29,7 +38,7 @@ def run(*args, cwd=None):
 
 
 def probe(path):
-    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', path))
+    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', *local_input(path)))
     v = next((s for s in info['streams'] if s['codec_type'] == 'video' and not s['disposition']['attached_pic']), {})
     audio = next((s for s in info['streams'] if s['codec_type'] == 'audio'), {})
     fmt_dur = float(info['format']['duration']) if 'duration' in info.get('format', {}) else None
@@ -394,7 +403,7 @@ def render(file, out, preset, interpolate, asset_root=None):
                 continue
             idx_a = in_idx
             in_idx += 1
-            cmd += ['-i', source]
+            cmd += local_input(source)
             if 'end_source' in shot:
                 end_src = asset(shot['end_source'])
                 end_info = probe(end_src)
@@ -403,7 +412,7 @@ def render(file, out, preset, interpolate, asset_root=None):
                                    sha256=sha256_file(end_src), **end_info))
                 idx_b = in_idx
                 in_idx += 1
-                cmd += ['-i', end_src]
+                cmd += local_input(end_src)
                 filters.append(_still_filter(idx_a, width, height, frames, fps, z0, z1) + f',format=rgba[va{i}]')
                 filters.append(_still_filter(idx_b, width, height, frames, fps, z0, z1)
                                + f',format=rgba,fade=t=in:st={dissolve_at:.4f}:d={dissolve_duration:.4f}:alpha=1[vb{i}]')
@@ -447,7 +456,7 @@ def render(file, out, preset, interpolate, asset_root=None):
         play_t = (frames - round(hold_end*fps)) / fps
         idx = in_idx
         in_idx += 1
-        cmd += ['-i', source]
+        cmd += local_input(source)
         motion = f'minterpolate=fps={fps},' if interpolate else ''
         pad_dur = hold_end + 0.5
         filters.append(f'[{idx}:v]trim=start={a}:end={b},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
@@ -487,10 +496,10 @@ def render(file, out, preset, interpolate, asset_root=None):
         ov_idx = in_idx
         in_idx += 1
         if is_image(ov_src):
-            cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', '-i', ov_src]
+            cmd += ['-loop', '1', '-t', f'{ov_dur:.4f}', *local_input(ov_src)]
             chain = f'[{ov_idx}:v]fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
         else:
-            cmd += ['-i', ov_src]
+            cmd += local_input(ov_src)
             chain = f'[{ov_idx}:v]trim=duration={ov_dur:.4f},setpts=PTS-STARTPTS,fps={fps},scale={target_w}:-1:flags=lanczos,format=rgba'
         if fade_in > 0:
             chain += f',fade=t=in:st=0:d={fade_in:.4f}:alpha=1'
@@ -524,7 +533,7 @@ def render(file, out, preset, interpolate, asset_root=None):
         require(audio and (name != 'voiceover' or delay+audio <= duration+.02), '缺少音频或会截断旁白')
         trim = f",atrim=duration={number(p['bgm_limit'], .01, 86400)}" if name == 'bgm' and 'bgm_limit' in p else ''
         shift = f',adelay={round(delay*48000)}S:all=1' if delay else ''
-        cmd += ['-i', path]
+        cmd += local_input(path)
         gain = number(p.get(name+'_db', -18 if name == 'bgm' else 0), -100, 12)
         fade = f',afade=out:st={max(0,duration-1.5)}:d={min(1.5,duration)}' if name == 'bgm' else ''
         filters.append(f'[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo{trim}{shift},volume={gain}dB{fade}[{name}]')
@@ -540,6 +549,8 @@ def render(file, out, preset, interpolate, asset_root=None):
     run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-t', str(duration),
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '224k', '-movflags', '+faststart', 'film.mp4', cwd=out)
+    if os.getenv('STUDIO_RENDER_PHASES') == '1':
+        print('STUDIO_RENDER_PHASE validating', file=sys.stderr, flush=True)
     result = validate(out/'film.mp4', out, shots, dict(source_out_trimmed=trimmed) if trimmed else None)
     require(abs(result['video']-duration) <= .1, '渲染时长偏差过大')
     require(result['frames'] == target_frames, f'渲染帧数错误：预期 {target_frames}，实得 {result["frames"]}')

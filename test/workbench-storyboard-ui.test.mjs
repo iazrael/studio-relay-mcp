@@ -26,6 +26,8 @@ const FILES = {
   '/storyboard.css': 'web/storyboard.css',
   '/style.css': 'web/style.css',
   '/storyboard.js': 'web/storyboard.js',
+  '/storyboard-generation.js': 'web/storyboard-generation.js',
+  '/storyboard-generation.css': 'web/storyboard-generation.css',
   '/tools/workbench-storyboard.mjs': 'tools/workbench-storyboard.mjs',
   '/web/timeline-model.mjs': 'web/timeline-model.mjs',
   '/tools/workbench-storyboard-edit.mjs': 'tools/workbench-storyboard-edit.mjs',

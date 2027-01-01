@@ -359,7 +359,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
 
   // ── 6 · 草稿预排切点：s1 6 秒顺排，字幕仍按原稿 3–7 秒 ──
   await page.getByRole('button', {name: '草稿预排', exact: true}).click();
-  await page.waitForFunction(() => (document.querySelector('.timeline-note--alert')?.textContent ?? '').includes('预估切点'), null, {timeout: 3000});
+  await page.waitForFunction(() => (document.querySelector('.timeline-note')?.textContent ?? '').includes('预估切点'), null, {timeout: 3000});
   assert.match(await previewLabel(page), /草稿预排/, '预览应注明当前模式');
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(0).getAttribute('title'), /0–6/);
   assert.match(await page.locator('.timeline-picture .timeline-clip').nth(1).getAttribute('title'), /6–10/);
