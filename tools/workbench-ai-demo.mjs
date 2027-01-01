@@ -7,14 +7,14 @@ import { createWorkbenchAI } from './workbench-ai.mjs';
 import { createMockCloudCLI } from './workbench-ai-mock.mjs';
 import * as context from './workbench-ai-context.mjs';
 
-export function createDemo() {
+export function createDemo({autoFinish=true}={}) {
   const shot = { projectId: 'demo', shotId: 'shot1', prompt: '保留奶牛造型', narration: '清晨的牧场', locked: false, referenceVersions: ['demo'], constraints: ['保留奶牛造型'] };
   const upstream = createMockCloudCLI({ provider: 'mock', model: 'demo', effort: 'high' });
   const submit = upstream.submit;
   upstream.submit = async input => {
     const ref = await submit(input);
     const run = upstream.runs.find(item => item.runId === ref.runId);
-    setTimeout(() => { if (run.status.state === 'running') run.finish(); }, 500);
+    if(autoFinish)setTimeout(() => { if (run.status.state === 'running') run.finish(); }, 500);
     return ref;
   };
   const abort = upstream.abort;
