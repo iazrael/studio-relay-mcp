@@ -88,6 +88,15 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.ok(Math.abs(await b.evaluate(v=>v.currentTime)-.8)<.05);
   assert.equal(await page.getByLabel('审片对象').inputValue(),'B');
   assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'B');
+  await page.evaluate(()=>window.scrollTo(0,0));
+  const monitor=await b.boundingBox(),controls=await page.locator('.sb-review__controls').boundingBox();
+  assert.ok(monitor.height<=844*.42+1,JSON.stringify(monitor));
+  assert.ok(controls.y>=0&&controls.y+controls.height<=844,JSON.stringify(controls));
+  const mediaFit=await b.evaluate(v=>({fit:getComputedStyle(v).objectFit,width:v.videoWidth,height:v.videoHeight,layout:document.documentElement.scrollWidth,viewport:innerWidth}));
+  assert.equal(mediaFit.fit,'contain');assert.ok(mediaFit.height/mediaFit.width>1.7);
+  assert.equal(mediaFit.layout,mediaFit.viewport);
+  if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT});
+
   await page.setViewportSize({width:1200,height:844});
   assert.equal(await a.isVisible(),true);assert.equal(await b.isVisible(),true);
   await page.getByLabel('审片对象').selectOption('A');
@@ -102,8 +111,7 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.getByLabel('记录当前时间点').check();
   await slider.evaluate(n=>{n.value='1.4';n.dispatchEvent(new Event('input'));});
   assert.match(await page.locator('.sb-review__form label').filter({hasText:'已记录'}).innerText(),/0.80/);
-  const portrait=await b.boundingBox();assert.ok(portrait.height/portrait.width>1.7);
-  if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT,fullPage:true});
+  if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT.replace(/\.png$/,'-review.png'),fullPage:true});
   let releaseRequest;
   const delayed=new Promise(r=>{releaseRequest=r;});
   let arrive;
