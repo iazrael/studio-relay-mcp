@@ -745,6 +745,9 @@ async function selectShot(key) {
       timelineEntry = {scroller: document.querySelector('.sb-workspace'), scroll: 0, focus: $('back-to-list')};
     }
     if (switched) document.querySelector('.sb-workspace').scrollTop = 0;
+    // Move the existing return control before focusing it; the observer can
+    // otherwise reparent the already-focused node and drop keyboard focus.
+    updateMobileNav();
     $('back-to-list').focus();
   } else if (switched) {
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
