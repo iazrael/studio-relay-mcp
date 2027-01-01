@@ -464,7 +464,7 @@ def render(file, out, preset, interpolate, asset_root=None):
     video_label = 'v'
     media_overlays = [item for item in p.get('overlays', []) if 'source' in item]
     if media_overlays:
-        filters.append(f'[{video_label}]fps={fps}[vbase]')
+        filters.append(f'[{video_label}]settb=1/{fps},setpts=N[vbase]')
         video_label = 'vbase'
     for k, ov in enumerate(media_overlays):
         require('text' not in ov, '叠层不能同时指定 text 和 source')

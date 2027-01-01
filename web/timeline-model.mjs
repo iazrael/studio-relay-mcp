@@ -79,10 +79,8 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],mode='origin
     if(!draft){mapped.push({...c});return;}
     const edit=get(edits?.captions,index)??{}, text=edit.text??c.text, original={...c,text,...(own(edit,'start')?{start:edit.start,end:edit.end}:{})};
     c=original;
-    // Legacy captions exactly matching a single whole shot are safely migratable.
-    // An explicitly absolute or crossing cue never follows a shot by inference.
-    const exact=shots.filter(s=>s.start===c.start && s.end===c.end);
-    const anchor=own(edit,'shotId') ? edit.shotId : own(c,'shotId') ? c.shotId : (exact.length===1?exact[0].id:null);
+    // Timing coincidence is not an ownership contract, even for a whole-shot cue.
+    const anchor=own(edit,'shotId') ? edit.shotId : c.shotId;
     const group=groups.get(anchor);
     if(!group || c.start<group.shot.start || c.end>group.shot.end || group.shot.end<=group.shot.start) {
       mapped.push(original);notes.push(`字幕 ${index+1} 保留绝对时间`);return;
@@ -100,7 +98,12 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],mode='origin
     mapped.push(...runs);
   });
   const track=(k,list)=>draft&&edits?.audio?.[k]?.muted ? [] : list.filter(span).map(x=>{const shift=draft?(edits?.audio?.[k]?.start??0):0;return {...x,start:sec(x.start+shift),end:sec(x.end+shift)};});
-  const result={picture,unplaced,captions:mapped,voice:track('voice',voice),bgm:track('bgm',bgm),notes};
+  const pictureEnd=Math.max(0,...picture.map(x=>x.end));
+  const music=track('bgm',bgm);
+  const result={picture,unplaced,captions:mapped,voice:track('voice',voice),
+    bgm:draft?music.map(x=>({...x,end:Math.min(x.end,pictureEnd)})).filter(span):music,notes,pictureEnd};
+  result.exportBlock=result.voice.some(s=>s.end>pictureEnd+.02)?'配音超出画面，请调整音轨或镜头时长后导出。':
+    mapped.some(c=>c.end>pictureEnd)?'字幕超出画面，请调整字幕起止时间后导出。':'';
   result.end=Math.max(0,...[result.picture,result.captions,result.voice,result.bgm].flat().map(x=>x.end));
   return result;
 }

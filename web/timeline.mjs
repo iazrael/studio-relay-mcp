@@ -293,13 +293,14 @@ export function createTimeline(root, {select,onEdit,onExport}) {
     const alertText = error
       || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
+      || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
       || (mode === 'draft' ? ['预估切点 · 镜头绑定字幕随画面移动；音轨不拉伸。',m.notes?.length?m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':''):''].filter(Boolean).join(' ') : '');
     if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
     if(mode==='draft' && (onEdit||onExport)) {
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
       const ed=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
         edits:editHost.edits??{},captions:projection.captions??[],shots:current,editable:Boolean(editHost.editable&&onEdit),
-        canExport:Boolean(editHost.canExport),onExport,onEdit:async next=>{pause();await onEdit(validateTimelineEdits(next,current));}});
+        canExport:Boolean(editHost.canExport&&!m.exportBlock),onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
       ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected)editorOpen=ed.open;};root.append(ed);
     }
     const tracks = node('div','timeline-tracks');

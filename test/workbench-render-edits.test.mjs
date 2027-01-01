@@ -10,7 +10,7 @@ import {assertTimelineLocks,buildTimeline,validateTimelineEdits} from '../web/ti
 
 test('镜头范围、分割、绑定字幕和绝对字幕源于一个模型，音轨延后不变速',()=>{
   const shots=[{id:'a',start:0,end:4,duration:5,source:'a.mp4'},{id:'b',start:4,end:8,duration:4,source:'b.mp4'}];
-  const captions=[{start:0,end:4,text:'第一镜'}, {start:4,end:8,text:'第二镜'}, {start:3,end:6,text:'跨镜'}, {start:1,end:2,text:'覆盖',shotId:null}];
+  const captions=[{start:0,end:4,text:'第一镜',shotId:'a'}, {start:4,end:8,text:'第二镜',shotId:'b'}, {start:3,end:6,text:'跨镜'}, {start:1,end:2,text:'覆盖',shotId:null}];
   const opts={shots,captions,voice:[{start:0,end:3}],mode:'draft'};
   let m=buildTimeline(opts);
   assert.deepEqual(m.captions.map(s=>[s.start,s.end]),[[0,5],[5,9],[3,6],[1,2]]);
@@ -33,7 +33,7 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   await mkdir(assets,{recursive:true});
   for(const [f,c] of [['r',[200,0,0]],['g',[0,190,0]],['b',[0,0,200]]])await writeFile(join(assets,f+'.png'),art(c));
   const shots=[{id:'a',start:0,end:1,duration:1,source:'assets/r.png'},{id:'b',start:1,end:2,duration:1,source:'assets/g.png'}];
-  const original=JSON.stringify({shots,captions:[{start:0,end:1,text:'A'},{start:1,end:2,text:'B'}]});
+  const original=JSON.stringify({shots,captions:[{start:0,end:1,text:'A',shotId:'a'},{start:1,end:2,text:'B',shotId:'b'}]});
   await writeFile(join(base,'draft.json'),original);await writeFile(join(base,'project.json'),original);
   const doc={projectId,shots:[{...shots[0],duration:2},{...shots[1],adoptedCandidate:{id:'picked',source:'assets/b.png'}}],timeline:{clips:{a:[{in:0,out:1},{in:1,out:2}]}}};
   const result=await exportTimeline(root,projectId,{revision:2,doc});

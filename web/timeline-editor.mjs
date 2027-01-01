@@ -7,8 +7,8 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   const group=(title)=>{const fs=el('fieldset');fs.append(el('legend',title));body.append(fs);return fs;};
   const input=(host,label,value,type='number')=>{const l=el('label',label);const i=el('input');i.type=type;i.value=value;if(type==='number'){i.step='0.01';i.min='0';}l.append(i);host.append(l);return i;};
   const select=(host,label,values)=>{const l=el('label',label);const s=el('select');for(const [key,name] of values){const o=el('option',name);o.value=key;s.append(o);}l.append(s);host.append(l);return s;};
-  const act=(host,name,run,active=true)=>{const b=el('button',name);b.type='button';b.className='btn';b.disabled=!active;b.onclick=async()=>{b.disabled=true;try{const msg=await run();if(msg)feedback.textContent=msg;}catch(error){feedback.textContent=error.message;}finally{b.disabled=!active;}};host.append(b);};
-  const persist=async (section,key,value)=>{const next={...edits,[section]:{...edits[section],[key]:value}};await onEdit(next);return '已修改草稿，请保存后导出。';};
+  const act=(host,name,run,active=true)=>{const b=el('button',name);b.type='button';b.className='btn';b.disabled=!active;b.onclick=async()=>{b.disabled=true;try{const msg=await run();if(typeof msg==='string')feedback.textContent=msg;}catch(error){feedback.textContent=error.message;}finally{b.disabled=!active;}};host.append(b);return b;};
+  const persist=async (section,key,value)=>{const next={...edits,[section]:{...edits[section],[key]:value}};if(await onEdit(next)===false)throw Error('草稿未修改，请查看工作台提示。');return '已修改草稿，请保存后导出。';};
   if(shot && part && editable && !shot.locked) {
     const fs=group(shot.id+' · 片段 '+(part.part+1));const a=input(fs,'入点',part.localIn),b=input(fs,'出点',part.localOut);
     const update=(items)=>{const parts=[...(edits.clips?.[shot.id]??[{in:0,out:shot.duration}])];parts.splice(part.part,1,...items);return persist('clips',shot.id,parts);};
@@ -27,7 +27,9 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
     function audio(){const v=edits.audio?.[track.value];start.value=v?.start??0;enabled.value=v?.muted?'off':'on';}track.onchange=audio;audio();
     act(fs,'应用音轨',()=>persist('audio',track.value,{muted:enabled.value==='off',start:start.valueAsNumber}));
   }
-  if(typeof onExport==='function'){const fs=group('本地成片');act(fs,'导出已保存草稿',async()=>{feedback.textContent='正在本地渲染…';const out=await onExport();return '已导出：'+out.file;},canExport);}
+  if(typeof onExport==='function'){const fs=group('本地成片');const button=act(fs,'导出已保存草稿',async()=>{feedback.textContent='正在本地渲染…';const out=await onExport();feedback.textContent='已导出：'+out.file;
+      if(/^\/media\/[A-Za-z0-9_-]+$/.test(out.mediaUrl??'')){const link=el('a','打开成片');link.href=out.mediaUrl;link.target='_blank';link.rel='noopener';feedback.append(' · ',link);}
+    },canExport);button.dataset.timelineExport='';}
   body.append(feedback);return wrap;
 }
 

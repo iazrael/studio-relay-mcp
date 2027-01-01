@@ -1,13 +1,14 @@
 // Explicit user-triggered, local-only render. Never enqueue a generation or write a source file.
 import {constants,createWriteStream} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
 import {open,mkdtemp,mkdir,rename,rm,writeFile,readFile,lstat,realpath} from 'node:fs/promises';
-import {join,relative,basename,extname,dirname} from 'node:path';
+import {join,basename,extname,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {execFile} from 'node:child_process';
 import {buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
-import {readTimeline} from './workbench-timeline.mjs';
+import {timelineProjection} from './workbench-timeline.mjs';
 const run=promisify(execFile);
 const kit=fileURLToPath(new URL('./videokit.py',import.meta.url));
 const allowedImage=/^\.(png|jpe?g|webp)$/i;
@@ -16,10 +17,12 @@ const fail=m=>{throw Error(m);};
 async function dir(path){
   const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink())fail('工程或导出目录无效');return path;
 }
-async function json(path) {
+async function json(path, expected) {
   let handle;try{handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);}
-  catch(e){if(e.code==='ENOENT')return {};throw e;}
-  try{const st=await handle.stat();if(!st.isFile()||st.size>32*1024*1024)fail('原稿不是可读的项目文件');return JSON.parse(await handle.readFile('utf8'));}
+  catch(e){if(e.code==='ENOENT'){if(expected)fail('制作源文件已移除，请重读草稿');return {};}throw e;}
+  try{const st=await handle.stat();if(!st.isFile()||st.size>32*1024*1024)fail('原稿不是可读的项目文件');const buf=await handle.readFile();
+    if(expected===null || (expected!==undefined && (buf.length!==expected.bytes||createHash('sha256').update(buf).digest('hex')!==expected.sha256))) fail('制作源文件与草稿版本不匹配，请重新读取');
+    return JSON.parse(buf);}
   finally{await handle.close();}
 }
 async function media(base,name){
@@ -79,11 +82,13 @@ export function makeRenderPlan({doc,project={},draft={},projection={}}){
   return {manifest,duration:filmEnd,notes:m.notes,cuts:m.picture.map(s=>({shotId:s.id,part:s.part,start:s.start,end:s.end,localIn:s.localIn,localOut:s.localOut}))};
 }
 
-export async function exportTimeline(root,projectId,{revision,doc}){
+export async function exportTimeline(root,projectId,{revision,doc,sources:expectedSources}){
   if(!Number.isSafeInteger(revision)||revision<=0||!projectId||projectId==='.'||projectId==='..'||/[\\/\x00-\x1f]/.test(projectId)||doc?.projectId!==projectId)fail('项目或已保存版本无效');
   const projectDir=await dir(join(await realpath(root),projectId));
   const base=await dir(join(projectDir,'制作'));
-  const [project,draft,projection]=await Promise.all([json(join(base,'project.json')),json(join(base,'draft.json')),readTimeline(root,projectId)]);
+  const readSource=key=>json(join(base,key+'.json'),expectedSources?.[key]);
+  const [project,draft]=await Promise.all([readSource('project'),readSource('draft'),readSource('production')]);
+  const projection=timelineProjection(draft,project);
   const plan=makeRenderPlan({doc,project,draft,projection}),p=plan.manifest;
   const sources=new Set([...p.shots.flatMap(s=>[s.source,s.end_source]),...(p.overlays??[]).map(o=>o.source),p.bgm,p.voiceover].filter(Boolean));
   for(const src of sources)await media(base,src);
@@ -101,10 +106,12 @@ export async function exportTimeline(root,projectId,{revision,doc}){
     const report=JSON.parse(await readFile(join(work,'report.json'),'utf8'));
     if(!Number.isFinite(report.video)||Math.abs(report.video-plan.duration)>.1)fail('成片时长验收失败');
     for(const {origin,stamp} of receipts) if(await realpath(origin)!==origin || identity(await lstat(origin,{bigint:true}))!==stamp)fail('导出期间素材已更换，请重新导出');
+    if(expectedSources) await Promise.all(['draft','project','production'].map(readSource));
     await rename(input,join(work,'timeline.json'));
     await writeFile(join(work,'timeline-cuts.json'),JSON.stringify({revision,expected:plan.duration,cuts:plan.cuts,notes:plan.notes},null,2),{flag:'wx'});
     const final=join(renders,'v'+revision+'-'+basename(staging).slice('.render-'.length));
     await rename(work,final);
-    return {revision,directory:relative(projectDir,final),file:relative(projectDir,join(final,'film.mp4')),duration:report.video,shots:p.shots.length,captions:p.captions.length};
+    const directory='制作/renders/'+basename(final);
+    return {revision,directory,file:directory+'/film.mp4',duration:report.video,shots:p.shots.length,captions:p.captions.length};
   }finally{await rm(staging,{recursive:true,force:true});}
 }

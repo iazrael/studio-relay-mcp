@@ -19,6 +19,9 @@ export async function readTimeline(root, projectId) {
     } finally { await file.close(); }
   }
   const [draft, project] = await Promise.all([read('draft.json'), read('project.json')]);
+  return timelineProjection(draft, project);
+}
+export function timelineProjection(draft, project){
   const raw = Array.isArray(draft?.captions) ? draft.captions : Array.isArray(project?.captions) ? project.captions : [];
   const captions = raw.filter(c => c && typeof c.text === 'string' && c.text.trim() && Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start).map(({start,end,text,shotId,anchor}) => ({start,end,text,...(typeof shotId==='string' || shotId===null || anchor==='absolute' ? {shotId:shotId??null}: {})}));
   const path = value => typeof value === 'string' && value.trim() && !value.includes('\\') && !/^(?:\/|[a-z]:)/i.test(value) && !/(?:^|\/)\.\.(?:\/|$)/.test(value) ? value.trim() : null;
