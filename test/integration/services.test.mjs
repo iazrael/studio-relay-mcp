@@ -164,7 +164,7 @@ test('independent Workbench stages a real reference, recovers an original receip
   await request('/api/projects',{method:'POST',body:{number:1,name:'隔离验收'},status:201});
   await request(path+'/assets/import?name=reference.png',{method:'POST',body:src,
     headers:{'content-type':'application/octet-stream'},status:[200,201]});
-  const initial=await json(request(path+'/storyboard-draft'));
+  const initial=await json(request(path+'/storyboard-draft',{status:404}));
   const shot=n=>({id:'shot-new-00000000-0000-4000-8000-'+String(n).padStart(12,'0'),draftAdded:true,
     source:null,start:0,end:0,duration:3,narration:'',prompt:'原创测试镜头',referenceIds:[],candidateIds:[],captionTexts:[],locked:false});
   const shots=[shot(1),shot(2)];
@@ -221,7 +221,8 @@ test('independent Workbench stages a real reference, recovers an original receip
   const {asset}=await json(request(first,{method:'POST',body:collection}));
   const bytes=Buffer.from(await (await request('/media/'+asset.id)).arrayBuffer());
   assert.equal(asset.sha256,sha(bytes));assert.equal(asset.sha256,done.result.sha256);
-  assert.equal(PNG.sync.read(bytes).width,asset.width);
+  assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+  assert.equal(bytes.readUInt32BE(16),asset.width);assert.equal(bytes.readUInt32BE(20),asset.height);
   assert.deepEqual(asset.firstFrame,{shotId:shots[0].id,requestId:preview.requestId});
   const {asset:repeat}=await json(request(first,{method:'POST',body:collection}));
   assert.deepEqual(repeat,asset);
@@ -264,7 +265,7 @@ test('MCP provider unavailable before click is blocked; a real isolated TTS rece
   let wb=await f.workbench(owner.url),request=http(wb.url);
   const path='/api/projects/'+encodeURIComponent('第02期-旁白隔离'),narrations=path+'/narrations';
   await request('/api/projects',{method:'POST',body:{number:2,name:'旁白隔离'},status:201});
-  let snap=await json(request(path+'/storyboard-draft'));
+  let snap=await json(request(path+'/storyboard-draft',{status:404}));
   const narrationText='清晨雾起。';
   await request(path+'/storyboard-draft',{method:'PUT',body:{baseRevision:0,sources:snap.sources,
     doc:{projectId:'第02期-旁白隔离',warnings:snap.storyboard.warnings,shots:[],
