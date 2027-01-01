@@ -21,7 +21,7 @@ test('手机进度以真实镜头按钮导航；落盘版本与未保存内容�
   browser=await chromium.launch();const page=await browser.newPage({viewport:{width:320,height:720}});page.setDefaultTimeout(4000);
   await page.goto('http://127.0.0.1:'+server.address().port);
   await page.getByRole('button',{name:'任务 1',exact:true}).click();
-  await page.getByRole('button',{name:/s2/}).click();
+  await page.getByRole('button',{name:/镜头 2/}).click();
   assert.deepEqual(await page.evaluate(()=>window.hits),['s2']);
   assert.ok(await page.getByText('校样 · 历史版本').isVisible());
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);

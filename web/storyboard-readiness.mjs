@@ -1,6 +1,6 @@
 const names={prepare:'待准备',generate:'待生成',pending:'进行中',reconcile:'待核对',review:'候选待审',adopted:'已采用',unknown:'未知'};
 const groups={
-  picture:{label:'待画面',icon:'▧',states:['prepare','generate','unknown']},
+  picture:{label:'待准备',icon:'▧',states:['prepare','generate','unknown']},
   tasks:{label:'任务',icon:'◷',states:['pending','reconcile']},
   review:{label:'审片',icon:'◇',states:['review']},
   adopted:{label:'采用',icon:'✓',states:['adopted']}
@@ -27,7 +27,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl
     if(!model)return;
     const {shots,counts,proof,delivery}=model;
     const progress=el('div','readiness-bar');
-    progress.setAttribute('role','img');progress.setAttribute('aria-label',`${counts.adopted??0}/${shots.length} 镜头已采用`);
+    progress.setAttribute('role','img');progress.setAttribute('aria-label',`${shots.filter(s=>s.adopted===true||s.state==='adopted').length}/${shots.length} 镜头已采用`);
     for(const key of Object.keys(names)){if(!(counts[key]>0))continue;const seg=el('span','readiness-'+key);seg.style.flexGrow=String(counts[key]);progress.append(seg);}
     root.append(progress);
     const filters=el('div','readiness-filters');
@@ -45,7 +45,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl
     if(selected&&!last.dirty){
       const list=el('div','readiness-shots');
       for(const shot of shots.filter(s=>matches(s,selected))){
-        const button=el('button','readiness-shot',shot.shotId);
+        const button=el('button','readiness-shot','镜头 '+(shots.indexOf(shot)+1));
         if(!shot.shotId)continue;
         button.type='button';
         const note=shot.issues?.[0]?.label; if(note)button.append(el('span','readiness-shot-status',shot.state==='review'?note:names[shot.state]));
