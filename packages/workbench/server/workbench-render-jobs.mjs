@@ -1,6 +1,7 @@
 // Durable local render journal. Only explicit requests create a render. Reading
 // history cannot create, resume, cancel or delete one.
 import {randomUUID} from 'node:crypto';
+import {constants} from 'node:fs';
 import {lstat,mkdir,realpath,open,link,unlink,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {safeBytes} from './workbench-generation-ledger.mjs';
@@ -53,15 +54,37 @@ async function journalDir(root,projectId,create=false){
   const base=await checkedDir(join(await checkedDir(join(await realpath(root),projectId)),'制作'));
   try{return await checkedDir(join(base,'renders'),create);}catch(e){if(!create&&e.code==='ENOENT')return null;throw e;}
 }
+// A writer publishes a complete journal by renaming a new file over the
+// old one. A concurrent reader can hold the old inode: Linux/macOS decrement
+// its link count and change its ctime, without changing its bytes. Validate a
+// complete snapshot, not the identity of the currently published pathname.
+// This exception applies only to the replace-only render journal; the shared
+// immutable media/receipt reader and the owner locks remain unchanged.
+async function journalBytes(dir){
+  const path=join(dir,JOURNAL_NAME);
+  let fd;
+  try{
+    if(await realpath(path)!==path)throw broken();
+    fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    const before=await fd.stat({bigint:true});
+    if(!before.isFile()||before.size>80n*1024n*1024n)throw broken();
+    const bytes=await fd.readFile(),after=await fd.stat({bigint:true});
+    if(after.size!==before.size||BigInt(bytes.length)!==before.size||after.mtimeNs!==before.mtimeNs)throw broken();
+    if(after.ctimeNs!==before.ctimeNs){
+      const current=await lstat(path,{bigint:true});
+      if(before.nlink!==1n||after.nlink!==0n||!current.isFile()||
+         (current.dev===after.dev&&current.ino===after.ino))throw broken();
+    }
+    return bytes;
+  }finally{await fd?.close();}
+}
 async function readJournal(dir,projectId){
   if(!dir)return {schemaVersion:1,jobs:[]};
   if(!await stat(join(dir,JOURNAL_NAME))){
     if(await stat(join(dir,'.jobs.sqlite')))throw broken();
     return {schemaVersion:1,jobs:[]};
   }
-  const bytes=await safeBytes(dir,JOURNAL_NAME);
-  if(!bytes)throw broken();
-  return validateRenderJournal(JSON.parse(bytes),projectId);
+  return validateRenderJournal(JSON.parse(await journalBytes(dir)),projectId);
 }
 // The owner lock is installed with an atomic link, so readers never encounter a
 // half-written owner. Stale takeover is serialized; a crashed takeover mutex
