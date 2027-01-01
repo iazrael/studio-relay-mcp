@@ -41,10 +41,14 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   const row=rows.get(preview.requestId),path=join(studio,'outputs',preview.requestId+'.mp4');row.state='complete';row.result=JSON.stringify({path,sha256:'0'.repeat(64),bytes:1,clip_id:'clip',browserResult:{clip_id:'clip'}});
   await writeFile(path,'invalid');assert.equal((await post({action:'collect',requestId:preview.requestId,confirmed:true})).status,409);assert.equal((await get(draft)).storyboard.candidates?.length??0,0);
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-y','-loop','1','-i',join(dir,'assets/frame.jpg'),'-t','0.5','-vf','scale=180:-2','-pix_fmt','yuv420p','-an',path]);const bytes=await readFile(path);row.result=JSON.stringify({path,sha256:hash(bytes),bytes:bytes.length,clip_id:'clip',browserResult:{clip_id:'clip'}});
+  // Another shot's save does not strand the original request. Even edits to this
+  // shot are allowed to collect the immutable result as a visibly old candidate.
+  assert.equal((await get(generation)).records[0].collect,true);
+  const changed=await get(draft);changed.draft.shots[0].prompt='当前新输入，不被旧生成结果覆盖';assert.equal((await fetch(draft,{method:'PUT',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify({baseRevision:2,doc:changed.draft})})).status,200);
   await page.reload();await page.locator('.sb-shot').first().click();await page.locator('#shot-generation summary').click();await page.getByText('历史候选 · 原版本 1，不代表当前输入').waitFor();await page.getByRole('button',{name:'收录为候选',exact:true}).click();await page.getByText('已收录候选',{exact:true}).waitFor();
   const after=await get(draft),take=after.storyboard.candidates.find(c=>c.id===preview.requestId);assert.equal(take.sha256,hash(bytes));assert.equal(take.shotId,'s1');assert.equal(take.generationRevision,1);assert.equal(after.draft.shots[0].adoptedCandidate,undefined);
   assert.deepEqual(await readFile(join(dir,'project.json')),original);assert.deepEqual(await readFile(join(dir,'assets/frame.jpg')),jpg);
   await page.locator('#versions summary').click();await page.locator('.sb-version').filter({hasText:preview.requestId}).getByRole('button',{name:'采用此版本'}).click();await page.getByRole('button',{name:'保存修改'}).click();
-  await page.waitForFunction(()=>document.querySelector('#dirty')?.textContent.includes('已落盘版本 3'));const saved=await get(draft);assert.equal(saved.draft.shots[0].adoptedCandidate.id,preview.requestId);assert.equal(saved.version,3);assert.equal(submits,1);
+  await page.waitForFunction(()=>document.querySelector('#dirty')?.textContent.includes('已落盘版本 4'));const saved=await get(draft);assert.equal(saved.draft.shots[0].adoptedCandidate.id,preview.requestId);assert.equal(saved.version,4);assert.equal(saved.draft.shots[0].prompt,'当前新输入，不被旧生成结果覆盖');assert.equal(saved.draft.shots[1].narration,'其他镜头修改后保存');assert.equal(submits,1);
   if(process.env.RELAY_GENERATION_CAPTURE)await page.screenshot({path:join(process.env.RELAY_GENERATION_CAPTURE,'candidate-adopted.png')});
 });
