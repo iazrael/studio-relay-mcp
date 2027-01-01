@@ -16,7 +16,8 @@
     "test:workbench-media": "node tools/test-suites.mjs media",
     "test:flow-browser": "node tools/test-suites.mjs flow",
     "test:video": "node tools/test-suites.mjs video",
-    "test:all": "node tools/test-suites.mjs all"
+    "test:all": "node tools/test-suites.mjs all",
+    "test:workbench-phase2": "node tools/test-suites.mjs phase2"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",

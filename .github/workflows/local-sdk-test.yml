@@ -51,6 +51,9 @@ jobs:
       - run: npm run test:workbench-acceptance
         env:
           WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
+      - run: npm run test:workbench-phase2
+        env:
+          WORKBENCH_EVIDENCE_ROOT: ${{ runner.temp }}/workbench-evidence
       - uses: actions/upload-artifact@v4
         if: always()
         with:
