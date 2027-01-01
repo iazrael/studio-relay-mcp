@@ -44,6 +44,11 @@ function requireNative() {
 
 if (selected==='list') {
  console.log(JSON.stringify(suites,null,2));
+} else if(selected==='phase5') {
+ requireNative();
+ const layout=await run(process.execPath,['tools/acceptance/workbench-phase5-layout.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000);
+ const trial=await run(process.execPath,['tools/acceptance/workbench-phase5-trial.mjs'],{...env,STUDIO_TEST_PROFILE:'phase5'},600_000);
+ if(!layout||!trial)process.exitCode=1;
 } else if(selected==='acceptance'||selected==='phase2'||selected==='phase3'||selected==='phase4'||selected==='visual') {
  requireNative();
  const script=selected==='phase4'?'tools/acceptance/workbench-phase4.mjs':selected==='phase3'?'tools/acceptance/workbench-phase3.mjs':selected==='visual'?'tools/acceptance/workbench-mobile-visual.mjs':selected==='phase2'?'tools/acceptance/workbench-phase2.mjs':'tools/acceptance/workbench.mjs';
