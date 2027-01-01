@@ -8,7 +8,7 @@ import {promisify,isDeepStrictEqual as equal} from 'node:util';
 import {encodeId,scanAssets,MEDIA_TYPES} from './workbench-asset-index.mjs';
 import {candidateMediaHash} from './workbench-shot-candidates.mjs';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
-import {once,safeBytes,safeDir,sha,generationRecords} from './workbench-generation-ledger.mjs';
+import {taskOrigin,hasMigrationProof,once,safeBytes,safeDir,sha,generationRecords} from './workbench-generation-ledger.mjs';
 const exec=promisify(execFile), ledger='.workbench-first-frames';
 const idPattern=/^wb-draw-[a-f0-9]{64}$/;
 const filePattern=/^(wb-draw-[a-f0-9]{64})\.(png|jpg|webp)$/;
@@ -28,25 +28,26 @@ function currentShot(snapshot,id){
 }
 const imageExtension=src=>({'.png':'png','.jpg':'jpg','.jpeg':'jpg','.webp':'webp'})[extname(src).toLowerCase()];
 function argsOf(r){const a=r.input;return {request_id:r.requestId,session:a.session,prompt:a.prompt,references:a.references.map(x=>x.name),model:a.model,...(Object.keys(a.options).length?{options:a.options}:{})};}
-function valid(r,dir,projectId,id){
+export function validFirstFrameRecord(r,origin,projectId,id,attested=false){
   const a=r?.input;
   return idPattern.test(id)&&r?.format===1&&r.requestId===id&&a?.projectId===projectId&&typeof a.shotId==='string'&&Number.isSafeInteger(a.revision)&&a.revision>0
     &&(a.source===null?a.sourceSha===null:typeof a.source==='string'&&hash(a.sourceSha))&&typeof a.prompt==='string'&&Array.isArray(a.references)&&a.references.every(x=>typeof x.source==='string'&&hash(x.sha256)&&x.name===x.sha256+'.'+imageExtension(x.source))
     &&a.references.length<=4&&typeof a.session==='string'&&a.plan?.sessionKey==='draw:named:'+a.session&&a.plan.modelId===a.model
-    &&a.options&&typeof a.options==='object'&&id==='wb-draw-'+digest([dirname(dirname(dir)),a]);
+    &&a.options&&typeof a.options==='object'&&(attested||id==='wb-draw-'+digest([origin,a]));
 }
-async function readRecord(dir,projectId,id) {
-  const r=json(await safeBytes(dir,ledger+'/'+id+'.json',256*1024));
-  return valid(r,dir,projectId,id)?r:null;
+async function readRecord(dir,projectId,id,origin) {
+  const bytes=await safeBytes(dir,ledger+'/'+id+'.json',256*1024),r=json(bytes);
+  origin??=await taskOrigin(dirname(dirname(dir)));
+  return validFirstFrameRecord(r,origin,projectId,id,await hasMigrationProof(dir,ledger,id,projectId,origin,bytes))?r:null;
 }
-async function records(dir,projectId,shotId){
+export async function firstFrameRecords(dir,projectId,shotId){
   const path=join(dir,ledger);if(await realpath(path).catch(()=>null)!==path)return [];
-  const all=[];
+  const origin=await taskOrigin(dirname(dirname(dir))),all=[];
   for(const name of await readdir(path)){
     const id=name.slice(0,-5);if(!name.endsWith('.json')||!idPattern.test(id))continue;
-    const r=await readRecord(dir,projectId,id);
+    const r=await readRecord(dir,projectId,id,origin);
     if(!r)fail('首帧意图登记已损坏，请人工核对。');
-    if(r.input.shotId===shotId)all.push(r);
+    if(shotId===undefined||r.input.shotId===shotId)all.push(r);
   }
   return all.sort((a,b)=>b.input.revision-a.input.revision||String(b.createdAt).localeCompare(String(a.createdAt)));
 }
@@ -149,6 +150,7 @@ async function derive({rootReal,projectId,shotId,mcp,dir,snapshot,settings,refer
     if(refs.some(x=>x.sha256===value))fail('参考图重复。');
     refs.push({source,sha256:value,name:value+'.'+format,bytes});
   }
+  const origin=await taskOrigin(rootReal);
   let model,plan,base,planHash;
   try{
     const prompt=raw.prompt.trim(),names=refs.map(x=>x.name);
@@ -157,15 +159,21 @@ async function derive({rootReal,projectId,shotId,mcp,dir,snapshot,settings,refer
     // A fresh named session is derived from the complete immutable base plan,
     // independently of the final digest; it cannot inherit an earlier chat.
     base={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,source:shot.source,sourceSha,prompt,model:model.id,options:basePlan.options,references:refs.map(({bytes,...v})=>v)};
-    const session='wb-first-'+digest([rootReal,base,basePlan]);
+    const session='wb-first-'+digest([origin,base,basePlan]);
     const args={request_id:'validation',session,prompt,model:model.id,references:names,...(Object.keys(basePlan.options).length?{options:basePlan.options}:{})};
     const prepared=await mcp.call('generation_prepare',{tool:'draw',args});
     plan=prepared.plan;planHash=prepared.plan_sha256;
     base={...base,session,plan};
   }catch(e){if(e instanceof McpOffline)throw e;fail('本地生图模型或网页参数尚未完成校准。');}
-  const confirmation=digest([rootReal,base]);
+  const confirmation=digest([origin,base]);
   const r={format:1,requestId:'wb-draw-'+confirmation,input:base};
   return {r,confirmation,refs,model,planHash};
+}
+// Session names change across the legacy-to-portable transition. The entire
+// source, shot, references and effective plan must still match for deduplication.
+function sameDraw(r,d){
+  const strip=({session,plan,...intent})=>{const {sessionKey,...settings}=plan;return {...intent,settings};};
+  return r.requestId===d.requestId||equal(strip(r.input),strip(d.input));
 }
 async function canSubmitFlow(dir,projectId,shotId,mcp){
   for(const r of await generationRecords(dir,projectId,{strict:true})){
@@ -197,7 +205,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,mc
   if(await realpath(dir).catch(()=>null)!==dir)return reply(404,{error:'项目制作目录不可用。'});
   const referenceOptions=()=>scanAssets(rootReal,projectId).then(images);
   const read=async(settings)=>{
-    const snapshot=(await readDraft()).body,all=await records(dir,projectId,shotId),options=await referenceOptions();
+    const snapshot=(await readDraft()).body,all=await firstFrameRecords(dir,projectId,shotId),options=await referenceOptions();
     let preview=null,reason=null,modelOptions=[];
     try{
       const {model}=await mcp.call('generation_prepare',{tool:'draw',args:{request_id:'validation',prompt:'validation',references:[]}});
@@ -206,7 +214,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,mc
     try{
       const d=await derive({rootReal,projectId,shotId,mcp,dir,snapshot,settings,referenceOptions:options});
       modelOptions=[d.model];const a=d.r.input;
-      if(all.some(r=>r.requestId===d.r.requestId))reason='已有原任务，请核对状态，不会重复生成。';
+      if(all.some(r=>sameDraw(r,d.r)))reason='已有原任务，请核对状态，不会重复生成。';
       else {
         for(const r of all){const j=await jobFor(mcp,r);if(!terminal.has(j?.state)&&!(j===null&&await abandoned(dir,r.requestId)))fail('该镜头有未核对的原首帧任务，请先核对原号。');}
       }
@@ -224,7 +232,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,mc
         if(!await verifyLockOwnership(draftStore,rootReal,projectId))fail('另一实例持有草稿写锁。',403);
         const s=(await readDraft()).body;currentShot(s,shotId);return s;
       };
-      const snapshot=await check(),all=await records(dir,projectId,shotId);
+      const snapshot=await check(),all=await firstFrameRecords(dir,projectId,shotId);
       if(body.action==='abandon'){
         const r=all.find(r=>r.requestId===body.requestId);
         if(!r||await jobFor(mcp,r)||await receipt(dir,r))fail('只能明确放弃无原任务记录的首帧登记。');
@@ -240,7 +248,7 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,mc
       const make=async snapshot=>derive({rootReal,projectId,shotId,mcp,dir,snapshot,settings:body.settings,referenceOptions:await referenceOptions()});
       const d=await make(snapshot),r=d.r;
       if(body.digest!==d.confirmation)fail('首帧描述、草稿版本或参考图已改变，请重新确认。');
-      const old=all.find(r=>r.requestId===d.r.requestId);
+      const old=all.find(r=>sameDraw(r,d.r));
       if(old)return reply(200,{record:await status(dir,old,mcp,snapshot)});
       for(const v of all){const j=await jobFor(mcp,v);if(!terminal.has(j?.state)&&!(j===null&&await abandoned(dir,v.requestId)))fail('先核对未完成的原首帧任务。');}
       await canSubmitFlow(dir,projectId,shotId,mcp);
@@ -257,4 +265,11 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,mc
       return reply(200,{record:await status(dir,r,mcp,snapshot)});
     });
   }catch(e){const problem=safeError(e);return reply(problem.status,{error:problem.message});}
+}
+
+// Migration calls this only after the original intent validates at its old location.
+export async function verifiedFirstFrameOutput(dir,r){
+  const p=await receipt(dir,r);if(!p)return false;
+  const source='assets/'+r.requestId+'.'+p.format;
+  return (await lstat(join(dir,source)).catch(()=>null))?.size===p.bytes&&await candidateMediaHash(dir,source)===p.sha256;
 }

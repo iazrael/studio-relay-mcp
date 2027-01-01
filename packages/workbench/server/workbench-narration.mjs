@@ -7,7 +7,7 @@ import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual as equal} from 'node:util';
 import {encodeId} from './workbench-asset-index.mjs';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
-import {once,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
+import {taskOrigin,hasMigrationProof,once,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
 
 const exec=promisify(execFile), ledger='.workbench-narrations';
 const pattern=/^wb-tts-([a-f0-9]{64})$/, filename=/^(wb-tts-[a-f0-9]{64})\.(wav|mp3)$/;
@@ -39,24 +39,29 @@ async function intent(rootReal,projectId,snapshot,mcp){
   const model=prepared.plan.modelId,plan=prepared.plan;
   // Bind execution choices, not the mutable DB path, browser session or credentials.
   const input={projectId,revision:snapshot.version,sources:snapshot.sources,text,model,plan};
-  const digest=fingerprint([rootReal,input]);
+  const digest=fingerprint([await taskOrigin(rootReal),input]);
   return {input,digest,planHash:prepared.plan_sha256,requestId:'wb-tts-'+digest};
 }
 const argsFor=r=>({request_id:r.requestId,prompt:r.input.text,model:r.input.model});
-function valid(r,dir,projectId,id){
+export function validNarrationRecord(r,origin,projectId,id,attested=false){
   return pattern.test(id)&&r?.format===1&&r.requestId===id&&r.input?.projectId===projectId
     &&Number.isSafeInteger(r.input.revision)&&r.input.revision>0&&typeof r.input.text==='string'
-    &&r.input.plan?.modelId===r.input.model&&id==='wb-tts-'+fingerprint([dirname(dirname(dir)),r.input]);
+    &&r.input.plan?.modelId===r.input.model&&(attested||id==='wb-tts-'+fingerprint([origin,r.input]));
 }
-async function records(dir,projectId){
+async function readRecord(dir,projectId,id,origin){
+  const bytes=await safeBytes(dir,ledger+'/'+id+'.json',256*1024),r=decode(bytes);
+  origin??=await taskOrigin(dirname(dirname(dir)));
+  return validNarrationRecord(r,origin,projectId,id,await hasMigrationProof(dir,ledger,id,projectId,origin,bytes))?r:null;
+}
+export async function narrationRecords(dir,projectId){
   const path=join(dir,ledger);
   if(await realpath(path).catch(()=>null)!==path)return [];
-  const out=[];
+  const origin=await taskOrigin(dirname(dirname(dir))),out=[];
   for(const name of await readdir(path)){
     const id=name.slice(0,-5);
     if(!name.endsWith('.json')||!pattern.test(id))continue;
-    const r=decode(await safeBytes(dir,ledger+'/'+name,256*1024));
-    if(!valid(r,dir,projectId,id))fail('旁白意图记录已损坏，请先人工核对。');
+    const r=await readRecord(dir,projectId,id,origin);
+    if(!r)fail('旁白意图记录已损坏，请先人工核对。');
     out.push(r);
   }
   return out.sort((a,b)=>b.input.revision-a.input.revision);
@@ -78,8 +83,8 @@ async function readPin(dir,r){
 export async function narrationPin(dir,projectId,name){
   const m=filename.exec(name);
   if(!m)return null;
-  const id=m[1],r=decode(await safeBytes(dir,ledger+'/'+id+'.json',256*1024));
-  if(!valid(r,dir,projectId,id))return null;
+  const id=m[1],r=await readRecord(dir,projectId,id);
+  if(!r)return null;
   const p=await readPin(dir,r);
   return p?.format===m[2]?{sha256:p.sha256,bytes:p.bytes,duration:p.duration}:null;
 }
@@ -158,11 +163,11 @@ export async function handleNarrations({rootReal,projectId,method,body,mcp,draft
   if(await realpath(dir).catch(()=>null)!==dir)return response(404,{error:'项目制作目录不可用。'});
   try{
     if(method==='GET'){
-      const snapshot=(await readDraft()).body,all=await records(dir,projectId);
+      const snapshot=(await readDraft()).body,all=await narrationRecords(dir,projectId);
       let preview=null,reason=null;
       try{
         const d=await intent(rootReal,projectId,snapshot,mcp);
-        if(all.some(r=>r.requestId===d.requestId))reason='已有原任务，请刷新状态，无需重新提交。';
+        if(all.some(r=>equal(r.input,d.input)))reason='已有原任务，请刷新状态，无需重新提交。';
         else preview={requestId:d.requestId,digest:d.digest,revision:d.input.revision,text:d.input.text,model:d.input.model};
       }catch(e){reason=error(e).message;}
       const statuses=[];for(const r of all)statuses.push(await status(dir,r,mcp));
@@ -175,7 +180,7 @@ export async function handleNarrations({rootReal,projectId,method,body,mcp,draft
         if(!await verifyLockOwnership(draftStore,rootReal,projectId))fail('另一实例持有草稿写锁。',403);
         const snapshot=(await readDraft()).body;writable(snapshot);return snapshot;
       };
-      const snapshot=await check(),all=await records(dir,projectId);
+      const snapshot=await check(),all=await narrationRecords(dir,projectId);
       if(body.action==='abandon'){
         const r=all.find(v=>v.requestId===body.requestId);
         if(!r||await rowFor(mcp,r)||await readPin(dir,r))fail('仅可核对并放弃无原任务记录的旁白登记。');
@@ -197,7 +202,7 @@ export async function handleNarrations({rootReal,projectId,method,body,mcp,draft
       }
       const d=await intent(rootReal,projectId,snapshot,mcp);
       if(body.digest!==d.digest)fail('文稿、版本或语音配置已变，请重新核对。');
-      const previous=all.find(r=>r.requestId===d.requestId);
+      const previous=all.find(r=>equal(r.input,d.input));
       if(previous)return response(200,{record:await status(dir,previous,mcp)});
       for(const r of all){
         const row=await rowFor(mcp,r);
@@ -213,4 +218,9 @@ export async function handleNarrations({rootReal,projectId,method,body,mcp,draft
       return response(200,{record:await status(dir,r,mcp)});
     });
   }catch(e){const problem=error(e);return response(problem.status,{error:problem.message});}
+}
+
+export async function verifiedNarrationOutput(dir,r){
+  const p=await readPin(dir,r);
+  return Boolean(p&&await matchesPin(dir,r,p));
 }

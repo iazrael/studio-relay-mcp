@@ -4,7 +4,7 @@ import {realpath,unlink} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify,isDeepStrictEqual as equal} from 'node:util';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
-import {generationRecords,generationReceipt,ledgerName,once,requestPattern,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
+import {taskOrigin,generationRecords,generationReceipt,ledgerName,once,requestPattern,safeBytes,safeDir,sha} from './workbench-generation-ledger.mjs';
 const run=promisify(execFile), outcome=(status,body)=>({status,body});
 const reject=(message,status=409)=>outcome(status,{error:message});
 const digest=o=>sha(JSON.stringify(o));
@@ -53,7 +53,7 @@ async function derive({rootReal,projectId,shotId,mcp,dir,snapshot,settings}){
   const {request_id:_,...normalized}=prepared.args,plan=prepared.plan;
   if(plan.flowUi!=='google-flow')throw new GenerationError('只支持已校准的原生 Flow 视频。');
   const inputs={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,args:normalized,frames:Object.fromEntries(Object.entries(frames).map(([k,v])=>[k,{source:v.source,sha256:v.sha256}])),flowProject:plan.newUrl,planSha256:prepared.plan_sha256};
-  const inputDigest=digest(inputs),confirmation=digest({rootReal,inputDigest});
+  const inputDigest=digest(inputs),confirmation=digest({rootReal:await taskOrigin(rootReal),inputDigest});
   const args={request_id:'wb-flow-'+confirmation,...normalized};
   return {inputs,args,frames,digest:confirmation,inputDigest,revision:snapshot.version,settings};
 }
@@ -99,7 +99,7 @@ export async function handleShotGeneration(options){
   if(method==='GET'){
     const snapshot=(await readDraft()).body,records=(await generationRecords(dir,projectId)).filter(r=>r.shotId===shotId);
     const shot=snapshot.draft?.shots.find(s=>s.id===shotId);const frameOptions=shot?.draftAdded?availableFrames(shot):null;
-    let preview=null,reason=null;try{const d=await derive({...options,dir,snapshot});if(records.some(r=>r.requestId===d.args.request_id))reason='该输入已有原任务，刷新状态即可，不会重复生成。';else preview={digest:d.digest,requestId:d.args.request_id,revision:d.revision,prompt:d.args.prompt,model:d.args.model,aspectRatio:d.args.aspect_ratio,duration:d.args.duration_seconds,frames:d.inputs.frames};}catch(e){reason=message(e);}
+    let preview=null,reason=null;try{const d=await derive({...options,dir,snapshot});if(records.some(r=>r.inputDigest===d.inputDigest))reason='该输入已有原任务，刷新状态即可，不会重复生成。';else preview={digest:d.digest,requestId:d.args.request_id,revision:d.revision,prompt:d.args.prompt,model:d.args.model,aspectRatio:d.args.aspect_ratio,duration:d.args.duration_seconds,frames:d.inputs.frames};}catch(e){reason=message(e);}
     return outcome(200,{preview,reason,frameOptions,records:await Promise.all(records.map(r=>projectStatus(mcp,dir,r)))});
   }
   if(method!=='POST')return reject('请求方法无效。',405);
@@ -108,7 +108,7 @@ export async function handleShotGeneration(options){
   return runExclusive(draftStore,projectId,async()=>{try{
     if(!await verifyLockOwnership(draftStore,rootReal,projectId))return reject('另一工作台实例正在编辑该项目。',403);
     const snapshot=(await readDraft()).body;
-    const records=await generationRecords(dir,projectId);
+    const records=await generationRecords(dir,projectId,{strict:true});
     if(body.action==='collect'){
       const r=records.find(r=>r.shotId===shotId&&r.requestId===body.requestId);
       if(!r||!requestPattern.test(body.requestId))return reject('生成记录不属于当前镜头。');
@@ -120,7 +120,7 @@ export async function handleShotGeneration(options){
     }
     const d=await derive({...options,dir,snapshot,settings:body.settings});
     if(body.digest!==d.digest)return reject('草稿、参数或首尾帧已变化，请重新确认。');
-    const existing=records.find(r=>r.requestId===d.args.request_id);
+    const existing=records.find(r=>r.inputDigest===d.inputDigest);
     if(existing)return outcome(200,{record:await projectStatus(mcp,dir,existing),message:'原任务已登记，未重复提交。'});
     for(const r of records.filter(r=>r.shotId===shotId)){
       const j=await jobFor(mcp,r);if(!j||active.has(j.state))return reject('该镜头有未核对原任务。请到任务中心处理，禁止重复生成。');
