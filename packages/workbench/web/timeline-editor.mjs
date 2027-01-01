@@ -94,7 +94,7 @@ export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause
 
 // A separate, non-blocking render history dialog intentionally lives outside
 // the frequently re-rendered timeline. Closing it never cancels or starts work.
-export function openRenderJobs(api,canExport){
+export function openRenderJobs(api,canExport,restoreFocus){
   if(document.getElementById('timeline-render-jobs')?.open)return;
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
   const button=(text,action,glyph)=>{const b=node('button',text,'btn');b.type='button';b.onclick=action;if(glyph)b.dataset.glyph=glyph;return b;};
@@ -199,6 +199,6 @@ export function openRenderJobs(api,canExport){
     finally{refreshing=false;if(repaint)paint();}
   }
   preset.onchange=()=>{verified=null;notice.textContent='';paint();};
-  dialog.addEventListener('close',()=>{disposed=true;clearInterval(poll);dialog.remove();},{once:true});
+  dialog.addEventListener('close',()=>{disposed=true;clearInterval(poll);dialog.remove();restoreFocus?.();},{once:true});
   document.body.append(dialog);dialog.showModal();paint();refresh();poll=setInterval(()=>{if(!working)refresh();},1500);
 }

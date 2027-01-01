@@ -266,7 +266,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const previous = root.querySelector('.timeline-scroll');
     const oldTop = previous?.scrollTop ?? 0;
     const oldScroll = previous?.clientWidth ? previous.scrollLeft : scrollLeft;
-    const focus = root.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
+    const focus = (root.contains(document.activeElement)||navSlot?.contains(document.activeElement)) ? document.activeElement.dataset.focus : null;
     waveObserver?.disconnect();
     waveObserver=null;
     restoreChrome();
@@ -403,7 +403,9 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       if(onRenderJobs){
         const blocked=Boolean(m.exportBlock||error||m.unbound?.length);
         const mayExport=()=>!blocked&&(project?.canExport?.()??editHost.canExport);
-        const open=button(m.unbound?.length?'成片记录':'导出成片',()=>openRenderJobs(onRenderJobs,mayExport()));
+        const restoreExportFocus=()=>{if(!document.querySelector('dialog[open]'))(root.querySelector('.timeline-render-open')??navSlot?.querySelector('.timeline-render-open'))?.focus({preventScroll:true});};
+        const open=button(m.unbound?.length?'成片记录':'导出成片',()=>openRenderJobs(onRenderJobs,mayExport(),restoreExportFocus));
+        open.dataset.focus='render-open';
         open.classList.add('timeline-render-open');open.classList.toggle('btn--primary',mayExport());open.dataset.timelineBlocked=String(blocked);
         if(!mayExport())open.title='可查看成片记录，当前导出尚未就绪';open.dataset.glyph=m.unbound?.length?'clock':'export';exportArea.append(open);
       }
@@ -551,7 +553,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       lastLeft = scroller.scrollLeft;
     }, {passive:true});
     lastHead = head;
-    if (focus) root.querySelector('[data-focus="' + focus + '"]')?.focus({preventScroll:true});
+    if (focus) (root.querySelector('[data-focus="' + focus + '"]')??navSlot?.querySelector('[data-focus="' + focus + '"]'))?.focus({preventScroll:true});
     const needsAttention=m.unplaced.length||m.voice.some(v=>v.end>Math.max(0,...m.picture.map(s=>s.end)));
     const note = node('p','timeline-note '+(!alertText&&needsAttention?'timeline-note--alert':'timeline-note--position'), noteLine(m));
     root.append(note);
