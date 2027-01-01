@@ -1,0 +1,19 @@
+#production-readiness{border:1px solid var(--line,#dbe2eb);border-radius:10px;padding:9px 10px;margin:8px 0;background:var(--panel,#fff);min-width:0}
+#production-readiness[hidden]{display:none}
+.readiness-top,.readiness-footer,.readiness-filters,.readiness-shots{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.readiness-top{font-size:13px}.readiness-version,.readiness-note,.readiness-footer{font-size:11px;color:var(--muted,#657386)}
+.readiness-refresh{margin-left:auto;min-width:28px;min-height:28px;border:0;border-radius:6px;background:transparent;color:inherit;font-size:19px;line-height:1}
+.readiness-note{margin:4px 0}.readiness-bar{display:flex;gap:2px;min-height:5px;border-radius:8px;overflow:hidden;margin:4px 0 8px;background:#dce3eb}
+.readiness-bar span{min-width:2px}.readiness-adopted{background:#249375}.readiness-review{background:#d99630}.readiness-pending{background:#4276d5}.readiness-generate,.readiness-prepare{background:#a4b8d2}.readiness-reconcile,.readiness-unknown{background:#b96845}
+.readiness-filter,.readiness-shot{border:1px solid var(--line,#dbe2eb);border-radius:6px;min-height:32px;background:transparent;color:inherit;padding:4px 7px;font-size:12px}
+.readiness-filter[aria-pressed=true]{background:#e4edf9;color:#174f9e;border-color:#8baee0}
+.readiness-filter[data-state=adopted]{color:#237e66}
+.readiness-shots{margin-top:5px;max-height:96px;overflow:auto}.readiness-shot{color:inherit;overflow-wrap:anywhere}
+.readiness-footer{margin-top:7px;gap:9px}.readiness-can-proof{color:#237e66;font-weight:600}
+@media(max-width:900px){.readiness-filter,.readiness-shot,.readiness-refresh{min-height:44px}.readiness-top{font-size:14px}}
+
+.readiness-filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.readiness-filter{display:grid;grid-template-columns:auto auto;align-items:center;justify-content:center;column-gap:5px;row-gap:1px;min-width:0;padding:3px}
+.readiness-icon{font-size:15px}.readiness-count{font-size:14px;font-variant-numeric:tabular-nums;font-weight:650}
+.readiness-label{grid-column:1/-1;white-space:nowrap;font-size:10px}
+.readiness-filter:disabled{opacity:.5}.readiness-shot-status{margin-left:.4em;color:var(--muted,#657386);font-size:10px}
