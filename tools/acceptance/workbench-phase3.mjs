@@ -88,7 +88,7 @@ async function fillAudio(d,{asset,start,lo,hi,gain,fi,fo}){
  // The source duration is decoded asynchronously. Wait until the out-point control is ready.
  await d.locator('canvas[data-wave-asset]').waitFor();
  await field(d,'开始（秒）').fill(String(start));await field(d,'源入点（秒）').fill(String(lo));await field(d,'源出点（秒）').fill(String(hi));
- await field(d,'增益（dB）').fill(String(gain));await field(d,'淡入（秒）').fill(String(fi));await field(d,'淡出（秒）').fill(String(fo));
+ await field(d,'增益（dB）').fill(String(gain));if(!await field(d,'淡入（秒）').isVisible())await d.getByText('淡入与淡出',{exact:true}).click();await field(d,'淡入（秒）').fill(String(fi));await field(d,'淡出（秒）').fill(String(fo));
  if(asset===media.voice)await snap('voice-editor');
  await d.getByRole('button',{name:'应用',exact:true}).click();await d.waitFor({state:'hidden'});
 }
@@ -262,8 +262,28 @@ try{
  await step('Legacy 10-shot source with 41s edited duration: old captions, audio and original SHA preserved',async()=>{
    const dir=makeFixture(projects),before=hashes(dir);await page.context().close();await newPage();
    await page.goto(base+'/');await page.getByRole('button',{name:legacyIssue,exact:true}).click();await page.locator('#storyboard-link').click();
-   await page.locator('#shot-list button[data-id]').nth(2).click();await page.locator('#f-duration').fill('5');
    const old='/api/projects/'+encodeURIComponent(legacyIssue);
+   const puts=[];page.on('request',r=>{if(r.method()==='PUT'&&new URL(r.url()).pathname===old+'/storyboard-draft')puts.push(r.postDataJSON());});
+   await page.locator('#shot-list button[data-id]').first().waitFor();await enterTimeline();
+   // The complete original must be exportable without fake content edits.
+   const initial=await ui(old+'/storyboard-draft',()=>page.locator('#save').click(),'PUT');assert.equal(initial.body.version,1);
+   await page.locator('#save').click();await page.getByText('没有需要保存的修改',{exact:false}).waitFor();assert.equal(puts.length,1);
+   await enterTimeline();await page.getByRole('button',{name:'导出成片',exact:true}).click();
+   const first=await ui(old+'/renders',()=>page.getByRole('button',{name:'开始本地导出',exact:true}).click());
+   const unchanged=await renderTerminal(first.body.id,old);assert.equal(unchanged.status,'completed',JSON.stringify(unchanged));
+   const originFilm=await fileFromReceipt(unchanged.result,'legacy-unchanged.mp4');report.originalSnapshot=verifyFilm(originFilm.path,40,'standard');
+   const cuts=JSON.parse(readFileSync(join(projects,legacyIssue,unchanged.result.directory,'timeline-cuts.json'),'utf8'));
+   assert.deepEqual(cuts.cuts.map(({start,end})=>[start,end]),Array.from({length:10},(_,i)=>[i*4,(i+1)*4]));
+   // The third source is moving test material; both real transitions
+   // around it must happen at the unchanged source boundaries.
+   const raw=execFileSync(process.env.FFMPEG||'ffmpeg',['-v','error','-i',originFilm.path,'-vf',"select='eq(n,239)+eq(n,240)+eq(n,359)+eq(n,360)',scale=64:112",'-fps_mode','vfr','-pix_fmt','rgb24','-f','rawvideo','pipe:1'],{timeout:90000});
+   const size=64*112*3;assert.equal(raw.length,size*4);
+   const distance=i=>Array.from(raw.subarray(i*size,(i+1)*size)).reduce((n,v,j)=>n+Math.abs(v-raw[(i+1)*size+j]),0)/size;
+   report.originalSnapshot.cutDistances=[distance(0),distance(2)];assert.ok(report.originalSnapshot.cutDistances.every(value=>value>12),'original picture changes at both unedited video boundaries');
+   assert.deepEqual(hashes(dir),before);
+   await snap('legacy-original-export');await page.locator('#timeline-render-jobs').getByRole('button',{name:'关闭',exact:true}).click();
+   await leaveTimeline();
+   await page.locator('#shot-list button[data-id]').nth(2).click();await page.locator('#f-duration').fill('5');
    const edited=await ui(old+'/storyboard-draft',()=>page.locator('#save').click(),'PUT');
    const queued=await http(old+'/renders',{baseRevision:edited.body.version,preset:'standard'});assert.equal(queued.status,202);
    const done=await renderTerminal(queued.body.id,old);assert.equal(done.status,'completed',JSON.stringify(done));

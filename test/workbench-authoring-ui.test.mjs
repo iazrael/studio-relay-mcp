@@ -138,3 +138,37 @@ test('手机时间轴的统一保存保留无效表单，返回字段校验并�
   await page.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'));
   assert.equal(saves,1);
 });
+
+test('移动端选中画面后一键精剪，错误留焦，应用后焦点稳定',async t=>{
+ const p=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);await p.setViewportSize({width:393,height:852});
+ const edit=button(p,'精剪画面');await edit.tap();
+ const entry=p.getByLabel('入点',{exact:true}),out=p.getByLabel('出点',{exact:true}),apply=button(p,'应用入出点');
+ assert.ok(await entry.isVisible());await entry.fill('6');await apply.tap();
+ assert.equal(await entry.evaluate(el=>el===document.activeElement),true);
+ assert.equal(await entry.getAttribute('aria-invalid'),'true');
+ assert.ok(await entry.getAttribute('aria-describedby'));
+ await entry.fill('0.2');await apply.tap();
+ assert.equal(await apply.evaluate(el=>el===document.activeElement),true);
+ assert.equal(await out.inputValue(),'5');assert.match(await p.locator('.timeline-picture .timeline-clip').first().innerText(),/4.8秒/);
+ await button(p,'完成').tap();await edit.evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));assert.equal(await edit.evaluate(el=>el===document.activeElement),true);
+});
+
+test('选择音频前仅展示素材入口，读取后可精确调节并展开淡化',async t=>{
+ const p=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);await add(p,'音效');const d=sheet(p);
+ assert.equal(await button(d,'应用').isDisabled(),true);
+ assert.equal(await d.getByLabel('源出点（秒）').isVisible(),false);
+ await d.locator('input[type=file]').setInputFiles({name:'校准.wav',mimeType:'audio/wav',buffer:wav()});
+ await d.locator('canvas[data-wave-asset]').waitFor();
+ assert.ok(await button(d,'应用').isEnabled());assert.ok(await d.getByLabel('源入点（秒）').isVisible());
+ assert.equal(await d.getByLabel('淡入（秒）').isVisible(),false);
+ await d.getByText('淡入与淡出',{exact:true}).click();
+ await d.getByLabel('淡入（秒）').fill('0.2');await apply(p);
+});
+
+test('完整原稿 V0 显式保存只建立一次快照，无更改也可导出',async t=>{
+ const p=await fixture(t,[{id:'s1',start:0,end:4,duration:4}]);const saves=[];
+ p.on('request',r=>{if(r.method()==='PUT'&&r.url().includes('/storyboard-draft'))saves.push(r.postDataJSON());});
+ await p.locator('#save').click();await p.waitForFunction(()=>document.querySelector('#dirty').textContent.includes('已落盘版本 1'),undefined,{timeout:2000});
+ assert.equal(saves.length,1);assert.equal(saves[0].baseRevision,0);assert.equal(saves[0].doc.shots[0].duration,4);
+ await p.locator('#save').click();assert.equal(saves.length,1);
+});

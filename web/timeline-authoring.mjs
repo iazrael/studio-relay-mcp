@@ -127,28 +127,29 @@ export function openTrackSheet(opts){
       await update({...auth,cues:[...old.filter(c=>c.id!==cue.id),cue].sort((a,b)=>a.start-b.start)});
     };
   }else{
-    const assets=()=>audioList(assetMap());const audio=options(fields,'音频素材',[]);const imports=n('div',undefined,'timeline-import-row');
+    const assets=()=>audioList(assetMap());const audio=options(fields,'音频素材',[]);const params=n('div',undefined,'timeline-sheet-grid'),advanced=n('details',undefined,'timeline-audio-advanced'),fadeFields=n('div',undefined,'timeline-sheet-grid');advanced.append(n('summary','淡入与淡出'),fadeFields);const imports=n('div',undefined,'timeline-import-row');
     const file=n('input');file.type='file';file.accept='.wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4';file.hidden=true;
-    const importBtn=action('导入音频',()=>file.click(),'plus');imports.append(importBtn,file);fields.after(imports);
-    const start=input(fields,'开始（秒）','number',item?.start??round(head)),lo=input(fields,'源入点（秒）','number',item?.sourceIn??0),hi=input(fields,'源出点（秒）','number',item?.sourceOut??0);
-    const gain=input(fields,'增益（dB）','number',item?.gainDb??0);gain.min='-60';gain.max='0';gain.step='0.5';
-    const fi=input(fields,'淡入（秒）','number',item?.fadeIn??0),fo=input(fields,'淡出（秒）','number',item?.fadeOut??0);
+    const importBtn=action('导入音频',()=>file.click(),'plus');imports.append(importBtn,file);fields.after(imports);apply.disabled=true;params.hidden=true;advanced.hidden=true;
+    const start=input(params,'开始（秒）','number',item?.start??round(head)),lo=input(params,'源入点（秒）','number',item?.sourceIn??0),hi=input(params,'源出点（秒）','number',item?.sourceOut??0);
+    const gain=input(params,'增益（dB）','number',item?.gainDb??0);gain.min='-60';gain.max='0';gain.step='0.5';
+    const fi=input(fadeFields,'淡入（秒）','number',item?.fadeIn??0),fo=input(fadeFields,'淡出（秒）','number',item?.fadeOut??0);
     const replacement=kind!=='sfx'&&opts.hasLegacySound?checked(body,'替换原稿'+roleNames[kind]+'轨',auth.replaceLegacy?.includes(kind)??false):null;
     if(replacement&&auth.replaceLegacy?.includes(kind))body.append(action('恢复原稿'+roleNames[kind]+'轨',()=>guarded(async()=>{await update({...auth,replaceLegacy:auth.replaceLegacy.filter(k=>k!==kind)});exit();})));
     const player=n('audio');player.controls=true;player.preload='none';player.setAttribute('aria-label','素材试听');
     const wave=n('canvas',undefined,'timeline-sheet-wave');wave.width=480;wave.height=44;wave.setAttribute('aria-label','选区音频波形');
-    const waveNote=n('small','','timeline-wave-note');body.append(wave,waveNote,player);
+    const waveNote=n('small','','timeline-wave-note');body.append(wave,waveNote,player,params,advanced);wave.hidden=true;player.hidden=true;
     let generation=0,duration=0,envelope=null;
     const draw=()=>paintWave(wave,envelope,lo.valueAsNumber||0,hi.valueAsNumber||duration);
     lo.addEventListener('input',draw);hi.addEventListener('input',draw);
     const choices=(chosen)=>{audio.replaceChildren();const first=n('option','选择已导入的录音');first.value='';audio.append(first);for(const a of assets()){const o=n('option',a.name);o.value=a.id;audio.append(o);}audio.value=chosen??'';};
     async function pick(keep=false){
-      const seq=++generation;duration=0;envelope=null;draw();wave.hidden=true;waveNote.textContent='';delete wave.dataset.waveAsset;
+      const seq=++generation;duration=0;envelope=null;report('');apply.disabled=true;params.hidden=true;advanced.hidden=true;draw();wave.hidden=true;waveNote.textContent='';delete wave.dataset.waveAsset;
       const a=assets().find(a=>a.id===audio.value);stopAudio(player);player.hidden=!a;if(!a)return;
-      player.src=a.url;
+      player.src=a.url;report('正在读取音频时长…');
       try{
         const d=await mediaDuration(a,trap.signal);if(seq!==generation||!dialog.open)return;duration=d;
         if(!keep){lo.value='0';hi.value=String(Math.floor(Math.min(duration,model.pictureEnd>start.valueAsNumber?model.pictureEnd-start.valueAsNumber:duration)*1000)/1000);fi.value='0';fo.value='0';}
+        report('');params.hidden=false;advanced.hidden=false;advanced.open=Boolean(keep&&(fi.valueAsNumber||fo.valueAsNumber));apply.disabled=false;
         const env=await audioPeaks(a,d);if(seq!==generation||!dialog.open)return;
         envelope=env;wave.hidden=!env;if(env){wave.dataset.waveAsset=a.id;draw();}else waveNote.textContent='波形不可用，仍可试听和裁切。';
       }catch(e){if(seq===generation&&dialog.open)report(e.message);}

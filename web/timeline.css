@@ -464,3 +464,7 @@
  .timeline-bar .timeline-play{width:44px;min-width:44px;padding:0}
  .timeline-bar .timeline-play span{display:none}
 }
+
+.timeline-track-sheet [hidden]{display:none!important}
+.timeline-audio-advanced summary{cursor:pointer;align-content:center;font-weight:600}
+.timeline-edit-controls [aria-invalid=true]{border-color:var(--danger)}

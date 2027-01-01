@@ -5,7 +5,7 @@ import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-auth
 export {buildTimeline};
 export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,project}) {
   let snap=true,waveObserver;
-  let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false;
+  let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false, precisionOpen=false;
   // The editing inspector floats above the timeline so its controls never
   // consume the scroller's track area; anchor it to the actual viewport.
   const anchorInspector=()=>root.style.setProperty('--inspector-bottom',Math.max(0,window.innerHeight-root.getBoundingClientRect().top)+'px');
@@ -13,6 +13,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   window.addEventListener('resize',anchorInspector);
   const setSettingsOpen=(open,focus=false)=>{
     settingsOpen=open;
+    if(!open&&precisionOpen){
+      precisionOpen=false;editorOpen=false;
+      const ed=root.querySelector('.timeline-editor');if(ed)ed.open=false;
+      if(focus){root.querySelector('[data-focus="precision"]')?.focus({preventScroll:true});focus=false;}
+    }
     const settings=root.querySelector('.timeline-settings');
     if(settings)settings.dataset.open=String(open);
     const toggle=settings?.querySelector('.timeline-settings-toggle');
@@ -230,7 +235,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     });
   };
   function close() {
-    settingsOpen=false;
+    setSettingsOpen(false);
     restoreChrome();
     if (dragPointer !== null) { head = dragStart; dragPointer = null; }
     pause();
@@ -392,8 +397,8 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       const active=m.picture.find(s=>s.start<=head && head<s.end && s.key===selected)??m.picture.find(s=>s.key===selected);
       const {editor:ed,exportArea}=makeTimelineEditor({shot:current.find(s=>s.key===selected),part:active,head:()=>head,
         edits:editHost.edits??{},captions:projection.captions??[],shots:current.map(s=>({...s,displayId:displayShot(s)})),editable:Boolean(editHost.editable&&onEdit),
-        canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
-      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();}};
+        canExport:Boolean(editHost.canExport&&!m.exportBlock&&!error),exportBlocked:m.exportBlock||error,section:editorSection,onSection:value=>{editorSection=value;},onExport,restoreFocus:id=>root.querySelector('[data-focus="'+id+'"]')?.focus({preventScroll:true}),onEdit:async next=>{pause();return await onEdit(validateTimelineEdits(next,current));}});
+      ed.open=editorOpen;ed.ontoggle=()=>{if(ed.isConnected){editorOpen=ed.open;anchorInspector();if(!ed.open&&precisionOpen)setSettingsOpen(false,true);}};
       const inspector=node('div','timeline-inspector');
       if(onRenderJobs){
         const blocked=Boolean(m.exportBlock||error||m.unbound?.length);
@@ -469,6 +474,11 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       const row = node('div', `timeline-row timeline-${kind}`); row.setAttribute('aria-label', name);
       const label = node('span','timeline-label',name);
       label.prepend(glyph(kind));
+      if(kind==='picture'&&mode==='draft'&&editHost.editable&&onEdit&&current.some(s=>s.key===selected&&!s.locked)&&list.some(item=>item.key===selected)){
+        const precision=button('',()=>{pause();editorSection='clip';editorOpen=true;settingsOpen=true;precisionOpen=true;render();root.querySelector('[data-focus="trim-tab"]')?.focus({preventScroll:true});});
+        precision.className='timeline-add-track';precision.dataset.focus='precision';precision.setAttribute('aria-label','精剪画面');precision.title='精剪画面 · 入点、出点及分割';
+        precision.dataset.glyph='scissors';precision.append(node('span','','精剪'));label.replaceChildren(precision);label.classList.add('timeline-label--edit');
+      }
       if(kind!=='picture'&&canEditTrack()){
         const name={captions:'字幕',voice:'旁白',bgm:'配乐',sfx:'音效'}[kind],add=button('',()=>editSheet(kind));add.className='timeline-add-track';add.dataset.addTrack=kind;
         add.setAttribute('aria-label','添加'+name);add.title='添加'+name;add.append(glyph(kind),node('span','',name),node('b','','＋'));label.replaceChildren(add);label.classList.add('timeline-label--edit');row.classList.add('timeline-row--edit');
