@@ -1216,15 +1216,20 @@ function renderEmptyDetail() {
   updateFormState();
 }
 
+function isShotSource(asset){
+  return Boolean(asset && ['image','video'].includes(asset.kind) &&
+    asset.path.startsWith('制作/assets/') && /\.(?:png|jpe?g|webp|mp4|mov|webm)$/i.test(asset.path));
+}
+function hasShotSource(){return [...state.assets.values()].some(isShotSource);}
 function syncAddShot(){
-  $('add-shot').hidden=MODE!=='real';
-  $('add-shot').disabled=readOnlyNow()||state.saving||!state.assetsReady||!!state.lastConflict;
+  $('add-shot').hidden=MODE!=='real'||readOnlyNow();
+  $('add-shot').disabled=readOnlyNow()||state.saving||!state.assetsReady||!!state.lastConflict||!hasShotSource();
 }
 $('add-shot').onclick=async()=>{
   if($('add-shot').disabled||!state.session)return;
   const picker=$('shot-source');picker.replaceChildren();
   for(const asset of state.assets.values()){
-    if(!['image','video'].includes(asset.kind)||!asset.path.startsWith('制作/assets/'))continue;
+    if(!isShotSource(asset))continue;
     const option=el('option',null,asset.name);option.value=asset.path;picker.append(option);
   }
   $('confirm-add-shot').disabled=!picker.options.length;
@@ -1236,7 +1241,7 @@ $('add-shot-form').onsubmit=async e=>{
   e.preventDefault();
   if($('add-shot').disabled||!state.session)return;
   const asset=state.assets.get($('shot-source').value),duration=$('shot-duration').valueAsNumber;
-  if(!asset||!['image','video'].includes(asset.kind)||!asset.path.startsWith('制作/assets/')||!(duration>=.2&&duration<=86400))return;
+  if(!isShotSource(asset)||!(duration>=.2&&duration<=86400))return;
   // Do not discard the form being edited on another shot. Close the picker first for the native confirmation.
   $('add-shot-dialog').close();
   if(!await confirmDiscard('添加镜头'))return;
@@ -1259,8 +1264,12 @@ function renderList() {
   const list = $('shot-list');
   list.textContent = '';
   if (!doc.shots.length) {
-    list.append(el('li', 'sb-empty',
-      MODE==='real' && !readOnlyNow() ? '暂无镜头。选择「添加镜头」，从项目素材开始制作。' : '当期没有分镜镜头。请返回素材库或重读最新。'));
+    const recovery = '当期没有分镜镜头。请返回素材库或重读最新。';
+    const canMake = MODE==='real' && !readOnlyNow() && !state.lastConflict && !state.saving;
+    const instruction = canMake && state.assetsReady
+      ? hasShotSource() ? '选择「添加镜头」，从项目素材开始制作。' : '可先导入图片或视频素材。'
+      : '';
+    list.append(el('li','sb-empty',recovery+instruction));
     return;
   }
   doc.shots.forEach((shot, index) => {
