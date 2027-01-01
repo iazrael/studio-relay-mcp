@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node src/server.mjs",
     "setup": "node src/setup.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:workbench-acceptance": "node tools/acceptance/workbench.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
