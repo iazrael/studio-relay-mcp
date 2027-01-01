@@ -36,7 +36,7 @@
 
 <div class="shell">
   <nav class="projects" aria-label="项目列表">
-    <p class="pane-title">项目列表</p>
+    <div class="project-list-bar"><p class="pane-title">项目列表</p><button type="button" class="btn btn--primary" id="create-project" hidden>新建项目</button></div>
     <ul class="projects__list" id="project-list"></ul>
     <div class="pane-state" id="projects-state" hidden></div>
   </nav>
@@ -47,6 +47,8 @@
         <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>项目
       </button>
       <p class="library__project" id="current-project"></p>
+      <button type="button" class="btn" id="import-assets" hidden>导入素材</button>
+      <input type="file" id="asset-files" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm,.wav,.mp3,.m4a" multiple hidden>
     </div>
 
     <section class="project-overview" id="project-overview" aria-label="项目概览" hidden>
@@ -87,6 +89,7 @@
       <p class="toolbar__count" id="asset-count" aria-live="polite"></p>
     </form>
 
+    <p id="import-status" class="author-status" role="status" hidden></p>
     <div class="stage" id="stage"></div>
   </main>
 
@@ -105,6 +108,15 @@
   <div class="lightbox__body"><img id="lightbox-img" alt=""></div>
 </dialog>
 
+<dialog id="project-create-dialog" class="project-create-dialog" aria-labelledby="create-title">
+  <form id="project-create-form">
+    <h2 id="create-title">新建项目</h2>
+    <label>期号 <input id="project-number" type="number" min="1" max="9999" required></label>
+    <label>项目名称 <input id="project-name" maxlength="80" required></label>
+    <p role="status" id="create-status"></p>
+    <div class="create-actions"><button type="button" class="btn" id="cancel-create">取消</button><button class="btn btn--primary" type="submit">创建项目</button></div>
+  </form>
+</dialog>
 <p class="visually-hidden" role="status" id="live"></p>
 
 <script src="app.js"></script>
