@@ -9,7 +9,7 @@ function* sourceFiles(dir){
   for(const entry of readdirSync(dir,{withFileTypes:true})){
     const path=resolve(dir,entry.name);
     if(entry.isDirectory()){
-      if(['node_modules','dist','coverage','__pycache__'].includes(entry.name))continue;
+      if(entry.name.startsWith('.')||['node_modules','dist','coverage','__pycache__'].includes(entry.name))continue;
       yield* sourceFiles(path);
     } else if(entry.isFile() && ['.js','.mjs','.cjs','.py'].includes(extname(entry.name)))yield path;
     else if(entry.isSymbolicLink())throw Error(path+': source symlink cannot hide another package');
