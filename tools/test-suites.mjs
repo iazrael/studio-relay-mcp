@@ -6,12 +6,12 @@ import { join } from 'node:path';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const workbench=[
  'workbench-actions-ui','workbench-actions','workbench-ai-ui','workbench-cloudcli',
- 'workbench-project-shell','workbench-shot-generation','workbench-shot-review','workbench-storyboard-ai-e2e',
+ 'workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-storyboard-ai-e2e',
  'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
  'workbench-timeline-ui','workbench-ui',
 ];
-const media=['workbench-render-edits','workbench-timeline-export'];
+const media=['workbench-render-jobs','workbench-render-edits','workbench-timeline-export'];
 const flow=['flow-browser','tab-cdp','e2e','tab-slots','prompt-markdown'];
 const video=['video'];
 // Everything else is a deterministic contract or mock test. The explicit inventory
