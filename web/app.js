@@ -270,6 +270,7 @@ function renderCount(shown) {
   $('#asset-count').textContent = state.assetsStatus === 'ready'
     ? (shown === total ? `${total} 个素材` : `显示 ${shown} / ${total} 个`)
     : '';
+  updateAssetFilterBadge();
 }
 
 function renderGrid() {
@@ -293,7 +294,12 @@ function renderGrid() {
   }
   renderCount(items.length);
   if (!state.assets.length) {
-    stage.append(buildStateBlock(state.writable?'点击「导入素材」，选择本机图片、视频或音频。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取'));
+    const block=buildStateBlock(state.writable?'选择本机图片、视频或音频，开始准备素材。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取');
+    if(state.writable){
+      const next=el('a','btn btn--primary empty-project-cta','写分镜');
+      next.href=$('#storyboard-link').href;block.append(next);
+    }
+    stage.append(block);
     return;
   }
   if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
@@ -849,7 +855,7 @@ $('#back-to-projects').addEventListener('click', () => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (lightbox.open) return;                       // 原生 dialog 先处理
+  if (lightbox.open || $('#asset-filter-dialog').open || $('#project-more-dialog').open || $('#project-create-dialog').open) return;                       // 原生 dialog 先处理
   if (body.dataset.preview === 'open') { closePreview(); return; }
   if (mqNarrow.matches && body.dataset.view === 'assets') body.dataset.view = 'projects';
 });
@@ -873,6 +879,60 @@ mqNarrow.addEventListener('change', () => {
   }
 });
 window.addEventListener('resize', () => placeSegmentedIndicator(false));
+
+// Mobile IA: reparent existing controls, never duplicate filters or action
+// handlers. Marker anchors restore the desktop hierarchy on a breakpoint.
+const libraryHome = new Map();
+const aiEntry=$('#project-ai-link');
+const libraryMoves=[
+  [$('#back-to-projects'),'#mobile-library-nav'],[$('#current-project'),'#mobile-library-nav'],
+  [$('#import-assets'),'#mobile-library-nav'],[$('#project-tasks'),'#mobile-library-nav'],[$('#project-more-toggle'),'#mobile-library-nav'],
+  [$('#asset-tabs'),'#mobile-library-context'],[$('#project-actions'),'#mobile-library-context'],[$('#asset-filter-toggle'),'#mobile-library-context'],
+  [$('#toolbar'),'#asset-filter-content'],
+  [$('#project-write-note'),'#project-more-content'],[$('#project-stage'),'#project-more-content'],[$('#project-next'),'#project-more-content'],[aiEntry,'#project-more-content'],
+];
+for(const [node] of libraryMoves){
+  const marker=document.createComment('desktop-position');node.before(marker);libraryHome.set(node,marker);
+}
+const assetFilterDialog=$('#asset-filter-dialog'),projectMoreDialog=$('#project-more-dialog');
+function syncNativeLibrary(){
+  const active=mqNarrow.matches&&body.dataset.view==='assets';
+  if(body.dataset.nativeLibrary===String(active))return;
+  if(!active){if(assetFilterDialog.open)assetFilterDialog.close();if(projectMoreDialog.open)projectMoreDialog.close();}
+  body.dataset.nativeLibrary=String(active);
+  for(const [node,target] of libraryMoves){
+    if(active)$(target).append(node);
+    else libraryHome.get(node).after(node);
+  }
+  for(const id of ['mobile-library-nav','mobile-library-context','asset-filter-toggle','project-more-toggle'])$('#'+id).hidden=!active;
+  placeSegmentedIndicator(false);
+}
+function updateAssetFilterBadge(){
+  const button=$('#asset-filter-toggle');
+  const count=Number(!!state.q.trim())+Number(state.kind!=='all')+Number(state.version!=='all');
+  button.dataset.filterCount=String(count);
+  const badge=button.querySelector('.native-filter-badge');badge.hidden=count===0;badge.textContent=String(count);
+  button.title=count?`搜索与筛选（${count}项已启用）`:'搜索与筛选';
+  $('#asset-filter-clear').disabled=count===0;
+}
+$('#asset-filter-toggle').onclick=()=>{
+  assetFilterDialog.showModal();placeSegmentedIndicator(false);
+};
+function flushAssetSearch(){
+  clearTimeout(searchTimer);
+  if(state.q!==$('#search').value){state.q=$('#search').value;renderGrid();}
+}
+$('#asset-filter-done').onclick=()=>{flushAssetSearch();assetFilterDialog.close();};
+$('#asset-filter-clear').onclick=()=>{clearTimeout(searchTimer);clearFilters();};
+assetFilterDialog.addEventListener('close',flushAssetSearch);
+$('#project-more-toggle').onclick=()=>{
+  $('#mobile-project-fullname').textContent=currentProjectName();
+  projectMoreDialog.showModal();
+};
+$('#project-more-close').onclick=()=>projectMoreDialog.close();
+new MutationObserver(syncNativeLibrary).observe(body,{attributes:true,attributeFilter:['data-view']});
+mqNarrow.addEventListener('change',syncNativeLibrary);
+syncNativeLibrary();
 
 /* ── 启动 ─────────────────────────────────────────────── */
 

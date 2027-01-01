@@ -28,9 +28,10 @@
 </svg>
 
 <header class="topbar">
+  <nav class="mobile-native-nav" id="mobile-library-nav" aria-label="当前项目导航" hidden></nav>
   <h1 class="topbar__title">制作工作台</h1>
   <span class="topbar__note" id="project-write-note" role="status">本机 · 正在读取</span>
-  <a class="btn btn--ghost ui-press compact-action" href="/ai.html" aria-label="AI 助手"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3ZM19 2v6m-3-3h6"/></svg>AI 助手</a>
+  <a class="btn btn--ghost ui-press compact-action" id="project-ai-link" href="/ai.html" aria-label="AI 助手"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3Q10 11 2 12Q10 13 10 21Q11 13 19 12Q11 11 10 3ZM19 2v6m-3-3h6"/></svg>AI 助手</a>
   <a class="btn btn--ghost ui-press compact-action" id="project-tasks" href="/tasks.html" aria-label="任务中心"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6l2 2 3-4M3 16l2 2 3-4M12 6h9M12 16h9"/></svg>任务中心</a>
 </header>
 
@@ -43,11 +44,11 @@
 
   <main class="library" aria-label="素材库">
     <div class="library__nav">
-      <button type="button" class="btn btn--ghost library__back compact-action" id="back-to-projects">
+      <button type="button" class="btn btn--ghost library__back compact-action" id="back-to-projects" aria-label="返回项目列表" title="返回项目列表">
         <svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>项目
       </button>
       <p class="library__project" id="current-project"></p>
-      <button type="button" class="btn compact-action" id="import-assets" data-glyph="upload" hidden>导入素材</button>
+      <button type="button" class="btn compact-action" id="import-assets" aria-label="导入素材" title="导入素材" data-glyph="upload" hidden>导入素材</button>
       <input type="file" id="asset-files" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm,.wav,.mp3,.m4a" multiple hidden>
     </div>
 
@@ -56,9 +57,9 @@
       <div class="project-overview__body">
         <p class="project-stage" id="project-stage"></p>
         <p class="project-next" id="project-next"></p>
-        <nav class="project-actions" aria-label="项目工作区">
-          <a id="storyboard-link" data-glyph="film" class="project-action compact-action" href="/storyboard.html" hidden>分镜制作</a>
-          <a id="project-edit" data-glyph="scissors" class="project-action compact-action" href="/storyboard.html#timeline">时间轴剪辑</a>
+        <nav class="project-actions" id="project-actions" aria-label="项目工作区">
+          <a id="storyboard-link" aria-label="分镜制作" title="分镜制作" data-glyph="film" class="project-action compact-action" href="/storyboard.html" hidden>分镜制作</a>
+          <a id="project-edit" aria-label="时间轴剪辑" title="时间轴剪辑" data-glyph="scissors" class="project-action compact-action" href="/storyboard.html#timeline">时间轴剪辑</a>
         </nav>
       </div>
     </section>
@@ -66,6 +67,9 @@
       <button type="button" aria-pressed="true" data-view="library" data-glyph="library">素材库</button>
       <button type="button" aria-pressed="false" data-view="outputs" data-glyph="film">成片</button>
     </div>
+    <nav id="mobile-library-context" class="mobile-native-context" aria-label="素材操作" hidden></nav>
+    <button type="button" class="native-icon-action" id="asset-filter-toggle" aria-label="搜索与筛选" title="搜索与筛选" aria-haspopup="dialog" aria-controls="asset-filter-dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="native-filter-badge" aria-hidden="true" hidden></span></button>
+    <button type="button" class="native-icon-action" id="project-more-toggle" aria-label="更多项目操作" title="更多项目操作" aria-haspopup="dialog" aria-controls="project-more-dialog" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></button>
     <form class="toolbar" id="toolbar">
       <div class="field field--search">
         <label class="visually-hidden" for="search">按文件名搜索</label>
@@ -97,6 +101,16 @@
   <aside class="preview" id="preview" aria-label="预览"></aside>
   <div class="scrim" id="scrim" hidden></div>
 </div>
+
+<dialog id="asset-filter-dialog" class="native-panel" aria-labelledby="asset-filter-title">
+  <header class="native-panel__head"><h2 id="asset-filter-title">搜索与筛选</h2><button type="button" class="native-panel__done" id="asset-filter-done" aria-label="完成筛选">完成</button></header>
+  <div class="native-panel__body" id="asset-filter-content"></div>
+  <button type="button" class="native-panel__reset" id="asset-filter-clear">清除筛选</button>
+</dialog>
+<dialog id="project-more-dialog" class="native-panel" aria-labelledby="project-more-title">
+  <header class="native-panel__head"><h2 id="project-more-title">项目详情</h2><button type="button" class="native-panel__done" id="project-more-close" aria-label="关闭更多项目操作">完成</button></header>
+  <p id="mobile-project-fullname" class="native-panel__name"></p><div id="project-more-content" class="native-panel__body"></div>
+</dialog>
 
 <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
   <div class="lightbox__bar">

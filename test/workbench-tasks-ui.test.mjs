@@ -182,12 +182,26 @@ test('reduced motion：关闭立即生效，快速重开稳定', async () => {
   }
 });
 
-test('320px 任务列表保留380px，异常入口、搜索、槽位和服务信息直接可操作',async()=>{
+test('320px 任务默认两行，异常直接可达，槽位和服务信息可展开',async()=>{
   await page.setViewportSize({width:320,height:640});
   try{
     await gotoTasks();
-    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=380);
-    for(const sel of ['#slots-toggle','.task-diagnostics summary','#task-search','#refresh']){
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    await page.getByRole('button',{name:'任务筛选'}).click();
+    assert.ok(await page.locator('#task-filter-dialog[open]').isVisible());
+    await page.locator('#task-search').fill('t-review-proof');
+    await page.locator('#state-filter [data-class=review]').click();
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    await row('t-review-proof').waitFor();
+    assert.equal(await page.locator('#task-filter-toggle').getAttribute('data-filter-count'),'2');
+    await page.getByRole('button',{name:'任务筛选'}).click();
+    assert.equal(await page.locator('#task-search').inputValue(),'t-review-proof');
+    assert.equal(await page.locator('#state-filter [data-class=review]').getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'清除筛选'}).click();
+    await page.getByRole('button',{name:'完成筛选'}).click();
+    assert.equal(await page.locator('#task-filter-toggle').evaluate(e=>e===document.activeElement),true);
+    await page.getByRole('button',{name:'更多任务操作'}).click();
+    for(const sel of ['#slots-toggle','.task-diagnostics summary','#refresh']){
       const box=await page.locator(sel).boundingBox();assert.ok(box.width>=44&&box.height>=44,sel);
     }
     const diagnostics=page.locator('.task-diagnostics');
@@ -195,6 +209,7 @@ test('320px 任务列表保留380px，异常入口、搜索、槽位和服务信
     await diagnostics.locator('summary').click();
     await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor();
     await page.locator('#slots-toggle').click();await page.locator('#slots-panel').waitFor({state:'hidden'});
+    await page.getByRole('button',{name:'关闭更多任务操作'}).click();
     await page.locator('#recovery-strip .chip--review').click();await row('t-review-proof').waitFor();
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   } finally{await page.setViewportSize({width:900,height:800});}

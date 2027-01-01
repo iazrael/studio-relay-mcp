@@ -34,6 +34,8 @@
   <button type="button" class="btn btn--icon btn--ghost ui-press compact-action" id="refresh" aria-label="刷新任务与槽位">
     <svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>
   </button>
+  <button type="button" id="task-filter-toggle" class="native-icon-action" aria-label="任务筛选" title="任务筛选" aria-haspopup="dialog" aria-controls="task-filter-dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="native-filter-badge" aria-hidden="true" hidden></span></button>
+  <button type="button" id="task-more-toggle" class="native-icon-action" aria-label="更多任务操作" title="更多任务操作" aria-haspopup="dialog" aria-controls="task-more-dialog" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></button>
 </header>
 
 <main class="layout">
@@ -88,6 +90,16 @@
 <div class="scrim" id="scrim" hidden></div>
 
 <!-- 操作确认：普通动作确认后果；studio_reconcile 第二步人工核对摘要与指纹 -->
+<dialog class="native-panel" id="task-filter-dialog" aria-labelledby="task-filter-title">
+  <header class="native-panel__head"><h2 id="task-filter-title">任务筛选</h2><button type="button" class="native-panel__done" id="task-filter-done" aria-label="完成筛选">完成</button></header>
+  <div id="task-filter-content" class="native-panel__body"></div>
+  <button type="button" class="native-panel__reset" id="task-filter-clear">清除筛选</button>
+</dialog>
+<dialog class="native-panel" id="task-more-dialog" aria-labelledby="task-more-title">
+  <header class="native-panel__head"><h2 id="task-more-title">任务与服务</h2><button type="button" class="native-panel__done" id="task-more-close" aria-label="关闭更多任务操作">完成</button></header>
+  <div id="task-more-content" class="native-panel__body"></div>
+</dialog>
+
 <dialog class="confirm" id="action-dialog" aria-labelledby="action-dialog-title">
   <div class="confirm__body">
     <h2 class="confirm__title" id="action-dialog-title"></h2>

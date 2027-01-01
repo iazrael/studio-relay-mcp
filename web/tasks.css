@@ -453,3 +453,44 @@ body[data-detail="open"] .detail { visibility: visible; }
   .board .segmented{flex:1;min-width:0}
   .board .toolbar__count{flex:none}
 }
+
+/* Task list: one navigation band, one live context band. Details and filter
+   keep their original DOM nodes, but are progressive disclosure on mobile. */
+body[data-native-tasks=true] .topbar{gap:0;padding-inline:max(4px,env(safe-area-inset-left)) max(4px,env(safe-area-inset-right))}
+body[data-native-tasks=true] .topbar__actions{margin:0;flex:none}
+body[data-native-tasks=true] .topbar__title{flex:1;min-width:0;font-size:16px}
+body[data-native-tasks=true] .topbar__title::before{display:none}
+body[data-native-tasks=true] .topbar :is(#return-to-project,#refresh){width:44px;min-width:44px;height:44px;color:var(--accent);font-size:0;border:0;background:transparent;padding:0;gap:0}
+body[data-native-tasks=true] .topbar :is(#return-to-project,#refresh) .icon{width:21px;height:21px}
+body[data-native-tasks=true] .topbar :is(#return-to-project,#refresh):active{background:var(--accent-fill)}
+body[data-native-tasks=true] .task-context{
+  flex:none;min-height:44px;height:44px;padding:0 max(4px,env(safe-area-inset-right)) 0 max(4px,env(safe-area-inset-left));gap:2px;border-bottom:1px solid var(--hairline);align-items:center;overflow:hidden
+}
+body[data-native-tasks=true] .task-context>strong{display:none}
+body[data-native-tasks=true] .task-context__scope{flex:none;color:var(--text-2);font-weight:600;font-size:12px;white-space:nowrap}
+body[data-native-tasks=true] .task-context .recovery{padding:0;border:0;gap:0;min-width:0;flex:0 1 auto;overflow-x:auto;justify-content:flex-start}
+body[data-native-tasks=true] .task-context .recovery .chip{
+  min-width:44px;height:44px;min-height:44px;padding:2px 4px;border:6px solid transparent;background-clip:padding-box;gap:3px;font-size:12px;flex:none;
+}
+body[data-native-tasks=true] .task-context .recovery .chip .icon{display:block;width:14px;height:14px}
+body[data-native-tasks=true] .task-context .recovery:has(.chip:nth-child(3)) .chip{padding-inline:0}
+body[data-native-tasks=true] .task-context .recovery:has(.chip:nth-child(3)) .chip .icon{display:none}
+body[data-native-tasks=true] .task-context .recovery:has(.chip:nth-child(3)) .chip__label{font-size:0}
+body[data-native-tasks=true] .task-context .recovery:has(.chip:nth-child(3)) .chip__label::after{content:attr(data-short);font-size:12px}
+body[data-native-tasks=true] .task-context .toolbar__count{margin:0 0 0 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;font-size:12px}
+body[data-native-tasks=true] .task-context .sse-chip{padding:2px 3px;flex:none;font-size:11px;white-space:nowrap;max-width:74px;overflow:hidden;text-overflow:ellipsis}
+body[data-native-tasks=true] .task-context .sse-chip span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+body[data-native-tasks=true] .task-context .sse-chip[data-status=down]::after{content:"重连中"}
+body[data-native-tasks=true] .task-context .sse-chip[data-status=unsupported]::after{content:"手动刷新"}
+#task-more-content .task-meta-group{display:block;border:0}
+#task-more-content .metabar{display:flex;flex-wrap:wrap;padding:0;gap:8px;min-height:44px;border-bottom:1px solid var(--hairline)}
+#task-more-content .metabar__text{font-size:13px;white-space:normal;overflow:visible}
+#task-more-content .metabar #slots-toggle{min-height:44px;min-width:44px;padding-inline:8px;color:var(--accent)}
+#task-more-content .task-diagnostics{padding:0;border:0}
+#task-more-content .task-diagnostics summary{display:flex;justify-content:flex-start;gap:8px;min-height:44px}
+#task-more-content .task-diagnostics summary span{display:inline}
+#task-more-content .task-diagnostics summary .icon{display:block}
+#task-more-content .slots{padding:0 0 8px;border:0}
+#task-more-content #topbar-note{white-space:normal;max-width:none;width:fit-content;text-align:left}
+#task-more-content #task-origin{white-space:normal;overflow-wrap:anywhere}
+#task-more-content #task-origin:empty{display:none}
