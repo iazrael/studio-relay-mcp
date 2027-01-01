@@ -1,8 +1,13 @@
-"""Declarative 3-tier overlay cards for vertical 1080x1920 science/explainer videos.
+"""Declarative overlay cards & knowledge capsules for vertical 1080x1920 videos.
 
-Renders supersampled 2x RGBA PNG cards (2160x3840 density) so VideoKit can
-composite crisp rounded badges, stat comparison cards, and lightweight corner
-notes without sharing the bottom narration subtitle style.
+Supports four declarative overlay components at 2x supersampled RGBA density:
+- stat_compare: 1-row formula pill or 2-column metric comparison card
+- badge: rounded frosted knowledge capsule; when `highlights` is specified,
+  highlighted punch words automatically jump in size (~1.7x) and accent color
+  (Carrier B knowledge-capsule style)
+- pop_text: floating dark-stroked mixed-size jump text without a background box
+  (Carrier A floating headline style)
+- corner_note: lightweight low-contrast corner disclaimer / analogy tag
 """
 from functools import lru_cache
 import hashlib
@@ -13,46 +18,53 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SCALE = 2
 REF_W, REF_H = 1080, 1920
-CARD_KINDS = {'stat_compare', 'badge', 'corner_note'}
+CARD_KINDS = {'stat_compare', 'badge', 'pop_text', 'corner_note'}
 THEMES = {'light', 'dark'}
 ACCENTS = {'warm', 'cool', 'mint', 'neutral'}
 ALIGNS = {'center', 'left', 'right'}
 
 PALETTES = {
     'light': {
-        'bg': (255, 252, 246, 232),
-        'border': (24, 42, 66, 26),
-        'shadow': (14, 26, 44, 34),
+        'bg': (255, 252, 246, 236),
+        'border': (24, 42, 66, 28),
+        'shadow': (14, 26, 44, 38),
         'text': (24, 39, 58, 255),
         'sub': (82, 99, 120, 238),
         'note': (98, 114, 134, 224),
         'divider': (24, 42, 66, 24),
-        'corner_bg': (255, 252, 246, 178),
-        'corner_text': (42, 58, 78, 216),
+        'corner_bg': (255, 252, 246, 182),
+        'corner_text': (42, 58, 78, 218),
         'accents': {
-            'warm': ((217, 107, 27, 255), (255, 238, 218, 235)),
-            'cool': ((27, 118, 198, 255), (224, 241, 255, 235)),
-            'mint': ((19, 138, 108, 255), (221, 247, 238, 235)),
-            'neutral': ((45, 62, 84, 255), (236, 241, 247, 235)),
+            'warm': ((217, 102, 20, 255), (255, 238, 216, 236)),
+            'cool': ((24, 116, 202, 255), (224, 241, 255, 236)),
+            'mint': ((16, 138, 106, 255), (221, 247, 238, 236)),
+            'neutral': ((45, 62, 84, 255), (236, 241, 247, 236)),
         },
     },
     'dark': {
-        'bg': (13, 27, 50, 206),
-        'border': (210, 230, 255, 56),
-        'shadow': (4, 10, 22, 76),
+        'bg': (15, 27, 46, 224),
+        'border': (220, 236, 255, 66),
+        'shadow': (4, 10, 22, 90),
         'text': (248, 251, 255, 255),
-        'sub': (184, 203, 228, 240),
-        'note': (160, 182, 210, 225),
-        'divider': (210, 230, 255, 38),
-        'corner_bg': (13, 27, 50, 158),
-        'corner_text': (224, 236, 252, 216),
+        'sub': (188, 206, 230, 242),
+        'note': (164, 186, 214, 228),
+        'divider': (210, 230, 255, 40),
+        'corner_bg': (15, 27, 46, 168),
+        'corner_text': (228, 238, 252, 220),
         'accents': {
-            'warm': ((255, 184, 77, 255), (255, 174, 66, 44)),
-            'cool': ((108, 208, 255, 255), (96, 198, 255, 44)),
-            'mint': ((98, 232, 188, 255), (88, 222, 178, 44)),
-            'neutral': ((226, 236, 248, 255), (210, 225, 245, 34)),
+            'warm': ((255, 218, 68, 255), (255, 198, 64, 48)),
+            'cool': ((104, 216, 255, 255), (96, 204, 255, 48)),
+            'mint': ((94, 238, 188, 255), (88, 224, 180, 48)),
+            'neutral': ((232, 240, 250, 255), (210, 225, 245, 36)),
         },
     },
+}
+
+POP_STROKED_ACCENTS = {
+    'warm': (255, 224, 72, 255),
+    'cool': (108, 220, 255, 255),
+    'mint': (102, 242, 192, 255),
+    'neutral': (255, 255, 255, 255),
 }
 
 
@@ -99,7 +111,6 @@ def _font(weight, size_px):
     files = _discover_font_files()
     pf = files['pingfang']
     if pf is not None:
-        # PingFang.ttc indices: 3 = SC Regular, 7 = SC Medium, 11 = SC Semibold
         idx = 11 if weight == 'bold' else (7 if weight == 'medium' else 3)
         return ImageFont.truetype(str(pf), size_px, index=idx)
     hg = files['hiragino']
@@ -115,29 +126,52 @@ def _font(weight, size_px):
     return ImageFont.load_default(size_px)
 
 
-def _measure(draw, text, font):
-    if not text:
-        return 0, 0
-    box = draw.textbbox((0, 0), text, font=font)
-    return box[2] - box[0], box[3] - box[1]
+def _normalize_highlights(highlights, default_accent):
+    _require(isinstance(highlights, list), 'highlights 须为列表')
+    mapping = {}
+    for idx, item in enumerate(highlights):
+        if isinstance(item, str):
+            key = _clean_text(item, f'highlights[{idx}]', max_len=24)
+            mapping[key] = default_accent
+        elif isinstance(item, dict):
+            _require(set(item) <= {'text', 'accent'}, f'highlights[{idx}] 包含未知字段')
+            key = _clean_text(item.get('text'), f'highlights[{idx}].text', max_len=24)
+            acc = item.get('accent', default_accent)
+            _require(acc in ACCENTS, f'highlights[{idx}].accent 无效：{acc!r}')
+            mapping[key] = acc
+        else:
+            raise ValueError(f'highlights[{idx}] 须为字符串或 {{text, accent}} 对象')
+    return mapping
 
 
-def _draw_segments(draw, x, cy, text, font, base_fill, highlights, accent_fill):
-    if not highlights:
-        draw.text((x, cy), text, font=font, fill=base_fill, anchor='lm')
-        return
-    keys = [k for k in highlights if isinstance(k, str) and k]
-    if not keys:
-        draw.text((x, cy), text, font=font, fill=base_fill, anchor='lm')
-        return
-    pattern = re.compile('(' + '|'.join(sorted((re.escape(k) for k in keys), key=len, reverse=True)) + ')')
-    cursor = x
-    for part in pattern.split(text):
+def _tokenize_mixed(title, hl_map):
+    if not hl_map:
+        return [(title, None)]
+    keys = sorted(hl_map.keys(), key=len, reverse=True)
+    pattern = re.compile('(' + '|'.join(re.escape(k) for k in keys) + ')')
+    tokens = []
+    for part in pattern.split(title):
         if not part:
             continue
-        color = accent_fill if part in keys else base_fill
-        draw.text((cursor, cy), part, font=font, fill=color, anchor='lm')
-        cursor += draw.textlength(part, font=font)
+        tokens.append((part, hl_map.get(part)))
+    return tokens
+
+
+def _measure_mixed_tokens(draw, tokens, f_base, f_hi, transition_gap):
+    total = 0.0
+    prev_is_hi = None
+    widths = []
+    for part, acc in tokens:
+        is_hi = acc is not None
+        if prev_is_hi is not None and prev_is_hi != is_hi:
+            if not part[0].isspace():
+                total += transition_gap
+        font = f_hi if is_hi else f_base
+        w = draw.textlength(part, font=font)
+        widths.append((part, acc, is_hi, w))
+        total += w
+        prev_is_hi = is_hi
+    return total, widths
 
 
 def _card_surface(inner_w, inner_h, radius, bg, border, shadow_rgba, pad_shadow=18 * SCALE, border_w=max(2, round(1.5 * SCALE))):
@@ -187,7 +221,7 @@ def validate_card_spec(ov, duration):
     align = ov.get('align', default_align)
     _require(align in ALIGNS, f'overlay align 仅支持 {sorted(ALIGNS)}')
     default_x = 56 if align == 'left' else (1024 if align == 'right' else 540)
-    default_y = 186 if kind == 'corner_note' else 218
+    default_y = 186 if kind == 'corner_note' else 200
     x = ov.get('x', default_x)
     y = ov.get('y', default_y)
     _require(type(x) in (int, float) and 24 <= x <= 1056, f'card x 超出范围：{x!r}')
@@ -196,13 +230,12 @@ def validate_card_spec(ov, duration):
     if kind == 'corner_note':
         _require(set(card) <= {'kind', 'theme', 'accent', 'text'}, 'corner_note 包含未知字段')
         _clean_text(card.get('text'), 'corner_note.text', max_len=26)
-    elif kind == 'badge':
-        _require(set(card) <= {'kind', 'theme', 'accent', 'title', 'subtitle', 'highlights'}, 'badge 包含未知字段')
-        _clean_text(card.get('title'), 'badge.title', max_len=34)
+    elif kind in ('badge', 'pop_text'):
+        _require(set(card) <= {'kind', 'theme', 'accent', 'title', 'subtitle', 'highlights'}, f'{kind} 包含未知字段')
+        _clean_text(card.get('title'), f'{kind}.title', max_len=34)
         if 'subtitle' in card and card['subtitle'] is not None:
-            _clean_text(card['subtitle'], 'badge.subtitle', max_len=40)
-        hl = card.get('highlights', [])
-        _require(isinstance(hl, list) and all(isinstance(k, str) and k.strip() for k in hl), 'badge.highlights 须为非空字符串列表')
+            _clean_text(card['subtitle'], f'{kind}.subtitle', max_len=42)
+        _normalize_highlights(card.get('highlights', []), accent)
     elif kind == 'stat_compare':
         _require(set(card) <= {'kind', 'theme', 'accent', 'items', 'note'}, 'stat_compare 包含未知字段')
         items = card.get('items')
@@ -249,54 +282,113 @@ def render_card_image(card):
         d.text((cx_dot + dot_r + gap, cy), txt, font=f_txt, fill=pal['corner_text'], anchor='lm')
         return surf, pad
 
-    if kind == 'badge':
+    if kind in ('badge', 'pop_text'):
         title = card['title'].strip()
         subtitle = (card.get('subtitle') or '').strip()
-        highlights = card.get('highlights') or []
-        max_inner_w = 900 * SCALE
-        pad_x = 30 * SCALE
-        dot_r = 6 * SCALE
-        gap = 14 * SCALE
-        title_px = 36 * SCALE
-        while title_px > 26 * SCALE:
-            f_title = _font('bold', title_px)
-            if pad_x * 2 + dot_r * 2 + gap + probe.textlength(title, font=f_title) <= max_inner_w:
-                break
-            title_px -= 2 * SCALE
-        f_title = _font('bold', title_px)
-        tw = probe.textlength(title, font=f_title)
-        f_sub = _font('regular', 25 * SCALE)
-        sw = probe.textlength(subtitle, font=f_sub) if subtitle else 0
+        hl_map = _normalize_highlights(card.get('highlights', []), accent_key)
+        tokens = _tokenize_mixed(title, hl_map)
+        has_pop = any(acc is not None for _, acc in tokens)
+        is_floating = kind == 'pop_text'
 
-        title_row_w = dot_r * 2 + gap + tw
+        max_inner_w = 900 * SCALE
+        pad_x = (16 if is_floating else 32) * SCALE
+        trans_gap = (6 if has_pop else 0) * SCALE
+        if has_pop:
+            hi_ref = 64 if is_floating else 56
+            base_ref = 40 if is_floating else 34
+        else:
+            hi_ref = base_ref = 44 if is_floating else 36
+
+        scale_factor = 1.0
+        while scale_factor >= 0.62:
+            hi_px = round(hi_ref * SCALE * scale_factor)
+            base_px = round(base_ref * SCALE * scale_factor)
+            f_hi = _font('bold', hi_px)
+            f_base = _font('bold' if (is_floating or not has_pop) else 'medium', base_px)
+            row_w, measured = _measure_mixed_tokens(probe, tokens, f_base, f_hi, trans_gap)
+            dot_extra = (0 if (has_pop or is_floating) else (12 + 14) * SCALE)
+            if pad_x * 2 + dot_extra + row_w <= max_inner_w:
+                break
+            scale_factor -= 0.06
+
+        sub_px = (26 if is_floating else 24) * SCALE
+        f_sub = _font('medium' if is_floating else 'regular', sub_px)
+        sw = probe.textlength(subtitle, font=f_sub) if subtitle else 0
+        show_dot = not has_pop and not is_floating
+        dot_r = 6 * SCALE
+        dot_gap = 14 * SCALE
+        title_row_w = row_w + ((dot_r * 2 + dot_gap) if show_dot else 0)
         content_w = max(title_row_w, sw)
         inner_w = round(content_w + pad_x * 2)
+        line_h = max(hi_px, base_px)
+
         if subtitle:
-            pad_y = 18 * SCALE
+            pad_y = (12 if is_floating else 18) * SCALE
             row_gap = 10 * SCALE
-            inner_h = round(pad_y * 2 + title_px + row_gap + 25 * SCALE + 6 * SCALE)
-            radius = 28 * SCALE
+            inner_h = round(pad_y * 2 + line_h + row_gap + sub_px + 6 * SCALE)
+            radius = 30 * SCALE
         else:
-            pad_y = 16 * SCALE
-            inner_h = round(pad_y * 2 + title_px + 4 * SCALE)
+            pad_y = (12 if is_floating else 17) * SCALE
+            inner_h = round(pad_y * 2 + line_h + 6 * SCALE)
             radius = inner_h // 2
 
+        if is_floating:
+            pad = 16 * SCALE
+            total_w, total_h = inner_w + pad * 2, inner_h + pad * 2
+            surf = Image.new('RGBA', (total_w, total_h), (0, 0, 0, 0))
+            sh = Image.new('RGBA', (total_w, total_h), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(sh)
+            fg = Image.new('RGBA', (total_w, total_h), (0, 0, 0, 0))
+            fd = ImageDraw.Draw(fg)
+            stroke_w = 7 * SCALE
+            stroke_col = (16, 26, 42, 255)
+            y_title = (pad + pad_y + line_h // 2) if subtitle else (pad + inner_h // 2)
+            cur_x = pad + (inner_w - title_row_w) / 2
+            prev_is_hi = None
+            for part, acc, is_hi, w in measured:
+                if prev_is_hi is not None and prev_is_hi != is_hi and not part[0].isspace():
+                    cur_x += trans_gap
+                font = f_hi if is_hi else f_base
+                fill = POP_STROKED_ACCENTS[acc] if is_hi else (255, 255, 255, 255)
+                sd.text((cur_x, y_title + 4 * SCALE), part, font=font, fill=(6, 12, 24, 150),
+                        anchor='lm', stroke_width=stroke_w, stroke_fill=(6, 12, 24, 150))
+                fd.text((cur_x, y_title), part, font=font, fill=fill,
+                        anchor='lm', stroke_width=stroke_w, stroke_fill=stroke_col)
+                cur_x += w
+                prev_is_hi = is_hi
+            if subtitle:
+                y_sub = y_title + line_h // 2 + 10 * SCALE + sub_px // 2
+                sd.text((pad + inner_w / 2, y_sub + 3 * SCALE), subtitle, font=f_sub,
+                        fill=(6, 12, 24, 140), anchor='mm', stroke_width=5 * SCALE, stroke_fill=(6, 12, 24, 140))
+                fd.text((pad + inner_w / 2, y_sub), subtitle, font=f_sub,
+                        fill=(238, 244, 252, 255), anchor='mm', stroke_width=5 * SCALE, stroke_fill=stroke_col)
+            surf.alpha_composite(sh.filter(ImageFilter.GaussianBlur(radius=4 * SCALE)))
+            surf.alpha_composite(fg)
+            return surf, pad
+
+        # Carrier B: rounded frosted capsule with size + color pop
         surf, pad = _card_surface(inner_w, inner_h, radius, pal['bg'], pal['border'], pal['shadow'])
         d = ImageDraw.Draw(surf)
-        if subtitle:
-            y_title = pad + pad_y + title_px // 2 + 1 * SCALE
-            y_sub = y_title + title_px // 2 + 10 * SCALE + (25 * SCALE) // 2
-            row_x = pad + (inner_w - title_row_w) / 2
-            cx_dot = row_x + dot_r
+        y_title = (pad + pad_y + line_h // 2 + 1 * SCALE) if subtitle else (pad + inner_h // 2)
+        cur_x = pad + (inner_w - title_row_w) / 2
+        if show_dot:
+            cx_dot = cur_x + dot_r
             d.ellipse((cx_dot - dot_r, y_title - dot_r, cx_dot + dot_r, y_title + dot_r), fill=accent_fg)
-            _draw_segments(d, cx_dot + dot_r + gap, y_title, title, f_title, pal['text'], highlights, accent_fg)
+            cur_x += dot_r * 2 + dot_gap
+
+        prev_is_hi = None
+        for part, acc, is_hi, w in measured:
+            if prev_is_hi is not None and prev_is_hi != is_hi and not part[0].isspace():
+                cur_x += trans_gap
+            font = f_hi if is_hi else f_base
+            fill = pal['accents'][acc][0] if is_hi else pal['text']
+            d.text((cur_x, y_title), part, font=font, fill=fill, anchor='lm')
+            cur_x += w
+            prev_is_hi = is_hi
+
+        if subtitle:
+            y_sub = y_title + line_h // 2 + 10 * SCALE + sub_px // 2
             d.text((pad + inner_w / 2, y_sub), subtitle, font=f_sub, fill=pal['sub'], anchor='mm')
-        else:
-            cy = pad + inner_h // 2
-            row_x = pad + (inner_w - title_row_w) / 2
-            cx_dot = row_x + dot_r
-            d.ellipse((cx_dot - dot_r, cy - dot_r, cx_dot + dot_r, cy + dot_r), fill=accent_fg)
-            _draw_segments(d, cx_dot + dot_r + gap, cy, title, f_title, pal['text'], highlights, accent_fg)
         return surf, pad
 
     # kind == 'stat_compare'
@@ -440,7 +532,6 @@ def card_layout_bounds(ov, duration):
     ref_h = round(img.height / SCALE)
     pad_ref = round(pad / SCALE)
     align = meta['align']
-    # Align refers to the visible card box (excluding soft shadow padding)
     vis_w = ref_w - pad_ref * 2
     vis_h = ref_h - pad_ref * 2
     if align == 'left':

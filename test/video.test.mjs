@@ -407,5 +407,31 @@ test('videokit 支持透明图片与透明视频叠层',{skip:!filters.includes(
   assert.ok(edit.inputs.some(item=>item.overlay==='assets/anim.mov'));
   // 非法参数：同时指定 text 和 source
   writeFileSync(project,JSON.stringify({...base,shots,overlays:[{source:'assets/badge.png',text:'冲突',start:0,end:1}]}));
-  assert.throws(()=>kit('render',project,path('bad'),'--preset','preview'),/不能同时指定/);
+  assert.throws(()=>kit('render',project,path('bad'),'--preset','preview'),/不能同时指定|须且仅能指定/);
+});
+
+test('videokit 支持声明式三级科普卡片叠层（stat_compare / badge / corner_note）',{skip:!filters.includes(' ass ')},t=>{
+  const path=workspace(t);
+  kit('init',path('movie'));
+  const bg=path('movie/assets/bg.png');
+  execFileSync(ff,['-v','error','-y','-f','lavfi','-i','color=navy:s=360x640,format=rgb24','-frames:v','1',bg]);
+  const project=path('movie/project.json'), base=JSON.parse(readFileSync(project));
+  const shots=[{id:'s1',source:'assets/bg.png',start:0,end:2.4}];
+  const captions=[{start:0.1,end:2.2,text:'底部口播字幕保持清晰'}];
+  const overlays=[
+    {start:0.1,end:1.1,y:210,card:{kind:'stat_compare',theme:'light',items:[
+      {label:'东行',value:'12',unit:'h',accent:'mint'},
+      {label:'西行',value:'14',unit:'h',accent:'warm'},
+    ],note:'典型耗时示意'}},
+    {start:1.2,end:2.3,y:215,card:{kind:'badge',theme:'dark',accent:'warm',title:'对流层顶 · 西风急流',subtitle:'130–250+ km/h',highlights:['西风急流']}},
+    {start:0.1,end:2.3,card:{kind:'corner_note',theme:'dark',accent:'cool',text:'物理类比示意'}},
+  ];
+  writeFileSync(project,JSON.stringify({...base,size:62,shots,captions,overlays}));
+  const info=JSON.parse(kit('render',project,path('out'),'--preset','preview'));
+  assert.ok(Math.abs(info.video-2.4)<=0.1);
+  const edit=JSON.parse(readFileSync(path('out/edit.json'),'utf8'));
+  assert.equal(edit.cards.length,3);
+  assert.equal(edit.inputs.filter(i=>i.overlay).length,0,'动态生成的 card 不应污染外部文件 inputs 列表');
+  const px=execFileSync(ff,['-v','error','-ss','0.6','-i',path('out/film.mp4'),'-frames:v','1','-vf','crop=6:6:357:177,scale=1:1','-pix_fmt','rgb24','-f','rawvideo','-']);
+  assert.ok(px[0]>160 && px[1]>160,'light 主题卡片区域亮度应显著高于 navy 背景');
 });
