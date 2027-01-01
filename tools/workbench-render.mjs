@@ -2,6 +2,7 @@
 import {constants,createWriteStream} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {pipeline} from 'node:stream/promises';
+import {Transform} from 'node:stream';
 import {open,mkdtemp,mkdir,rename,rm,writeFile,readFile,lstat,realpath} from 'node:fs/promises';
 import {join,basename,extname,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -33,14 +34,17 @@ async function media(base,name){
 }
 
 const identity=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');
-async function freezeMedia(base,cache,src){
+async function freezeMedia(base,cache,src,expectedHash){
   await media(base,src);
   const origin=join(base,src),dest=join(cache,src),h=await open(origin,constants.O_RDONLY|constants.O_NOFOLLOW);
   try{
     const before=await h.stat({bigint:true});
     if(!before.isFile())fail('不是普通素材文件');
     await mkdir(dirname(dest),{recursive:true});
-    await pipeline(h.createReadStream({autoClose:false}),createWriteStream(dest,{flags:'wx',mode:0o600}));
+    const hash=expectedHash===undefined?null:createHash('sha256');
+    const tap=hash?new Transform({transform(chunk,encoding,callback){hash.update(chunk);callback(null,chunk);}}):null;
+    await pipeline(h.createReadStream({autoClose:false}),...(tap?[tap]:[]),createWriteStream(dest,{flags:'wx',mode:0o600}));
+    if(hash && hash.digest('hex')!==expectedHash)throw Object.assign(Error('草稿采用的候选与生成回执不一致，请重新核对版本'),{code:'LOCAL_RENDER_CONFLICT'});
     if(identity(before)!==identity(await h.stat({bigint:true})))fail('复制过程中素材变化，请重试');
     return {origin,stamp:identity(before)};
   }finally{await h.close();}
@@ -84,7 +88,7 @@ export function makeRenderPlan({doc,project={},draft={},projection={}}){
   return {manifest,duration:filmEnd,notes:m.notes,cuts:m.picture.map(s=>({shotId:s.id,part:s.part,start:s.start,end:s.end,localIn:s.localIn,localOut:s.localOut}))};
 }
 
-export async function exportTimeline(root,projectId,{revision,doc,sources:expectedSources}){
+export async function exportTimeline(root,projectId,{revision,doc,sources:expectedSources,candidateHashes={}}){
   if(!Number.isSafeInteger(revision)||revision<=0||!projectId||projectId==='.'||projectId==='..'||/[\\/\x00-\x1f]/.test(projectId)||doc?.projectId!==projectId)fail('项目或已保存版本无效');
   const projectDir=await dir(join(await realpath(root),projectId));
   const base=await dir(join(projectDir,'制作'));
@@ -100,7 +104,7 @@ export async function exportTimeline(root,projectId,{revision,doc,sources:expect
   try{
     const frozen=join(staging,'media');await mkdir(frozen);
     const receipts=[];
-    for(const src of sources) receipts.push(await freezeMedia(base,frozen,src));
+    for(const src of sources) receipts.push(await freezeMedia(base,frozen,src,Object.hasOwn(candidateHashes,src)?candidateHashes[src]:undefined));
     const input=join(staging,'timeline.json');
     await writeFile(input,JSON.stringify(p,null,2),{flag:'wx'});
     try{await run('python3',['-B',kit,'render',input,work,'--preset','preview','--asset-root',frozen],{timeout:10*60*1000,maxBuffer:8*1024*1024});}

@@ -50,6 +50,7 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   assert.match(await readFile(join(out,'film.srt'),'utf8'),/00:00:02,000 --> 00:00:03,000/);
   const ass=await readFile(join(out,'film.ass'),'utf8');assert.ok(ass.includes('pos(540,1050)'));assert.ok(ass.includes('pos(540,800)'));
   assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
+  await assert.rejects(exportTimeline(root,projectId,{revision:2,doc,candidateHashes:{'assets/b.png':'0'.repeat(64)}}),err=>err.code==='LOCAL_RENDER_CONFLICT');
   await symlink(join(assets,'r.png'),join(assets,'linked.png'));
   await assert.rejects(exportTimeline(root,projectId,{revision:3,doc:{...doc,shots:[{...shots[0],source:'assets/linked.png'},shots[1]],timeline:{}}}),/符号链接/);
   await assert.rejects(exportTimeline(root,projectId,{revision:4,doc:{...doc,shots:[{...shots[0],source:'assets/missing.mp4'},shots[1]],timeline:{}}}),err=>err.code==='LOCAL_RENDER_INVALID');
