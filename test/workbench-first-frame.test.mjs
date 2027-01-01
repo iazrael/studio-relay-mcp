@@ -52,6 +52,9 @@ test('预览不消费独立首帧提示词，确认一次；重启只读、可�
  const collect={action:'collect',confirmed:true,requestId:preview.requestId};
  assert.equal((await f.post(collect,'b')).status,409);
  const corrupted=Buffer.from(bytes);corrupted[corrupted.length-1]^=1;await writeFile(path,corrupted);assert.equal((await f.post(collect)).status,409);await writeFile(path,bytes);
+ const row=f.rows.get(preview.requestId),original=row.result;
+ row.result=JSON.stringify({...JSON.parse(original),browserResult:{imageKey:'1'.repeat(64)}});
+ assert.equal((await f.post(collect)).status,409);row.result=original;
  const resp=await f.post(collect);assert.equal(resp.status,200,await resp.text());const {asset}=await (await f.post(collect)).json();assert.equal(asset.sha256,sha(bytes));assert.equal(asset.width,64);assert.equal(asset.height,96);
  const media=await f.media(asset.id);assert.equal(media.status,200);assert.deepEqual(Buffer.from(await media.arrayBuffer()),bytes);
  assert.equal((await f.draft()).draft.shots[0].source,null);
@@ -186,4 +189,20 @@ test('未核对的同镜 Flow 不容另起首帧，现有连续帧及视频配�
  f.rows.get(id).state='blocked';
  assert.ok((await f.get()).preview);assert.deepEqual((await f.draft()).draft.shots[0],shot);
  assert.equal(f.calls.length,0);
+});
+test('同名已绑定旧画面变化会使确认摘要及待采用候选失效，即使它不是参考图',async t=>{
+ const f=await fixture(t),source='assets/reference.png';
+ assert.equal((await f.save(d=>d.shots[0].source=source)).status,200);
+ const {preview}=await f.get();assert.deepEqual(preview.references,[]);
+ await writeFile(join(f.dir,source),pic(77));
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:preview.digest})).status,409);
+ assert.equal(f.calls.length,0);
+ const latest=(await f.get()).preview;
+ assert.equal((await f.post({action:'submit',confirmed:true,digest:latest.digest})).status,200);
+ await f.complete(latest.requestId);
+ const out=await f.post({action:'collect',confirmed:true,requestId:latest.requestId});const {asset,record}=await out.json();assert.equal(record.current,true);
+ await writeFile(join(f.dir,source),pic(78));
+ assert.equal((await f.get()).records.find(x=>x.requestId===latest.requestId).current,false);
+ assert.equal((await f.save(d=>d.shots[0].source=asset.source)).status,400);
+ assert.equal((await f.draft()).draft.shots[0].source,source);
 });

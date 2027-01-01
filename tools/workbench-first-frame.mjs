@@ -6,7 +6,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {expectedModel,resolveJobPlan} from '../src/config.mjs';
 import {studioInputs} from '../src/server.mjs';
-import {encodeId,scanAssets} from './workbench-asset-index.mjs';
+import {encodeId,scanAssets,MEDIA_TYPES} from './workbench-asset-index.mjs';
 import {candidateMediaHash} from './workbench-shot-candidates.mjs';
 import {runExclusive,verifyLockOwnership} from './workbench-draft.mjs';
 import {once,safeBytes,safeDir,sha,generationRecords} from './workbench-generation-ledger.mjs';
@@ -32,7 +32,7 @@ function argsOf(r){const a=r.input;return {request_id:r.requestId,session:a.sess
 function valid(r,dir,projectId,id){
   const a=r?.input;
   return idPattern.test(id)&&r?.format===1&&r.requestId===id&&a?.projectId===projectId&&typeof a.shotId==='string'&&Number.isSafeInteger(a.revision)&&a.revision>0
-    &&typeof a.prompt==='string'&&Array.isArray(a.references)&&a.references.every(x=>typeof x.source==='string'&&hash(x.sha256)&&x.name===x.sha256+'.'+imageExtension(x.source))
+    &&(a.source===null?a.sourceSha===null:typeof a.source==='string'&&hash(a.sourceSha))&&typeof a.prompt==='string'&&Array.isArray(a.references)&&a.references.every(x=>typeof x.source==='string'&&hash(x.sha256)&&x.name===x.sha256+'.'+imageExtension(x.source))
     &&a.references.length<=4&&typeof a.session==='string'&&a.plan?.sessionKey==='draw:named:'+a.session&&a.plan.modelId===a.model
     &&a.options&&typeof a.options==='object'&&id==='wb-draw-'+digest([dirname(dirname(dir)),a]);
 }
@@ -59,7 +59,7 @@ function jobFor(queue,r){
 const abandoned=async(dir,id)=>(await safeBytes(dir,ledger+'/'+id+'.abandoned',128))?.toString()===id;
 async function receipt(dir,r){
   const p=json(await safeBytes(dir,ledger+'/'+r.requestId+'.receipt',4096));
-  if(!p||p.requestId!==r.requestId||!['png','jpg','webp'].includes(p.format)||!hash(p.sha256)||!hash(p.imageKey)||!Number.isSafeInteger(p.bytes)||p.bytes<=0||!Number.isInteger(p.width)||p.width<=0||!Number.isInteger(p.height)||p.height<=0)return null;
+  if(!p||p.requestId!==r.requestId||!['png','jpg','webp'].includes(p.format)||!hash(p.sha256)||p.imageKey!==p.sha256||!Number.isSafeInteger(p.bytes)||p.bytes<=0||!Number.isInteger(p.width)||p.width<=0||!Number.isInteger(p.height)||p.height<=0)return null;
   return p;
 }
 export async function firstFramePin(dir,projectId,source,shotId){
@@ -70,6 +70,12 @@ export async function firstFramePin(dir,projectId,source,shotId){
   const p=await receipt(dir,r);
   if(!p||p.format!==m[2]||(await lstat(join(dir,source)).catch(()=>null))?.size!==p.bytes||await candidateMediaHash(dir,source)!==p.sha256)return null;
   return p;
+}
+async function sourceFingerprint(dir,projectId,shotId,source){
+  if(source===null)return null;
+  if(typeof source!=='string'||!source.startsWith('assets/')||source.split('/').some(v=>!v||v.startsWith('.')||/[\\\x00-\x1f]/.test(v))||!['image','video'].includes(MEDIA_TYPES.get(extname(source).toLowerCase())?.[0]))return null;
+  if(filePattern.test(basename(source)))return (await firstFramePin(dir,projectId,source,shotId))?.sha256??null;
+  return candidateMediaHash(dir,source);
 }
 // Collection can preserve history but a new adoption must still be from the
 // exact saved shot and reference snapshot the operator confirmed.
@@ -82,6 +88,7 @@ export async function canBindFirstFrame(dir,projectId,source,prior,nextShot){
   if(!old||old.locked||nextShot.locked||old.adoptedCandidate||nextShot.adoptedCandidate||
      prior.version!==r.input.revision||old.source!==r.input.source||digest(prior.sources)!==digest(r.input.sources)||
      ['duration','narration','prompt','referenceIds'].some(k=>digest(old[k])!==digest(nextShot[k])))return false;
+  if(await sourceFingerprint(dir,projectId,old.id,old.source)!==r.input.sourceSha)return false;
   for(const ref of r.input.references)if(await candidateMediaHash(dir,ref.source)!==ref.sha256)return false;
   return true;
 }
@@ -102,6 +109,7 @@ async function status(dir,r,queue,snapshot){
   }catch{state='mismatch';}
   const shot=snapshot?.draft?.shots?.find(s=>s.id===r.input.shotId);
   let current=Boolean(!snapshot?.conflict&&snapshot?.writable?.enabled&&snapshot?.version===r.input.revision&&digest(snapshot.sources)===digest(r.input.sources)&&shot?.source===r.input.source&&shot?.draftAdded&&!shot.locked&&!shot.adoptedCandidate);
+  if(current&&await sourceFingerprint(dir,r.input.projectId,r.input.shotId,shot.source)!==r.input.sourceSha)current=false;
   if(current)for(const ref of r.input.references){if(await candidateMediaHash(dir,ref.source)!==ref.sha256){current=false;break;}}
   return {requestId:r.requestId,revision:r.input.revision,state,collect,canAbandon,asset,current};
 }
@@ -129,6 +137,8 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
   // A draw reference must be explicitly selected for this particular request.
   const raw=settings??{prompt:shot.prompt,referenceIds:[]};
   if(!raw||Object.keys(raw).length!==2||typeof raw.prompt!=='string'||!raw.prompt.trim()||raw.prompt.length>4000||!Array.isArray(raw.referenceIds)||raw.referenceIds.length>4||new Set(raw.referenceIds).size!==raw.referenceIds.length||raw.referenceIds.some(r=>typeof r!=='string'||!r||r.length>512))fail('请输入有效首帧描述并选择不超过四张工程图片。',400);
+  const sourceSha=await sourceFingerprint(dir,projectId,shotId,shot.source);
+  if(shot.source!==null&&!sourceSha)fail('当前绑定画面缺失或不可信，请先核对素材。');
   const refs=[];
   for(const ref of raw.referenceIds){
     const a=referenceOptions.find(a=>a.id===ref||a.path===ref||a.path==='制作/'+ref);
@@ -148,7 +158,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,ref
     const basePlan=resolveJobPlan(queue.config,'draw',{request_id:'validation',prompt,model:model.id,references:names});
     // A fresh named session is derived from the complete immutable base plan,
     // independently of the final digest; it cannot inherit an earlier chat.
-    base={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,source:shot.source,prompt,model:model.id,options:basePlan.options,references:refs.map(({bytes,...v})=>v)};
+    base={projectId,shotId,revision:snapshot.version,sources:snapshot.sources,source:shot.source,sourceSha,prompt,model:model.id,options:basePlan.options,references:refs.map(({bytes,...v})=>v)};
     const session='wb-first-'+digest([rootReal,base,basePlan]);
     const args=studioInputs.draw.parse({request_id:'validation',session,prompt,model:model.id,references:names,...(Object.keys(basePlan.options).length?{options:basePlan.options}:{})});
     plan=resolveJobPlan(queue.config,'draw',args);
@@ -170,6 +180,7 @@ async function collect(dir,r,queue,recheck){
   if(row?.state!=='complete')fail('原首帧任务未完成，请在任务中心核对。');
   const result=json(row.result);
   if(!result||!['png','jpg','webp'].includes(result.format)||!Number.isSafeInteger(result.bytes)||!hash(result.sha256)||!hash(result.browserResult?.imageKey))fail('任务缺少已确认的图片及下载时的指纹。');
+  if(result.browserResult.imageKey!==result.sha256)fail('网页确认的图像与本地下载指纹不一致，请核对原任务；确认文件后可手动导入，勿自动重发。');
   const name=r.requestId+'.'+result.format,root=await realpath(queue.studio.root),outputs=join(root,'outputs');
   if(await realpath(outputs)!==outputs||result.path!==join(outputs,name))fail('原任务的图片不在可信输出目录。');
   const bytes=await safeBytes(outputs,name);
@@ -192,6 +203,11 @@ export async function handleFirstFrame({rootReal,projectId,shotId,method,body,qu
   const read=async(settings)=>{
     const snapshot=(await readDraft()).body,all=await records(dir,projectId,shotId),options=await referenceOptions();
     let preview=null,reason=null,modelOptions=[];
+    if(live(queue))try{
+      const model=expectedModel(queue.config.draw,'draw');
+      resolveJobPlan(queue.config,'draw',{request_id:'validation',prompt:'validation',model:model.id,references:[]});
+      modelOptions=[model];
+    }catch{/* uncalibrated model is not an available selection */}
     try{
       const d=await derive({rootReal,projectId,shotId,queue,dir,snapshot,settings,referenceOptions:options});
       modelOptions=[d.model];const a=d.r.input;
