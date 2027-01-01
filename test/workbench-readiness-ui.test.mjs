@@ -7,7 +7,7 @@ import {chromium} from 'playwright';
 test('手机进度以真实镜头按钮导航；落盘版本与未保存内容不混报',async t=>{
   const module=await readFile(new URL('../web/storyboard-readiness.mjs',import.meta.url));
   const css=await readFile(new URL('../web/storyboard-readiness.css',import.meta.url));
-  const data={revision:2,shots:[{shotId:'s1',state:'prepare',issues:[{label:'待准备'}]},{shotId:'s2',state:'reconcile',issues:[{label:'原任务未知'}]},{shotId:'s3',state:'adopted'}],counts:{prepare:1,reconcile:1,adopted:1},proof:{state:'historical',revision:1},delivery:{state:'none'}};
+  const data={revision:2,shots:[{shotId:'s1',state:'prepare',issues:[{label:'待准备'}]},{shotId:'s2',state:'reconcile',issues:[{label:'原任务未知'}]},{shotId:'s3',state:'adopted'}],counts:{prepare:1,reconcile:1,adopted:1},proof:{state:'historical',revision:1},delivery:{state:'none'},render:{state:'ready'}};
   let requests=0;
   const server=createServer((req,res)=>{
     if(req.url==='/m.mjs'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(module);}
@@ -23,7 +23,8 @@ test('手机进度以真实镜头按钮导航；落盘版本与未保存内容�
   await page.getByRole('button',{name:'任务 1',exact:true}).click();
   await page.getByRole('button',{name:/镜头 2/}).click();
   assert.deepEqual(await page.evaluate(()=>window.hits),['s2']);
-  assert.ok(await page.getByText('校样 · 历史版本').isVisible());
+  assert.ok(await page.getByText('校样 · 历史记录').isVisible());
+  assert.ok(await page.getByText('可预检',{exact:true}).isVisible());
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
   await page.evaluate(()=>controller.refresh({revision:2,dirty:true}));
   assert.ok(await page.getByText('先保存更新进度').isVisible());
@@ -31,6 +32,6 @@ test('手机进度以真实镜头按钮导航；落盘版本与未保存内容�
   assert.equal(requests,1);
   await page.evaluate(()=>controller.refresh({revision:2}));
   await page.getByRole('button',{name:'刷新制作进度'}).click();
-  await page.getByText('校样 · 历史版本').waitFor();
+  await page.getByText('校样 · 历史记录').waitFor();
   assert.equal(requests,2);
 });

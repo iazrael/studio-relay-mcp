@@ -6,7 +6,7 @@ const groups={
   adopted:{label:'采用',icon:'✓',states:['adopted']}
 };
 const matches=(shot,key)=>groups[key]?.states.includes(shot.state);
-const renderNames={none:'未生成',current:'当前版本',historical:'历史版本',in_progress:'进行中',unknown:'待核对'};
+const renderNames={none:'未生成',current:'当前版本',historical:'历史记录',in_progress:'进行中',unknown:'待核对'};
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!=null)node.textContent=text;return node;};
 
 export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl=fetch}){
@@ -58,7 +58,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,fetchImpl
     const footer=el('div','readiness-footer');
     const render=(name,r)=>el('span','readiness-output',name+' · '+(renderNames[r?.state]??'待核对'));
     footer.append(render('校样',proof),render('正式版',delivery));
-    if(model.render?.state==='ready'){const ready=el('span','readiness-can-proof','可校样');ready.title='素材与剪辑计划初核通过，仍需原导出预检';footer.append(ready);}
+    if(model.render?.state==='ready'){const ready=el('span','readiness-can-proof','可预检');ready.title='进入原导出预检核实媒体解码与剪辑范围';footer.append(ready);}
     root.append(footer);
   }
   async function refresh({revision=null,dirty=false}={}, {force=false}={}){
