@@ -87,3 +87,16 @@ test('editor adopts real candidate with an unsaved duration, restores original, 
   for(const [name,bytes] of Object.entries(files))assert.deepEqual(await readFile(join(dir,name)),Buffer.from(bytes));
   assert.deepEqual(errors,[]);
 });
+
+test('production candidate may join the real project Flow source only on exact shot and request ID',async()=>{
+  const {buildStoryboard}=await import('../tools/workbench-storyboard.mjs');
+  const input={projectId:'ep',draft:{shots},project:{shots:shots.map(s=>({...s,flow:{request_id:'production-take'}}))},
+    production:{videos:[{id:'production-take',shot:'s3'}]}};
+  const candidate={shotId:'s3',id:'production-take',source:shots[2].source};
+  assert.deepEqual(buildStoryboard(input).candidates,[candidate]);
+  input.production.videos[0].source='assets/ambiguous.png';
+  assert.equal(buildStoryboard(input).candidates,undefined,'disagreeing explicit paths disable adoption');
+  delete input.production.videos[0].source;
+  input.project.shots[2].flow.request_id='unrelated';
+  assert.equal(buildStoryboard(input).candidates,undefined,'same request ID on other shots never supplies a file');
+});

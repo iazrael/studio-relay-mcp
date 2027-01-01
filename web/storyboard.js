@@ -400,7 +400,7 @@ function applyDraftResponse(body) {
 function applyModeChrome() {
   $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
   $('sim-block').hidden = true;
-  $('memory-note').textContent = '修改保存到当期制作目录的独立草稿 workbench-draft.json；draft.json、project.json、production.json、媒体与发布文件不会被写入。有未落盘修改时，浏览器会在离开前询问确认。';
+  $('memory-note').textContent = '保存只更新本期工作台草稿，原稿与媒体不变。';
   $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
 }
 

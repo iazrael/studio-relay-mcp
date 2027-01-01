@@ -159,7 +159,12 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
       if (targets.length > 1) { warnings.push(`镜头编号重复，视频记录未挂接：${refLabel(candidateId, ref)}`); continue; }
       targets[0].candidateIds.push(candidateId);
       // A manifest record must name the media itself; an ID is never a filename.
-      const paths = [...new Set(group.map(item => item.source).filter(Boolean))];
+      // The real Flow producer records both the request ID and its selected output
+      // path on the project shot. Join both explicit keys; never synthesize a
+      // filename, infer an attempt, or bind a different shot's download.
+      const projectRecord = projectById.get(ref);
+      const projectPath = projectRecord?.flow?.request_id === candidateId ? projectRecord.source : null;
+      const paths = [...new Set([...group.map(item => item.source),projectPath].filter(Boolean))];
       if (paths.length === 1 && validCandidatePath(paths[0])) candidates.push({shotId:ref,id:candidateId,source:paths[0]});
       else if (paths.length) warnings.push(`候选媒体路径不明确或不可用：${candidateId}`);
       for (let extra = group.length - 1; extra > 0; extra--) warnings.push(`视频记录重复，已去重：${refLabel(candidateId, ref)}`);
