@@ -302,6 +302,7 @@ try{
   const ready=page.locator('#production-readiness');if(!await ready.isVisible()){await page.locator('#storyboard-more summary').click();await page.getByRole('button',{name:'制作进度',exact:true}).click();}await ready.getByRole('button',{name:'刷新制作进度',exact:true}).click();
   const adoptedBtn=ready.getByRole('button',{name:/采用 [1-3]/});await adoptedBtn.click();
   await matrix('readiness-filter','#production-readiness button');
+  if(!await ready.isVisible()){await page.locator('#storyboard-more summary').click();await page.getByRole('button',{name:'制作进度',exact:true}).click();}
   const target=ready.getByRole('button',{name:/镜头 2/});await target.click();
   await page.waitForFunction(()=>document.querySelector('#detail-title')?.textContent.trim()==='镜头 2');
   await openTimeline();
