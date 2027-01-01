@@ -55,6 +55,7 @@
     <div class="sb-list__head">
       <p class="sb-list__title" id="list-title">分镜列表</p>
       <p class="sb-count" id="shot-count"></p>
+      <button type="button" class="btn btn--primary" id="add-shot" hidden>添加镜头</button>
     </div>
     <ul class="sb-shots" id="shot-list"></ul>
   </section>
@@ -236,6 +237,14 @@
   </div>
 </dialog>
 
+<dialog id="add-shot-dialog" class="project-create-dialog" aria-labelledby="add-shot-title">
+<form id="add-shot-form">
+<h2 id="add-shot-title">从素材添加镜头</h2>
+<label>镜头素材<select id="shot-source" required></select></label>
+<label>目标时长（秒）<input id="shot-duration" type="number" min="0.2" max="86400" step="0.1" value="4" required></label>
+<p id="add-shot-status" role="status"></p>
+<div class="create-actions"><button type="button" class="btn" id="cancel-add-shot">取消</button><button type="submit" class="btn btn--primary" id="confirm-add-shot">添加到草稿</button></div>
+</form></dialog>
 <dialog id="ref-dialog" aria-labelledby="ref-dialog-title"><header><h2 id="ref-dialog-title">选择项目素材</h2><button class="btn" type="button" id="ref-close">关闭</button></header><input type="search" id="ref-search" placeholder="搜索文件名或路径" aria-label="筛选项目素材"><p id="picker-count" role="status"></p><div id="ref-grid"></div></dialog>
 <script type="module" src="storyboard.js"></script>
 </body>
