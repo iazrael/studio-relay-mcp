@@ -56,6 +56,10 @@ const acceptance=[
  ['workbench-phase4',600_000],['workbench-phase5-layout',600_000],['workbench-phase5-trial',600_000],
  ['workbench-phase6',600_000],['workbench-mobile-visual',600_000],
 ];
+const acceptanceFiles=readdirSync(join(root,'test','acceptance')).filter(f=>f.endsWith('.mjs')&&!f.endsWith('-fixture.mjs')).map(f=>f.slice(0,-4));
+const acceptanceNames=acceptance.map(([name])=>name);
+const acceptanceMismatch=[...acceptanceFiles.filter(f=>!acceptanceNames.includes(f)),...acceptanceNames.filter(f=>!acceptanceFiles.includes(f))];
+if(acceptanceMismatch.length)throw Error('Classify every acceptance script in test/suites.mjs: '+acceptanceMismatch.join(', '));
 async function runAcceptance(){
  requireNative();let failed=false;
  const selection=process.argv.slice(3);
@@ -68,6 +72,8 @@ async function runAcceptance(){
  return !failed&&!stopped;
 }
 async function runNative(){
+ const pythonTests=readdirSync(join(root,'test')).filter(name=>name.endsWith('_test.py'));
+ if(!pythonTests.length)throw Error('Native Python test suite is empty');
  const mediaOk=await runSuite('native');
  if(stopped)return false;
  const pythonOk=await run(process.env.PYTHON||'python3',['-m','unittest','discover','-s','test','-p','*_test.py','-v'],{...env,PYTHONPATH:join(root,'tools'),STUDIO_TEST_PROFILE:'native'},480_000);
