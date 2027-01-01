@@ -16,7 +16,8 @@
     "test:browser": "node ../../tools/test-suites.mjs workbench"
   },
   "dependencies": {
-    "@studio-relay/mcp": "0.2.0"
+    "@studio-relay/mcp": "0.2.0",
+    "pngjs": "7.0.0"
   },
   "devDependencies": {
     "playwright": "1.57.0"
