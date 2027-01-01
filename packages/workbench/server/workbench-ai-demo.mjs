@@ -1,6 +1,6 @@
 import {McpOffline} from './mcp-client.mjs';
-import { resolve, join } from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { createWorkbench } from './workbench.mjs';
@@ -58,4 +58,5 @@ export async function main() {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => demo.close().finally(() => process.exit()));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
+const entry=process.argv[1];
+if (import.meta.main ?? (entry && existsSync(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href)) await main();

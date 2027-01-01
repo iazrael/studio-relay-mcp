@@ -9,7 +9,7 @@ import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs'
 import { networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
-import { constants, createReadStream } from 'node:fs';
+import { constants, createReadStream, existsSync, realpathSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import {createMcpClient,McpOffline,getJob} from './mcp-client.mjs';
@@ -1028,4 +1028,5 @@ export async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+const entry=process.argv[1];
+if (import.meta.main ?? (entry && existsSync(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href)) main();

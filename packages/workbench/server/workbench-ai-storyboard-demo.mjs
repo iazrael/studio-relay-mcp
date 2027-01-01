@@ -6,10 +6,10 @@ import {McpOffline} from './mcp-client.mjs';
 // 正常工作台默认仍只读。AI 通道使用 ASCII 别名 demo-ep90 指向临时工程：上游只收到别名、
 // 随机关联号与临时镜头号，不传工程路径与真实编号。镜头快照 = 磁盘草稿（workbench-draft.json
 // 优先，缺失或不可解析时按三来源重建）+ 演示内存覆盖（仅「模拟镜头变化」用，不改任何文件）。
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PNG } from 'pngjs';
 import { createWorkbench } from './workbench.mjs';
@@ -252,4 +252,5 @@ export async function main() {
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => demo.close().finally(() => process.exit()));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
+const entry=process.argv[1];
+if (import.meta.main ?? (entry && existsSync(entry) && import.meta.url === pathToFileURL(realpathSync(entry)).href)) await main();
