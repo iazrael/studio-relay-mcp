@@ -6,7 +6,7 @@
 
 ## macOS 手动登录
 
-运行 `npm run setup` 后，在普通模式的独立 Chrome 中进入 AI Studio 并手动登录。登录后退出这个独立实例，再运行网页检查、Inspector 或 MCP。三者会复用 `.studio/chrome-manual` 中的会话。登录过期时，先结束检查或 MCP，再运行 `npm run setup` 登录。尚未运行新版登录流程的工作区继续使用原来的 `.studio/chrome`。
+运行 `npm run setup -w @studio-relay/mcp` 后，在普通模式的独立 Chrome 中进入 AI Studio 并手动登录。登录后退出这个独立实例，再运行网页检查、Inspector 或 MCP。三者会复用 `.studio/chrome-manual` 中的会话。登录过期时，先结束检查或 MCP，再运行 `npm run setup -w @studio-relay/mcp` 登录。尚未运行新版登录流程的工作区继续使用原来的 `.studio/chrome`。
 
 ## 使用现有的独立 Chrome
 
@@ -24,19 +24,19 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 ## 连续跑任务，最后关一次 Chrome
 
 - 同一个 MCP 进程会复用独立 Chrome；每轮任务结束不会退出 Chrome。由项目启动的 Chrome 随 MCP 退出而关闭。
-- 如果客户端每次调用都重新启动 MCP，用上面的独立 Chrome + `chromeEndpoint`。MCP 退出时会断开连接，独立 Chrome 本身仍保持打开，不需要反复登录。
+- MCP 是独立常驻服务，客户端退出不停止它。使用独立 Chrome + `chromeEndpoint` 时，MCP 服务退出会断开连接，独立 Chrome 本身仍保持打开，不需要反复登录。
 - 所有任务结束后，在仍连接 Chrome 的 MCP 实例里调用 `browser_close({})`。它不退出 MCP、不删除登录配置或任务数据；下一轮会按需启动或连接 Chrome。还在排队、生成、下载时会拒绝关闭。
 - 对于 `chromeEndpoint`，只有确认连接的是**项目专用 Chrome 实例**，才调用 `browser_close({ "close_external": true })`。它会关闭该实例的所有窗口，不能指向日常浏览器。如果 MCP 已退出或没有连接，可以直接在那扇独立 Chrome 中退出。遇到 `uncertain` 先核对网页再关，不要重发。
 
 ## 校准对话和生图
 
-1. 运行 `STUDIO_INSPECT=1 npm run setup`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Neon；单次调用的 `model` 优先于 `studio.json` 的 `modelId`。
+1. 运行 `STUDIO_INSPECT=1 npm run setup -w @studio-relay/mcp`，用独立 Chrome 打开 AI Studio；分别打开选定的 Gemini 对话模型和 **Nano Banana 3** 的新任务界面。按实际页面填写 `newUrl`。Neon 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-4-neon`，对应 `"modelId": "gemini-4-neon"`。Nano Banana 3 入口为 `https://aistudio.google.com/prompts/new_chat?model=gemini-nano-banana-3`。对话默认使用 Neon；单次调用的 `model` 优先于 `studio.json` 的 `modelId`。
 2. 在两个界面各手动完成一轮测试，使用 Inspector 的 **Pick Locator** 或 Chrome 开发者工具标记下列控件。配置值接受 Playwright 定位字符串（如 `button[aria-label="Run"]` 或 `role=button[name="Run"]`），**不是**一整段 `page.getByRole(...)` 代码。
-3. 确认选择器再把对应 `calibrated` 改为 `true`。先用 `STUDIO_CHECK=1 npm run setup -- discuss` 或 `STUDIO_CHECK=1 npm run setup -- draw` 检查入口、模型、上传入口及选项绑定摘要，不会点击生成；再试一条不带任何个人数据的短提示。遇到 Google 登录、验证、配额或界面变化就停，不绕过。
+3. 确认选择器再把对应 `calibrated` 改为 `true`。先用 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- discuss` 或 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- draw` 检查入口、模型、上传入口及选项绑定摘要，不会点击生成；再试一条不带任何个人数据的短提示。遇到 Google 登录、验证、配额或界面变化就停，不绕过。
 
 升级后，已存在的 `lyria.newUrl` 中旧的 `model=lyria-3-clip-preview` 会在运行时改用 `lyria-3.5`，不会改写你的配置文件。若要固定 30 秒短片模型，在 `studio.json` 的 `lyria` 段设置 `"modelId": "lyria-3-clip-preview"`，也可仅在本次调用传 `"model": "lyria-3-clip-preview"`。模型不匹配就停止，不会静默回退。Lyria 3.5 的生成等待默认至少 8 分钟，可用 `lyria.timeoutMs` 单独覆盖，下载超时不变。
 
-已有 `studio.json` 时，从 `studio.example.json` 复制 `tts` 与 `lyria` 两段。分别启用 `calibrated`，运行 `STUDIO_CHECK=1 npm run setup -- tts` 和 `STUDIO_CHECK=1 npm run setup -- lyria`，再重启 MCP。要暂停某项新生成，将对应的 `calibrated` 调回 `false` 并重启。已有任务仍可用 `job_status` 查询。
+已有 `studio.json` 时，从 `studio.example.json` 复制 `tts` 与 `lyria` 两段。分别启用 `calibrated`，运行 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- tts` 和 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- lyria`，再重启 MCP。要暂停某项新生成，将对应的 `calibrated` 调回 `false` 并重启。已有任务仍可用 `job_status` 查询。
 
 | 字段 | 指定什么 |
 |---|---|
@@ -91,30 +91,31 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 
 下载等待分为浏览器下载事件（最多 25 秒）和文件传输（默认 90 秒，可配置 `downloadTimeoutMs`）。外部 Chrome 下载时临时把文件定向到本轮任务目录，完成后恢复浏览器的默认下载行为。请使用专用的调试窗口，避免在同一实例并行进行其他下载。
 
-服务只排一个网页动作，同一数据目录仅能开一个实例。关掉 MCP 客户端可以停止服务；异常强杀后若留下 `.studio/server.lock`，确认其中的 PID 已退出再删除锁文件，**不要删除 `relay.sqlite`**。数据库会在本地保留提示词及输出；只给可信 MCP 客户端使用。网页模型输出是不受信内容，不要当成工具指令执行。
+服务只排一个网页动作，同一数据目录仅能开一个实例。关闭 MCP 客户端不会停止服务；停止 MCP 服务进程须独立操作；异常强杀后若留下 `.studio/server.lock`，确认其中的 PID 已退出再删除锁文件，**不要删除 `relay.sqlite`**。数据库会在本地保留提示词及输出；只给可信 MCP 客户端使用。网页模型输出是不受信内容，不要当成工具指令执行。
 
 ## 从早期版本升级
 
-当前任务和会话写入 `.studio/relay.sqlite`，不迁移旧 `jobs.sqlite`。旧库和媒体不会被删除或覆盖。Chrome 登录沿用原配置目录。升级前先完成旧任务；若任务状态为 `uncertain`，在网页核对，不要改编号重发。MCP 仅支持 `2026-07-28` 本地 stdio，不接受旧的 `initialize` 握手。
+当前任务和会话写入 `.studio/relay.sqlite`，不迁移旧 `jobs.sqlite`。旧库和媒体不会被删除或覆盖。Chrome 登录沿用原配置目录。升级前先完成旧任务；若任务状态为 `uncertain`，在网页核对，不要改编号重发。MCP 仅支持 `2026-07-28` 本机 Streamable HTTP，不接受旧的 `initialize` 握手。
 
 ## 复验
 
 ```bash
-npm test                           # MCP stdio + 模拟 Playwright
-npx playwright install chromium --only-shell
-TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
+npm test -w @studio-relay/mcp                         # 模拟浏览器
+npm exec -w @studio-relay/mcp -- playwright install chromium
+npm run test:browser -w @studio-relay/mcp             # 真 Chromium + 模拟网页
+npm test -w @studio-relay/workbench                   # 独立工作台测试
+npm run test:integration                             # 双进程协议验收
 ```
 
-端到端用例由官方 MCP 客户端经 stdio 发起；另有独立的本地队列回归。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。
+端到端用例由官方 MCP 客户端经本机 HTTP 发起；另有独立的本地队列回归。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。
 
 ## 本机工作台与 PM2
 
-在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:6888/>。端口由该配置的 `env.STUDIO_WORKBENCH_PORT` 提供，服务进程与 MCP 的内嵌工作台都读同名环境变量，默认 6888。该配置只启动独立网页服务，MCP 由原客户端启动。若 6888 已有服务，先确认归属，避免同时启动两个管理器。
+在仓库根目录运行 `pm2 start ecosystem.config.cjs`，启动两个独立服务。打开工作台 <http://127.0.0.1:6888/>。MCP 只监听本机 `http://127.0.0.1:6889/mcp`；工作台通过 `STUDIO_MCP_URL` 连接。MCP 首次启动创建权限 600 的 `~/.config/studio-relay/mcp.token`，工作台只读此文件。也可安全地在两个服务进程环境中设置相同 `STUDIO_MCP_TOKEN`。不公开 MCP 端口或令牌；工作台的 LAN 选项不改变 MCP 监听范围。
 
-- 查看和重启用 `pm2 show studio-relay-workbench` 和 `pm2 restart studio-relay-workbench`。
-- 停止用 `pm2 stop studio-relay-workbench`。退出 PM2 管理用 `pm2 delete studio-relay-workbench`，之后可恢复 `node tools/workbench.mjs`。如需更新恢复清单，核对其他进程后运行 `pm2 save`。
+分别用 `pm2 show`、`pm2 restart`、`pm2 stop` 和 `pm2 delete` 管理 `studio-relay-workbench` 或 `studio-relay-mcp`，避免同时运行另一生成队列。脱离 PM2 可分别运行 `npm start -w @studio-relay/mcp`、`npm start -w @studio-relay/workbench`。核对其他进程后再运行 `pm2 save`。
 
-独立工作台每次启动时按字段读取配置，优先用 `~/.config/studio-relay/cloudcli.env`，缺少的字段再用进程环境变量。默认只在本机提供只读服务，关闭真实 AI。文件须归当前用户所有，权限设为 600，不能是符号链接，最大 8 KiB。文件不存在时使用环境变量，文件权限不安全或读取出错时退回本机只读并关闭 AI。MCP 进程内嵌的工作台不加载这些文件开关。
+工作台每次启动按字段读取 `~/.config/studio-relay/cloudcli.env`，缺少字段再用进程环境。默认只在本机提供只读服务，关闭真实 AI。文件须归当前用户所有、权限 600、非符号链接、最大 8 KiB。文件不存在时使用环境变量，文件权限不安全或读取出错时退回本机只读并关闭 AI。
 
 旧版 PM2 进程可能保留之前的环境变量。要关闭功能，请显式设为下方的关闭值，删除字段会恢复使用环境变量。
 
@@ -128,7 +129,7 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 
 本机用户的 `~/.config/studio-relay/cloudcli.env` 中填写 `CLOUDCLI_API_KEY=` 右侧的值。文件权限为 600。不要把 key 放进网页、仓库、PM2 配置或命令行。使用工作台专用 key，不复用开发派工凭证。
 
-确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node tools/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
+确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node packages/workbench/server/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
 
 开启真实 AI 后，从首页选期，点「AI 助手」，选择镜头，填写意图，查看发送内容并勾选确认，点「发送给 GLM」才会消耗模型额度。模型固定为 zcode / GLM-5.3-Flash / max。CloudCLI 以工作台仓库为工作目录，使用 bypassPermissions，可直接读写文件、执行命令。工作台的草稿只读设置仅限制工作台保存接口。只读时可比较和复制建议。
 

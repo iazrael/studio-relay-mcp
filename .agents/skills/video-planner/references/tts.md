@@ -1,6 +1,6 @@
 # Gemini TTS
 
-依据 [Google 语音生成指南](https://ai.google.dev/gemini-api/docs/speech-generation) 的语音风格控制章节。先确认型号和调用界面。本仓库网页工具的 `tts.text` 与 `options.voice` 见 `src/server.mjs` 和本机校准项。
+依据 [Google 语音生成指南](https://ai.google.dev/gemini-api/docs/speech-generation) 的语音风格控制章节。先确认型号和调用界面。本仓库网页工具的 `tts.text` 与 `options.voice` 见 `packages/mcp/src/server.mjs` 和本机校准项。
 
 ## 1. 接口与字段边界
 

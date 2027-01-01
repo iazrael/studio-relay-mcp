@@ -37,22 +37,26 @@
 
 ## 仓库与运行方式
 
-- **制作工作台**：`packages/workbench/web/` 是界面，`packages/workbench/server/` 是 HTTP 服务；在仓库根目录用 `npm run start:workbench` 独立启动。
-- **MCP 与工具**：`packages/mcp/` 包含 stdio 服务、单一生成队列、Chrome/Flow 适配和媒体 CLI。用 `npm run start:mcp` 单独启动，原客户端的 `node src/server.mjs` 入口继续可用。
-- 独立工作台不接管生成队列。需要从工作台提交生成时，仍使用原组合模式 `STUDIO_WORKBENCH=1 node src/server.mjs`，不必另外启动 HTTP 服务。
-- 改动后可分别跑 `npm run test:workbench-unit` 或 `npm run test:mcp`；跨包连接用 `npm run test:integration`，全量入口保持 `npm run test:all`。详见[拆包设计](docs/设计/制作工作台与MCP分包.md)。
+| 独立服务 | 所有权 | 启动（在仓库根目录） |
+| --- | --- | --- |
+| MCP | `packages/mcp/`：生成工具、浏览器驱动、任务队列及恢复 | `npm start -w @studio-relay/mcp` |
+| 制作工作台 | `packages/workbench/`：Web、HTTP 后端、项目和媒体制作工具 | `npm start -w @studio-relay/workbench` |
+
+两服务分别运行：MCP 默认监听 `127.0.0.1:6889/mcp`，工作台默认 `127.0.0.1:6888`。工作台只用 MCP 协议请求上游生成；MCP 不导入工作台。MCP 停止时仍可浏览、编辑本地工程。不要再使用旧 stdio 或组合启动入口。PM2 可统一管理两个独立进程：`pm2 start ecosystem.config.cjs`。
+
+分别运行 `npm test -w @studio-relay/mcp` 和 `npm test -w @studio-relay/workbench`；跨进程验收用 `npm run test:integration`。详见[测试分层](docs/规范/测试分层.md)和[拆包设计](docs/设计/制作工作台与MCP分包.md)。
 
 ## 快速开始：先生成一句语音
 
-**准备：** 已验证的系统是 **macOS + Google Chrome**。需要 **Node.js 22.18+**（推荐 24 LTS）、能登录 Google AI Studio 的账号，以及支持 **MCP `2026-07-28`（`server/discover`）** 的本地 stdio 客户端。仅支持旧握手的客户端连不上。
+**准备：** 已验证的系统是 **macOS + Google Chrome**。需要 **Node.js 22.18+**（推荐 24 LTS）、能登录 Google AI Studio 的账号，以及支持 **MCP `2026-07-28`（`server/discover`）** 的 Streamable HTTP 客户端。仅支持旧握手的客户端连不上。
 
 ### 1. 安装并登录
 
 ```bash
 git clone https://github.com/iazrael/studio-relay-mcp.git
 cd studio-relay-mcp
-npm install
-npm run setup
+npm ci
+npm run setup -w @studio-relay/mcp
 ```
 
 在弹出的独立 Chrome 中手动登录 Google AI Studio。看到工作台后，从 Chrome 菜单退出这个独立实例，再运行下一步。macOS 上首次登录在普通 Chrome 窗口中完成，后续检查和 MCP 会复用专用配置目录里的登录会话。`setup` 会创建 `studio.json`，工具仍需逐个校准启用。
@@ -62,29 +66,20 @@ npm run setup
 在 `studio.json` 的 `tts` 段将 `"calibrated": false` 改成 `true`，其他字段先不动。然后运行：
 
 ```bash
-STUDIO_CHECK=1 npm run setup -- tts
+STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- tts
 ```
 
 这一步只检查模型和网页控件，不提交生成。若检查失败，先确认账号看到的是同一个模型和编辑器，再按 [高级配置](docs/configuration.md) 校准；不要跳过检查。对话、生图和音乐可以稍后再启用。
 
 ### 3. 接入客户端并验收
 
-在 MCP 客户端添加一个本地 stdio 服务。下例为常见的 JSON 配置格式；把三个项目路径替换成实际路径，`command` 用 `which node` 返回的绝对路径：
+先启动 MCP：
 
-```json
-{
-  "mcpServers": {
-    "studio-relay": {
-      "command": "/absolute/path/to/node",
-      "args": ["/absolute/path/studio-relay-mcp/src/server.mjs"],
-      "env": {
-        "STUDIO_HOME": "/absolute/path/studio-relay-mcp/.studio",
-        "STUDIO_CONFIG": "/absolute/path/studio-relay-mcp/studio.json"
-      }
-    }
-  }
-}
+```bash
+npm start -w @studio-relay/mcp
 ```
+
+客户端选择 Streamable HTTP，URL 填 `http://127.0.0.1:6889/mcp`，请求头填 `Authorization: Bearer <本机令牌>`。令牌由 MCP 首次启动创建于 `~/.config/studio-relay/mcp.token`（0600）；也可由操作者通过 `STUDIO_MCP_TOKEN` 安全地配置两个服务。不得将令牌放进仓库、截图或公开日志。工作台默认读取本机令牌，并使用上述地址，无需启动嵌入式 MCP。
 
 让客户端调用 **`tts`**：`{"request_id":"hello-tts-01","text":"你好，欢迎来到江南。"}`。然后用 **`job_status`** 查询 `{"request_id":"hello-tts-01"}`。看到 `complete` 后，打开 `result.path` 返回的本地音频试听。这才算第一次跑通。
 
@@ -94,7 +89,7 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 ## 分镜制作与续跑
 
-按[系列制作规范](.agents/skills/video-director/references/series.md)准备 `production.json`。从仓库根目录运行 `node tools/production.mjs status 工程/production.json` 查看台账。首次执行用 `run`，审核通过后用 `resume`，首帧全部通过后用 `video` 启动 Flow 批次。生成会消耗平台额度。
+按[系列制作规范](.agents/skills/video-director/references/series.md)准备 `production.json`。从仓库根目录运行 `node packages/workbench/tools/production.mjs status 工程/production.json` 查看台账。首次执行用 `run`，审核通过后用 `resume`，首帧全部通过后用 `video` 启动 Flow 批次。生成会消耗平台额度。
 
 `draw`、`tts` 或 `lyria` 返回 `uncertain` 时先查 `job_status`。已确认产物用 `job_retry_download`。缺少产物凭证时，可用 `studio_reconcile({request_id})` 核对提交时的原标签页。人工确认画面或音频属于本单后，再调用 `studio_reconcile({request_id, fingerprint})` 带回刚才的指纹。它会重新核验并排队补下载。旧任务缺少提交记录、原页已关闭或归属有疑问时停止。下载成功后仍需单独检查会话是否可接续。
 
@@ -118,6 +113,6 @@ STUDIO_CHECK=1 npm run setup -- tts
 
 ### 家庭局域网访问独立工作台
 
-在本机私有文件 `~/.config/studio-relay/cloudcli.env`（权限 600）中设置 `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>`，将占位符连同尖括号换成工作台电脑的私网 IPv4。运行 `pm2 restart studio-relay-workbench` 或重新启动 `node tools/workbench.mjs`。同网段设备即可打开 `http://<工作台私网IPv4>:6888/`。
+在本机私有文件 `~/.config/studio-relay/cloudcli.env`（权限 600）中设置 `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>`，将占位符连同尖括号换成工作台电脑的私网 IPv4。运行 `pm2 restart studio-relay-workbench` 或重新启动 `node packages/workbench/server/workbench.mjs`。同网段设备即可打开 `http://<工作台私网IPv4>:6888/`。
 
 HTTP 没有加密，工作台没有额外登录。同网段设备可以查看素材、使用已开启的功能。只在可信网络开启，不做公网端口转发。关闭时将 `STUDIO_WORKBENCH_LAN=` 留空并重启。写入和 AI 开关见[本机工作台与 PM2](docs/configuration.md#本机工作台与-pm2)。

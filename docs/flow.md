@@ -9,15 +9,15 @@ Flow 与 AI Studio 共用 StudioRelay 的独立 Chrome、持久任务编号和�
 
 ## 登录与校准
 
-1. 暂停 MCP。运行 `npm run setup -- https://flow.google.com/`，在独立窗口中正常登录；若已经配置 `chromeEndpoint`，在对应的专用窗口操作。手工建一个独立测试项目。
-2. 在仓库中可使用 `STUDIO_INSPECT=1 npm run setup -- 'https://flow.google.com/project/你的项目ID'`（也支持同项目下的 `/scene/场景ID`）检查页面。把 `studio.example.json` 中的 `flow_video`、`flow_trim` 段落（`ui: "google-flow"`）复制进现有 `studio.json`，填入实际 `projectUrl` 后将 `calibrated` 设为 `true`。
-3. 校准后运行 `STUDIO_CHECK=1 npm run setup -- flow_video` 与 `STUDIO_CHECK=1 npm run setup -- flow_trim`。只读检查只确认页面结构，不生成、不耗额度、不改场景。
+1. 暂停 MCP。运行 `npm run setup -w @studio-relay/mcp -- https://flow.google.com/`，在独立窗口中正常登录；若已经配置 `chromeEndpoint`，在对应的专用窗口操作。手工建一个独立测试项目。
+2. 在仓库中可使用 `STUDIO_INSPECT=1 npm run setup -w @studio-relay/mcp -- 'https://flow.google.com/project/你的项目ID'`（也支持同项目下的 `/scene/场景ID`）检查页面。把 `studio.example.json` 中的 `flow_video`、`flow_trim` 段落（`ui: "google-flow"`）复制进现有 `studio.json`，填入实际 `projectUrl` 后将 `calibrated` 设为 `true`。
+3. 校准后运行 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- flow_video` 与 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- flow_trim`。只读检查只确认页面结构，不生成、不耗额度、不改场景。
 4. 真站生成会消耗一次额度。生成时可传 `start_frame` 与可选 `end_frame`（位于 `.studio/inputs/` 下的图片文件名，用于首帧或首尾帧锁定），提交前会关闭 Flow Agent 并核对模型、画幅、时长、分辨率与 `x1` 输出数，只提交一次；生成后进入 `/edit/…` 核对提示词归属并走 `Download media → Original size` 下载校验 MP4。
 5. 裁剪时传原片 `clip_id` 与源片相对秒数 `start_seconds` / `end_seconds`，工具会在同项目下新建场景副本（`/scene/…`）操作，仅在播放器读回时间码精确命中目标帧时分割并删除区间外片段，点击 `Done` 保存后重开副本核对剩余时长，再下载场景 MP4，保留原片和原场景。
 
 ## 连续生图
 
-`flow_image` 默认复用已校准的原生 `flow_video` 项目。可运行 `STUDIO_CHECK=1 npm run setup -- flow_image` 检查入口。先在 Flow 的 Characters 中准备角色。Google 的[生图帮助](https://support.google.com/flow/answer/16729550)介绍了网页上的 @ 引用。工具通过素材选择器添加角色，调用时填准确名称，省略 @。只生成场景时可省略角色。
+`flow_image` 默认复用已校准的原生 `flow_video` 项目。可运行 `STUDIO_CHECK=1 npm run setup -w @studio-relay/mcp -- flow_image` 检查入口。先在 Flow 的 Characters 中准备角色。Google 的[生图帮助](https://support.google.com/flow/answer/16729550)介绍了网页上的 @ 引用。工具通过素材选择器添加角色，调用时填准确名称，省略 @。只生成场景时可省略角色。
 
 第一次调用 `flow_image` 建立人物和场景。
 

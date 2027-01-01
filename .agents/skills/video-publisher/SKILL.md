@@ -24,7 +24,7 @@ description: 把已验收成片发布到多平台（小红书、B站、视频号
 先运行体检并核对 `$ep/发布/验收/交付清单.json`，确认无水印母版 `$ep/发布/母版/film.mp4` 存在且指纹与清单一致（若属历史未出清单的期目，须明确向用户说明并核实母版身份）。抽帧目检确认无水印、字幕正常：
 
 ```sh
-python3 -B tools/release.py doctor "$ep" --stage ready
+python3 -B packages/workbench/tools/release.py doctor "$ep" --stage ready
 ffmpeg -y -v error -ss 10 -i "$ep/发布/母版/film.mp4" -frames:v 1 /tmp/master-check.png
 ```
 
@@ -37,9 +37,9 @@ ffmpeg -y -v error -ss 10 -i "$ep/发布/母版/film.mp4" -frames:v 1 /tmp/maste
 
 ```sh
 # 已有发布/平台版/ 时用 --merge 增量补导（若尚无任何平台版则去掉 --merge 并用 --seed "$(cat .../seed.txt)"）
-python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --platform xiaohongshu --preview --merge
+python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --platform xiaohongshu --preview --merge
 # 目视核对预览拼图：logo 固定层清晰、移动 ID 半透明且逐帧换位、不遮字幕和主体
-python3 -B tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/videos" --platform xiaohongshu --seed "$(cat "$ep/发布/平台版/preview/seed-xiaohongshu.txt")" --merge
+python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/videos" --platform xiaohongshu --seed "$(cat "$ep/发布/平台版/preview/seed-xiaohongshu.txt")" --merge
 ```
 
 正式版复核：ffprobe 规格（分辨率/帧率/时长）与母版一致，抽帧确认水印在。移动层 ID 按平台账号名填（如小红书 `@罐头鱼`），不是沿用其他平台的 ID。
