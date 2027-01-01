@@ -106,3 +106,16 @@ TEST_BROWSER=1 npm test            # MCP stdio + 真 Chromium + 模拟网页
 ```
 
 端到端用例由官方 MCP 客户端经 stdio 发起；另有独立的本地队列回归。默认使用模拟浏览器适配器；第二种需要 Chromium。真实账号可用两个持久对话测试隔离，用不含隐私的参考图核对 Banana 3 上传和原图下载，再用短朗读稿和短音乐提示核对音频。MCP 检查 WAV 的数据块与采样对齐，以及 MP3 的连续完整帧。结构校验不等于实际解码，也不能证明音频时长符合提示词；真机验收请打开音频试听或解码。断开 MCP 后，以原编号检查结果复用。
+
+## 本机工作台与 PM2
+
+在仓库根目录运行 `pm2 start ecosystem.config.cjs --only studio-relay-workbench`。打开 <http://127.0.0.1:4173/>。该配置只启动一个只读网页服务，MCP 由原客户端启动。若 4173 已有服务，先确认归属，避免同时启动两个管理器。
+
+- 查看和重启用 `pm2 show studio-relay-workbench` 和 `pm2 restart studio-relay-workbench`。
+- 停止用 `pm2 stop studio-relay-workbench`。退出 PM2 管理用 `pm2 delete studio-relay-workbench`，之后可恢复 `node tools/workbench.mjs`。如需更新恢复清单，核对其他进程后运行 `pm2 save`。
+
+### CloudCLI 接入检查
+
+本机用户的 `~/.config/studio-relay/cloudcli.env` 中填写 `CLOUDCLI_API_KEY=` 右侧的值。文件权限为 600。不要把 key 放进网页、仓库、PM2 配置或命令行。使用工作台专用 key，不复用开发派工凭证。
+
+确认本机 3030 端口由受信任的 CloudCLI 管理后，手动运行 `node tools/workbench-cloudcli-check.mjs`。它只向本机查询 Agent 能力，不发工程数据、不派任务。当前 ZCode 仅提供 bypassPermissions，无法证明禁用工具或固定实际模型。检查会以非零状态退出并给出停用原因。填写 key 不会激活网页真实调用，模拟演示仍使用假上游。
