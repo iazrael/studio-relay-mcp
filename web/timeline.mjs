@@ -541,7 +541,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       if (shot) { head = shot.start; render(); }
     },
     setSource(data) { source = data.shots; projection = {...projection, captions:data.captions}; },
-    reset() { pause(); player.reset(); cancelMetadata(); projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; blocked = ''; render(); },
+    reset() { document.querySelector('dialog.timeline-track-sheet[open]')?.close();pause(); player.reset(); cancelMetadata(); projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; blocked = ''; render(); },
     setProjection(data) { projection = data; loadAudio(); },
     setError(message) { error = message; render(); },
     setAssets(data) { assets = data; loadAudio(); },
@@ -595,12 +595,12 @@ function createPlayer({onBlocked} = {}) {
   let captionY=null,captionSize=null, sizing=null, observedMedia=null;
   function alignCaption(){
     if(!view)return;
-    if(!media?.el){for(const prop of ['bottom','left','right'])view.caption.style.removeProperty(prop);return;}
+    if(!media?.el){for(const prop of ['bottom','left','right','font-size'])view.caption.style.removeProperty(prop);return;}
     const frame=media.el.getBoundingClientRect(), pane=view.root.getBoundingClientRect();
     // ASS coordinates use the composed 1080x1920 film, not the whole monitor panel.
     const h=Math.min(frame.height,frame.width*16/9),w=h*9/16;
     if(captionSize)view.caption.style.fontSize=h*captionSize/1920+"px";else view.caption.style.removeProperty("font-size");
-    const inset=Math.max(0,(frame.width-w)/2);
+    const inset=Math.max(0,(frame.width-w)/2)+(captionSize?w*80/1080:0);
     view.caption.style.left=Math.max(4,frame.left-pane.left+inset+4)+'px';
     view.caption.style.right=Math.max(4,pane.right-frame.right+inset+4)+'px';
     const bottom=pane.bottom-frame.top-(frame.height-h)/2-h;

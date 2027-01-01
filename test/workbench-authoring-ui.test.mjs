@@ -62,3 +62,20 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   assert.ok(Math.abs(times[1]-times[0]-.3)<.1);
   await button(page,'收起').click();assert.equal(await page.locator('.timeline-preview audio').count(),0);
 });
+test('拖动在播放头附近吸附，取消不写入；键盘仍可精确设置边界',async t=>{
+ const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);await page.setViewportSize({width:1000,height:800});
+ await add(page,'字幕');const dlg=sheet(page);
+ await dlg.getByLabel('字幕文本').fill('精剪');
+ await dlg.getByLabel('开始（秒）').fill('1');await dlg.getByLabel('结束（秒）').fill('3');await apply(page);
+ const c=page.locator('.timeline-captions [data-authored-id]');const box=await c.boundingBox();
+ const x=box.x+box.width/2,y=box.y+box.height/2;
+ // First establish a real pointer capture, then simulate a touch interruption.
+ await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+28,y,{steps:3});
+ await c.evaluate(el=>el.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true,pointerId:1})));
+ await page.mouse.up();if(await dlg.count())await button(dlg,'关闭').click();
+ assert.equal(await c.getAttribute('title'),'字幕 1–3 秒');
+ await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x-56,y,{steps:6});await page.mouse.up();
+ await page.waitForFunction(()=>document.querySelector('.timeline-captions [data-authored-id]')?.title==='字幕 0–2 秒');
+ await c.focus();await page.keyboard.press('Enter');await dlg.getByLabel('开始（秒）').fill('0.07');await apply(page);
+ assert.equal(await c.getAttribute('title'),'字幕 0.07–2 秒');
+});

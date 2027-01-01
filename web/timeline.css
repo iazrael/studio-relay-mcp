@@ -356,7 +356,7 @@
 .timeline-narration-actions,.timeline-import-row{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}
 .timeline-narration-jobs{font-size:13px;overflow-wrap:anywhere}
 .timeline-job-row{display:grid;gap:6px;margin:8px 0}
-.timeline-preview-caption[data-authored=true]{background:transparent;border:0;border-radius:0;padding:0;white-space:pre;font-family:"PingFang SC","Noto Sans CJK SC",sans-serif;font-weight:700;line-height:1.14;text-shadow:0 1px 2px #111,0 0 1px #111;pointer-events:none}
+.timeline-preview-caption[data-authored=true]{background:transparent;border:0;border-radius:0;padding:0;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;font-family:"PingFang SC","Noto Sans CJK SC",sans-serif;font-weight:700;line-height:1.14;text-shadow:0 1px 2px #111,0 0 1px #111;pointer-events:none}
 @media(max-width:767px){
  .timeline-track-sheet{width:100%;margin:auto 0 0;bottom:0;border-radius:16px 16px 0 0;max-height:calc(94dvh - env(safe-area-inset-top))}
  .timeline-track-sheet footer{padding-bottom:calc(8px + env(safe-area-inset-bottom))}

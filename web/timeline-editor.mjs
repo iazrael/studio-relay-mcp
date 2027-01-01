@@ -25,16 +25,19 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
     act(fs,'在播放头分割',()=>{const point=+(head()-part.start+part.localIn).toFixed(3);if(point-part.localIn<.2||part.localOut-point<.2)throw Error('请将播放头移到片段内，两端至少保留 0.2 秒。');return update([{in:part.localIn,out:point},{in:point,out:part.localOut}]);});
   }
   if(editable && !shots.some(s=>s.locked)){
-    if(captions.length){
+    if(captions.length&&!edits.authored?.cues){
       const fs=group('字幕','caption');const which=select(fs,'字幕条目',captions.map((c,i)=>[String(i),(i+1)+'. '+(edits.captions?.[i]?.text??c.text).slice(0,14)]));
       const tx=input(fs,'字幕文本','','text'),lo=input(fs,'开始',0),hi=input(fs,'结束',0);
       const bind=select(fs,'定位',[['auto','沿用原定位'],['absolute','绝对时间'],...shots.map((s,i)=>['s'+i,'跟随 '+(s.displayId||s.id)])]);
       function fill(){const c=captions[+which.value],e=edits.captions?.[which.value]??{};tx.value=e.text??c.text;lo.value=e.start??c.start;hi.value=e.end??c.end;bind.value=e.shotId===null?'absolute':e.shotId?'s'+shots.findIndex(s=>s.id===e.shotId):'auto';}
       which.onchange=fill;fill();act(fs,'应用字幕',()=>{const c=captions[+which.value],v={text:tx.value};if(lo.valueAsNumber!==c.start||hi.valueAsNumber!==c.end){v.start=lo.valueAsNumber;v.end=hi.valueAsNumber;}if(bind.value==='absolute')v.shotId=null;else if(bind.value!=='auto'){const shot=shots[+bind.value.slice(1)];if(lo.valueAsNumber<shot.start||hi.valueAsNumber>shot.end)throw Error('所选字幕超出该镜的原稿范围，请调整起止点或保留绝对时间。');v.shotId=shot.id;}return persist('captions',which.value,v);});
     }
-    const fs=group('声音','sound');const track=select(fs,'音轨',[['voice','配音'],['bgm','配乐']]), start=input(fs,'延后（秒）',0),enabled=select(fs,'成片声音',[['on','保留'],['off','静音']]);
+    const originalRoles=[['voice','配音'],['bgm','配乐']].filter(([r])=>!edits.authored?.replaceLegacy?.includes(r));
+    if(originalRoles.length){
+    const fs=group(edits.authored?'原稿声音':'声音','sound');const track=select(fs,'音轨',originalRoles), start=input(fs,'延后（秒）',0),enabled=select(fs,'成片声音',[['on','保留'],['off','静音']]);
     function audio(){const v=edits.audio?.[track.value];start.value=v?.start??0;enabled.value=v?.muted?'off':'on';}track.onchange=audio;audio();
     act(fs,'应用音轨',()=>persist('audio',track.value,{muted:enabled.value==='off',start:start.valueAsNumber}));
+    }
   }
   for(const [id,name] of [['clip','片段'],['caption','字幕'],['sound','声音']]){
     if(!groups.has(id))continue;
