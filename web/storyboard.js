@@ -1345,7 +1345,12 @@ function startBinding(shot){
   if(!canBind(shot))return;
   const revision=state.session.revision,key=state.selectedKey;
   const fresh=()=>canBind(currentShot())&&state.selectedKey===key&&state.session.revision===revision;
+  const generationReady=()=>fresh()&&canExportNow()&&state.disk.doc?.shots.some(s=>s.id===shot.id&&s.draftAdded&&!s.locked&&!s.adoptedCandidate);
+  const generationReason=()=>!fresh()?'当前镜头已变化，请重新打开。':'先保存当前草稿，再核对首帧生成。';
   openSourceBinding({shot,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
+    firstFrame:{projectId:PROJECT_ID,revision:state.disk.revision,savedShot:state.disk.doc?.shots.find(s=>s.id===shot.id)??shot,
+      api,canGenerate:generationReady,reason:generationReason,reloadAssets:()=>loadAssets(timelineDataEpoch)},
+    onClose:()=>requestAnimationFrame(()=>{if(state.selectedKey===key&&!document.querySelector('dialog[open]'))$('bind-source')?.focus({preventScroll:true});}),
     importMedia:async file=>{
       if(!fresh())throw Error('镜头已变化，请重新打开。');
       if(file.size>100*1024*1024)throw Error('文件超过 100 MiB。');
