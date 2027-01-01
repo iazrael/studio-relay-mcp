@@ -106,7 +106,7 @@ async function postAction(id, payload) {
   }
   let body = null;
   try { body = await res.json(); } catch { /* 非 JSON 错误体走通用提示 */ }
-  if (!res.ok) throw new Error(body?.error || `操作失败（HTTP ${res.status}）`);
+  if (!res.ok) throw Object.assign(new Error(body?.error || `操作失败（HTTP ${res.status}）`),{code:body?.code});
   return body ?? {};
 }
 
@@ -772,10 +772,11 @@ async function performAction(id, action, fingerprint = null) {
   } catch (err) {
     actionState.busy = null;
     actionState.step2 = null;                               // 指纹作废：要重试就从第一步重新核对
+    const changed = fingerprint && err.code === 'RECONCILE_CHANGED';
     actionState.status = {
       id, tone: 'error',
-      title: `操作失败：${err.message}`,
-      detail: '不会自动重试；请核对服务端与原任务状态后，再手动决定是否重试。',
+      title: changed ? '原任务或网页结果已变化，未安排补下载。' : `操作失败：${err.message}`,
+      detail: changed ? '请重新核对原页并确认新摘要；不会自动重试。' : '不会自动重试；请核对服务端与原任务状态后，再手动决定是否重试。',
     };
     renderDetail();
     $('#action-status')?.focus();
@@ -1018,11 +1019,26 @@ function renderDetail() {
 
 let detailOpener = null;
 let cancelPendingDetailClose = null;   // 未决关闭回调的清理句柄（animationend + 兜底 timer）
+function syncDetailIsolation() {
+  const modal = !mqDesktop.matches && document.body.dataset.detail !== 'closed';
+  for (const node of [$('.topbar'), $('.board')]) node.inert = modal;
+  const pane = $('#detail');
+  if (modal) { pane.setAttribute('role','dialog'); pane.setAttribute('aria-modal','true'); }
+  else { pane.removeAttribute('role'); pane.removeAttribute('aria-modal'); }
+}
+$('#detail').addEventListener('keydown', e=>{
+  if (e.key !== 'Tab' || mqDesktop.matches || document.body.dataset.detail !== 'open') return;
+  const controls=[...$('#detail').querySelectorAll('button:not(:disabled), a[href], audio[controls], video[controls], summary, [tabindex="0"]')]
+    .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible' && !n.closest('[hidden]'));
+  const end=e.shiftKey?controls[0]:controls.at(-1);
+  if(document.activeElement===end){e.preventDefault();(e.shiftKey?controls.at(-1):controls[0])?.focus();}
+});
 function openDetail(opener) {
   cancelPendingDetailClose?.();        // 关闭动画期间重开：撤销旧回调，防止把新详情关掉
   cancelPendingDetailClose = null;
   detailOpener = opener ?? null;
   document.body.dataset.detail = 'open';
+  syncDetailIsolation();
   $('#scrim').hidden = false;
   $('.detail__close')?.focus();
 }
@@ -1030,6 +1046,7 @@ function closeDetail({ immediate = false, skipFocus = false } = {}) {
   if (document.body.dataset.detail !== 'open') return;
   const finish = () => {
     document.body.dataset.detail = 'closed';
+    syncDetailIsolation();
     $('#scrim').hidden = true;
     if (!skipFocus && detailOpener) {
       // 实时刷新可能已经替换了打开详情时的那一行。
@@ -1140,6 +1157,7 @@ document.addEventListener('keydown', (e) => {
 
 function handleBreakpointChange() {
   if (mqDesktop.matches) closeDetail({ immediate: true });
+  syncDetailIsolation();
   placeSegmentedIndicator(false);
 }
 mqDesktop.addEventListener('change', handleBreakpointChange);

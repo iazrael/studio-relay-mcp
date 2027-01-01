@@ -298,17 +298,22 @@ function renderGrid() {
     announce('原素材不在当前筛选结果中，已关闭预览。');
   }
   renderCount(items.length);
-  if (!state.assets.length) {
-    const block=buildStateBlock(state.writable?'选择本机图片、视频或音频，开始准备素材。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取');
-    if(state.writable){
-      const next=el('a','btn btn--primary empty-project-cta','写分镜');
-      next.href=$('#storyboard-link').href;block.append(next);
-    }
-    stage.append(block);
+  if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
+    stage.append(buildStateBlock('导出完成的视频将在这里展示。', '尚无成片', false, () => setMediaView('library'), '查看素材'));
     return;
   }
-  if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
-    stage.append(buildStateBlock('这里仅展示制作/renders 或发布目录中已有的视频，不会自动生成。', '尚无成片', false, () => setMediaView('library'), '查看素材'));
+  if (!state.assets.length) {
+    const block=buildStateBlock(state.writable?'导入图片、视频或音频，或先从脚本开始。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取');
+    if(state.writable){
+      const importButton=el('button','btn btn--primary ui-press empty-project-cta','从文件导入');
+      importButton.type='button'; importButton.dataset.glyph='upload';
+      importButton.onclick=()=>$('#import-assets').click();
+      const next=el('a','btn empty-project-cta','写分镜');
+      next.href=$('#storyboard-link').href;
+      block.insertBefore(importButton,block.querySelector('button'));
+      block.insertBefore(next,block.querySelector('button:not(.empty-project-cta)'));
+    }
+    stage.append(block);
     return;
   }
   if (!items.length) {
@@ -441,7 +446,7 @@ function clearFilters() {
 
 let assetsToken = 0;
 let assetsAbort = null;
-async function loadAssets(projectId) {
+async function loadAssets(projectId, restored = null) {
   const token = ++assetsToken;
   assetsAbort?.abort();
   assetsAbort = new AbortController();
@@ -449,6 +454,10 @@ async function loadAssets(projectId) {
   state.assetsStatus = 'loading';
   updateOverview();
   state.selectedId = null;
+  if (restored) {
+    state.q = $('#search').value = typeof restored.q === 'string' ? restored.q : '';
+    setKind(['all','image','video','audio'].includes(restored.kind) ? restored.kind : 'all');
+  }
   renderVersionOptions();
   renderGrid();
   renderPreview();
@@ -458,8 +467,14 @@ async function loadAssets(projectId) {
     state.assets = Array.isArray(data.assets) ? data.assets : [];
     state.assetsStatus = 'ready';
     updateOverview();
+    if (restored) {
+      state.version = typeof restored.version === 'string' ? restored.version : 'all';
+      state.selectedId = state.assets.some(a=>a.id===restored.selectedId) ? restored.selectedId : null;
+    }
     renderVersionOptions();
     renderGrid();
+    renderPreview();
+    if (restored) $('#stage').scrollTop = Number(restored.scrollTop) || 0;
     announce(`${state.assets.length} 个素材已加载`);
   } catch (err) {
     if (err.name === 'AbortError' || token !== assetsToken) return;
@@ -471,37 +486,64 @@ async function loadAssets(projectId) {
   }
 }
 
+function contextKey(id) { return 'workbench:assets:' + id; }
+function saveLibraryContext() {
+  if (!state.projectId || (mqNarrow.matches && body.dataset.view !== 'assets') || state.assetsStatus !== 'ready') return;
+  try {
+    sessionStorage.setItem(contextKey(state.projectId), JSON.stringify({
+      q: $('#search').value, kind: state.kind, version: state.version, mediaView: state.mediaView,
+      selectedId: state.selectedId, scrollTop: $('#stage').scrollTop,
+    }));
+  } catch { /* storage unavailable: navigation still works */ }
+}
+function readLibraryContext(id) {
+  try { return JSON.parse(sessionStorage.getItem(contextKey(id))) || {}; }
+  catch { return {}; }
+}
+window.addEventListener('pagehide', saveLibraryContext);
+
 function selectProject(id, { initial = false, deepLink = false } = {}) {
   if (state.projectId === id) {
     if (!mqNarrow.matches) return;
     body.dataset.view = 'assets';
+    const url = new URL(location.href);
+    url.searchParams.set('project', id);
+    if (state.mediaView === 'outputs') url.searchParams.set('view','outputs');
+    history.replaceState(null, '', url);
+    updateStoryboardLink();
     placeSegmentedIndicator(false);
     return;
   }
   const project = state.projects.find((p) => p.id === id);
   if (!project) return;
+  saveLibraryContext();
   state.projectId = id;
   $('#import-assets').hidden = !state.writable;
   $('#import-status').hidden = true;
+  $('#import-status').textContent = '';
   clearTimeout(searchTimer);
   state.q = $('#search').value = '';
   setKind('all');
   state.version = 'all';
   const url = new URL(location.href);
-  url.searchParams.set('project', id);
-  state.mediaView = initial && url.searchParams.get('view') === 'outputs' ? 'outputs' : 'library';
+  let restored = readLibraryContext(id);
+  if (!initial || deepLink || !mqNarrow.matches) url.searchParams.set('project', id);
+  else url.searchParams.delete('project');
+  state.mediaView = ((initial && url.searchParams.get('view') === 'outputs') || restored.mediaView === 'outputs') ? 'outputs' : 'library';
+  if (restored.mediaView !== state.mediaView) restored = {};
   if (state.mediaView === 'library') url.searchParams.delete('view');
+  else if (url.searchParams.has('project')) url.searchParams.set('view','outputs');
   history.replaceState(null, '', url);
   syncMediaTabs();
   renderProjects();
   $('#current-project').textContent = project.name;
-  updateStoryboardLink();
   closePreview({ immediate: true, skipFocus: true });
   if (mqNarrow.matches && (!initial || deepLink)) {
     body.dataset.view = 'assets';
     placeSegmentedIndicator(false);
   }
-  loadAssets(id);
+  updateStoryboardLink();
+  loadAssets(id, Object.keys(restored).length ? restored : null);
 }
 
 /* 分镜入口：选中当期才出现，链接携带项目编号（中文按 URL 规则编码），返回时经 ?project= 还原选中 */
@@ -514,12 +556,14 @@ function updateStoryboardLink() {
     ai.hidden = !state.projectId;
     ai.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}#suggestions`;
   }
+  const demo = $('#project-ai-link');
+  if (demo) demo.href = state.projectId && (!mqNarrow.matches || body.dataset.view === 'assets') ? '/ai.html?project='+encodeURIComponent(state.projectId) : '/ai.html';
   if (!state.projectId) { link.hidden = true; return; }
   link.hidden = false;
   const q = `?project=${encodeURIComponent(state.projectId)}`;
   link.href = `/storyboard.html${q}`;
   $('#project-edit').href = `/storyboard.html${q}#timeline`;
-  $('#project-tasks').href = `/tasks.html${q}`;
+  $('#project-tasks').href = !mqNarrow.matches || body.dataset.view === 'assets' ? `/tasks.html${q}` : '/tasks.html';
 }
 
 function isOutput(asset) {
@@ -527,6 +571,7 @@ function isOutput(asset) {
 }
 
 function syncMediaTabs() {
+  $('#import-status').hidden = state.mediaView !== 'library' || !$('#import-status').textContent;
   $('#asset-tabs').hidden = false;
   $('#kind-filter').hidden = state.mediaView === 'outputs';
   for (const button of $('#asset-tabs').querySelectorAll('button')) {
@@ -731,11 +776,26 @@ const currentProjectName = () => state.projects.find((p) => p.id === state.proje
 
 let previewOpener = null;
 let cancelPendingPreviewClose = null;   // 未决关闭回调的清理句柄（animationend + 兜底 timer）
+function syncPreviewIsolation() {
+  const modal = !mqDesktop.matches && body.dataset.preview !== 'closed';
+  for (const node of [$('.topbar'), $('.projects'), $('.library')]) node.inert = modal;
+  const pane = $('#preview');
+  if (modal) { pane.setAttribute('role','dialog'); pane.setAttribute('aria-modal','true'); }
+  else { pane.removeAttribute('role'); pane.removeAttribute('aria-modal'); }
+}
+$('#preview').addEventListener('keydown', e=>{
+  if (e.key !== 'Tab' || mqDesktop.matches || body.dataset.preview !== 'open') return;
+  const controls=[...$('#preview').querySelectorAll('button:not(:disabled), a[href], audio[controls], video[controls], summary, [tabindex="0"]')]
+    .filter(n=>n.getClientRects().length && getComputedStyle(n).visibility==='visible' && !n.closest('[hidden]'));
+  const end=e.shiftKey?controls[0]:controls.at(-1);
+  if(document.activeElement===end){e.preventDefault();(e.shiftKey?controls.at(-1):controls[0])?.focus();}
+});
 function openPreview(opener) {
   cancelPendingPreviewClose?.();        // 关闭动画期间重开：撤销旧回调，防止把新预览关掉
   cancelPendingPreviewClose = null;
   previewOpener = opener ?? null;
   body.dataset.preview = 'open';
+  syncPreviewIsolation();
   $('#scrim').hidden = false;
   $('.preview__close')?.focus();
 }
@@ -745,6 +805,7 @@ function closePreview({ immediate = false, skipFocus = false } = {}) {
   for (const media of $('#preview').querySelectorAll('video, audio')) media.pause();
   const finish = () => {
     body.dataset.preview = 'closed';
+    syncPreviewIsolation();
     $('#scrim').hidden = true;
     if (!skipFocus && previewOpener?.isConnected) previewOpener.focus();
     previewOpener = null;
@@ -873,19 +934,28 @@ $('#stage').addEventListener('keydown', (e) => {
 
 /* ── 返回与全局键盘 ───────────────────────────────────── */
 
-$('#back-to-projects').addEventListener('click', () => {
+function returnToProjects() {
+  saveLibraryContext();
   body.dataset.view = 'projects';
-});
+  const url = new URL(location.href);
+  url.searchParams.delete('project');
+  url.searchParams.delete('view');
+  history.replaceState(null, '', url);
+  $('#project-tasks').href='/tasks.html';
+  if ($('#project-ai-link')) $('#project-ai-link').href='/ai.html';
+}
+$('#back-to-projects').addEventListener('click', returnToProjects);
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (lightbox.open || $('#asset-filter-dialog').open || $('#project-more-dialog').open || $('#project-create-dialog').open) return;                       // 原生 dialog 先处理
   if (body.dataset.preview === 'open') { closePreview(); return; }
-  if (mqNarrow.matches && body.dataset.view === 'assets') body.dataset.view = 'projects';
+  if (mqNarrow.matches && body.dataset.view === 'assets') returnToProjects();
 });
 $('#scrim').addEventListener('click', () => closePreview());
 
 function handleBreakpointChange() {
   if (mqDesktop.matches) closePreview({ immediate: true });
+  syncPreviewIsolation();
   placeSegmentedIndicator(false);
 }
 mqDesktop.addEventListener('change', handleBreakpointChange);
@@ -987,7 +1057,7 @@ $('#asset-files').onchange=async e=>{
   e.target.value='';if(!files.length||!id||!state.writable||importing)return;
   importing=true;$('#import-assets').disabled=true;
   const status=$('#import-status'),errors=[];let success=0;
-  const report=message=>{if(state.projectId===id){status.hidden=false;status.textContent=message;}};
+  const report=message=>{if(state.projectId===id){status.hidden=state.mediaView!=='library';status.textContent=message;}};
   try{
     for(const file of files){
       report(`导入 ${success+errors.length+1}/${files.length}：${file.name}`);

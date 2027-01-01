@@ -152,7 +152,7 @@ export class JobQueue {
       if(!fingerprint) return {request_id:id,tool:job.kind,result_index:browserResult.resultIndex,fingerprint:digest};
       const current=this.db.get(id);
       if(this.closing || current.state!==job.state || current.result!==job.result || digest!==fingerprint)
-        throw new Error('任务或网页产物已变化，请重新核对。');
+        throw Object.assign(new Error('任务或网页产物已变化，请重新核对。'),{code:'RECONCILE_CHANGED'});
       this.db.set(id,'download_queued',{browserResult,pending,...(stored.timings_ms?{timings_ms:stored.timings_ms}:{})});
       return view(this.db.get(id));
     } finally { this.worker=undefined; this.schedule(); }

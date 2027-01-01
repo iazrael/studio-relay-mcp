@@ -1021,6 +1021,9 @@ async function handle(req, res, ctx) {
       try {
         return sendJson(res, 200, await performAction(queue, id.value, body.action, body.fingerprint));
       } catch (err) {
+        if (body.action === 'studio_reconcile' && body.fingerprint && err.code === 'RECONCILE_CHANGED') {
+          return sendJson(res, 409, {error:'任务或网页产物已变化，请重新核对。',code:'RECONCILE_CHANGED'});
+        }
         console.error('任务操作未完成：', err.name);
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }

@@ -144,3 +144,23 @@ test('首页写入状态：未回执不显示可写，兼容只读与读取失�
     await p.unroute('**/api/projects');
   }
 });
+
+test('手机空工程可立即选择导入，失败反馈仅属于素材库',async t=>{
+  const {origin}=await author(t); await post(origin,'/api/projects',{number:1,name:'新片'});
+  const browser=await chromium.launch(); t.after(()=>browser.close());
+  const p=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await p.goto(origin+'/?project='+encodeURIComponent(id));
+  const primary=p.getByRole('button',{name:'从文件导入',exact:true});
+  await primary.waitFor();
+  assert.ok((await primary.boundingBox()).height>=44);
+  const [chooser]=await Promise.all([p.waitForEvent('filechooser'),primary.click()]);
+  await chooser.setFiles(fixture);
+  await p.locator('#import-status',{hasText:'已导入 1 个素材'}).waitFor();
+  await p.locator('#asset-files').setInputFiles({name:'bad.jpg',mimeType:'image/jpeg',buffer:Buffer.from('bad')});
+  await p.locator('#import-status',{hasText:'bad.jpg'}).waitFor();
+  await p.locator('#asset-tabs [data-view=outputs]').click();
+  assert.equal(await p.locator('#import-status').isVisible(),false);
+  await p.getByText('尚无成片',{exact:true}).waitFor();
+  await p.getByRole('button',{name:'查看素材'}).click();
+  await p.locator('#import-status',{hasText:'bad.jpg'}).waitFor();
+});

@@ -931,3 +931,14 @@ body[data-native-library=true] .mobile-native-context .project-action:active{bac
   body[data-native-library=true] .mobile-native-context .project-action{width:auto;min-width:68px;padding-inline:6px;gap:4px}
   body[data-native-library=true] .mobile-native-context .mobile-project-action-label{display:inline;font-size:13px}
 }
+
+/* 空态和媒体失败可直接恢复，保持顶部预算不变。 */
+@media (max-width: 1119px) {
+  .state-block > .btn, .media-error > .btn { min-height: 44px; min-width: 44px; }
+}
+
+/* 中屏鼠标/键盘仍是覆盖层，也需要可见、可聚焦的返回入口。 */
+@media (min-width: 768px) and (max-width: 1119px) and (pointer: fine) {
+  .preview__bar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2); border-bottom: 1px solid var(--hairline); }
+  .preview__bar-project { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
