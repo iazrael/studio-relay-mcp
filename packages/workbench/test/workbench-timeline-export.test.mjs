@@ -90,7 +90,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   if (!hasPython3()) return t.skip('本机缺少 python3，无法运行 VideoKit');
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-export-'));
   t.after(() => rm(tmp, {recursive: true, force: true}));
-  const repo = resolve(import.meta.dirname, '..');
+  const mcpRoot = resolve(import.meta.dirname, '../../mcp');
   const projects = join(tmp, 'projects');
   const issue = '第30期-导出比对';
   const dir = join(projects, issue, '制作');
@@ -123,7 +123,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
 
   // ── 1 · 现有 VideoKit 生成临时成片（不修改导出器）──
   const out = join(tmp, 'vkfilm');
-  const stdout = execFileSync('python3', ['-B', join(repo, 'tools', 'videokit.py'), 'render', join(dir, 'draft.json'), out, '--preset', 'preview'], {cwd: repo, encoding: 'utf8'});
+  const stdout = execFileSync('python3', ['-B', join(mcpRoot, 'tools', 'videokit.py'), 'render', join(dir, 'draft.json'), out, '--preset', 'preview'], {cwd: mcpRoot, encoding: 'utf8'});
   const report = JSON.parse(stdout.trim().split('\n').pop());
   const film = join(out, 'film.mp4');
   assert.ok(existsSync(film), 'VideoKit 应产出 film.mp4');
