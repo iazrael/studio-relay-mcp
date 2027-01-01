@@ -20,11 +20,12 @@ const report={outcome:'FAIL',steps:[],screenshots:[],externalRequests:[],
   limitations:['Provider uses a mock queue and locally generated test video. No live account or paid generation.',
     'Touch Chromium viewport is not iOS hardware. New projects do not yet author an independent caption or voiceover track. Existing-project formal render separately verifies these tracks.']};
 const media=inputMedia(join(scratch,'input-media'));
-const rows=new Map(),submissions=[];
+const rows=new Map(),submissions=[];let submitCalls=0;
 const fakeQueue={
   config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/fixture'}},
   studio:{root:studio},db:{get:id=>rows.get(id)},paused:new Map(),
   submit(kind,args){
+    submitCalls++;
     assert.equal(kind,'flow_video');assert.ok(!rows.has(args.request_id),'fake queue was called twice for the same request');
     submissions.push(structuredClone(args));rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'submitted',result:'{}'});
   },
@@ -109,7 +110,7 @@ async function collectOnce(path,requestId){
    clip_id:'clip-fixture',browserResult:{clip_id:'clip-fixture'}});
  // A false success receipt may never appear as a usable candidate.
  const invalid=await request(path,{action:'collect',confirmed:true,requestId});assert.ok(invalid.status>=400);
- assert.equal(submissions.length,1);
+ assert.equal(submissions.length,1);assert.equal(submitCalls,1);
  row.result=JSON.stringify({...JSON.parse(row.result),sha256:fileSha(output)});
  const got=await get(path);assert.equal(got.status,200);
  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
@@ -170,28 +171,28 @@ try{
    const path=apiBase+'/shots/'+encodeURIComponent(firstShot)+'/generation';
    const panel=page.locator('#shot-generation');await panel.locator('summary').click();
    await panel.getByLabel('模型',{exact:true}).fill('Veo 3.1 - Lite');
-   await panel.getByLabel('画幅',{exact:true}).selectOption('9:16');
-   const frame=panel.getByLabel('首帧（必选）',{exact:true});
+   await panel.locator('label').filter({has:page.getByText('画幅',{exact:true})}).locator('select').selectOption('9:16');
+   const frame=panel.locator('label').filter({has:page.getByText('首帧（必选）',{exact:true})}).locator('select');
    const first=await frame.locator('option').evaluateAll(options=>options.find(o=>o.value.endsWith('/first-red.png'))?.value);
    assert.ok(first,'explicit imported first-frame selection missing');await frame.selectOption(first);
    const [checked]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()==='GET'),
      panel.getByRole('button',{name:'核对生成',exact:true}).click()]);
    const preview=(await checked.json()).preview;assert.ok(preview?.digest,'saved new shot must support explicit Flow setup');
-   assert.equal(submissions.length,0);
+   assert.equal(submissions.length,0);assert.equal(submitCalls,0);
    const invalid=await request(path,{action:'submit',confirmed:true,digest:'0'.repeat(64),settings:{model:'Veo 3.1 - Lite',aspectRatio:'9:16',startFrame:first,endFrame:''}});assert.ok(invalid.status>=400);
    const confirmation=panel.getByRole('checkbox');assert.ok(await panel.getByRole('button',{name:'确认生成一次',exact:true}).isDisabled());
    await confirmation.check();
    const sent=await uiResponse(path,()=>page.getByRole('button',{name:'确认生成一次',exact:true}).click());
-   assert.equal(submissions.length,1);const requestId=submissions[0].request_id;assert.equal(requestId,preview.requestId);
+   assert.equal(submissions.length,1);assert.equal(submitCalls,1);const requestId=submissions[0].request_id;assert.equal(requestId,preview.requestId);
    assert.equal(submissions[0].duration_seconds,4);
-   const duplicate=await request(path,sent.request);assert.ok(duplicate.status===200||duplicate.status===409);assert.equal(submissions.length,1);
+   const duplicate=await request(path,sent.request);assert.ok(duplicate.status===200||duplicate.status===409);assert.equal(submissions.length,1);assert.equal(submitCalls,1);
    const candidate=await collectOnce(path,requestId);
    if(!await page.locator('#versions').evaluate(d=>d.open))await page.locator('#versions summary').click();
    await page.locator('.sb-version').filter({hasText:candidate.id}).getByRole('button',{name:'采用此版本'}).click();
    const saved=await save();const used=saved.shots.find(s=>s.id===firstShot).adoptedCandidate;
    assert.equal(used.id,candidate.id);generatedSource=used.source;
    assert.equal(fileSha(join(projectDir,generatedSource)),fileSha(media.generated));
-   report.generation={requestId,submits:submissions.length,candidate:generatedSource};await snap('desktop-adopted');
+   report.generation={requestId,submits:submissions.length,submitCalls,candidate:generatedSource};await snap('desktop-adopted');
  });
  let published,previous;
  await step('Start standard formal render from the actual timeline UI, verify 12s/360 frames and cuts',async()=>{
@@ -235,14 +236,14 @@ try{
    await page.context().close();await server.close();server=null;
    await start();await newPage(true);await openEditor();const doc=await readDraft();
    assert.equal(doc.version,revision);assert.equal(doc.draft.shots[0].adoptedCandidate.source,generatedSource);
-   assert.equal(submissions.length,1);await openTimeline();
+   assert.equal(submissions.length,1);assert.equal(submitCalls,1);await openTimeline();
    await page.getByRole('button',{name:'成片规格与历史',exact:true}).click();
    await page.getByRole('link',{name:'打开成片',exact:true}).first().waitFor();
    const listing=await get(apiBase+'/renders');assert.ok(listing.body.jobs.some(j=>j.result?.sha256===published.sha256));
    assert.equal(sha(await served(published)),sha(previous));await snap('mobile-history');
  });
  for(const [name,before] of originals)assert.equal(fileSha(join(projectDir,name)),before,'original file changed: '+name);
- assert.equal(submissions.length,1);
+ assert.equal(submissions.length,1);assert.equal(submitCalls,1);
  report.originals=Object.fromEntries(originals);
  // Independent old-project fixture legitimately has a saved caption and voice track.
  // It is not used to bypass new project authoring limitations.
