@@ -40,6 +40,8 @@ import { dirname, join } from 'node:path';
 import { nativeCandidates,candidateMediaHash } from './workbench-shot-candidates.mjs';
 import { readTimeline } from './workbench-timeline.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import { assertTimelineLocks } from '../web/timeline-model.mjs';
 import { buildStoryboard } from './workbench-storyboard.mjs';
 import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
@@ -47,6 +49,7 @@ import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs
 export const DRAFT_FILE = 'workbench-draft.json';
 export const DRAFT_LOCK = 'workbench-draft.lock';
 const DRAFT_DIR = '制作';
+const probe=promisify(execFile);
 const DRAFT_FORMAT = 1;
 const BODY_LIMIT = 256 * 1024;
 const SOURCE_FILES = [['draft', 'draft.json'], ['project', 'project.json'], ['production', 'production.json']];
@@ -557,6 +560,21 @@ async function persist(rootReal, projectId, version, baselineSources, doc, owned
   return envelope;
 }
 
+// Cache only by digest of the verified file, not basename or browser metadata.
+const audioDurations=new Map();
+async function sourceDuration(path,hash) {
+  if(audioDurations.has(hash))return audioDurations.get(hash);
+  let info;
+  try {
+    const {stdout}=await probe('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist','wav,mp3,mov,mp4,m4a,3gp,3g2,mj2,aac,flac,ogg','-show_entries','stream=codec_type,duration:format=duration','-of','json',path],{timeout:10000,maxBuffer:512*1024});
+    info=JSON.parse(stdout);
+  }catch(e){if(e.code==='ENOENT')fail(503,'需要本地 ffprobe 来核对音频源时长。');fail(400,'音频素材无法探测。');}
+  const audio=info.streams?.find(s=>s.codec_type==='audio'),duration=Number(audio?.duration??info.format?.duration);
+  if(!audio||!Number.isFinite(duration)||duration<=0)fail(400,'媒体缺少有效音轨。');
+  if(audioDurations.size>=1024)audioDurations.clear();
+  audioDurations.set(hash,duration);
+  return duration;
+}
 async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=null) {
   const hashes=new Map();
   // Indices address the same filtered source caption list that the UI displays.
@@ -588,14 +606,18 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
     for(const id of new Set(clips.map(c=>c.assetId))){
       const a=index.get(id),base=join(root,projectId,DRAFT_DIR);
       if(!a) fail(400,'所选音频未收录在本项目制作素材目录。');
-      const sha=await candidateMediaHash(base,a.path.slice('制作/'.length));
+      if(a.bytes>100*1024*1024)fail(400,'单个音频素材不得超过 100 MiB。');
+      const source=a.path.slice('制作/'.length),sha=await candidateMediaHash(base,source);
       if(!sha)fail(400,'音频素材已缺失或路径不安全，请重新选择。');
       if(prior?.audioHashes?.[id] && prior.audioHashes[id]!==sha) fail(409,'已保存的音频素材内容变化，请先移除旧引用、保存后重新选择。');
-      if(/^wb-tts-/i.test(a.name)){
+      if(/^wb-tts-[a-f0-9]{64}\.(?:wav|mp3)$/u.test(a.name)){
         const {narrationPin}=await import('./workbench-narration.mjs');
         const pin=await narrationPin(base,projectId,a.name);
         if(a.path!=='制作/assets/'+a.name || pin?.sha256!==sha)fail(409,'配音素材与已确认的生成回执不一致。');
       }
+      const duration=await sourceDuration(join(base,source),sha);
+      if(clips.some(c=>c.assetId===id&&c.sourceOut>duration+.001))fail(400,'音频片段出点超出素材时长。');
+      if(await candidateMediaHash(base,source)!==sha)fail(409,'音频素材在校验期间发生变化。');
       audioHashes[id]=sha;
     }
   }
@@ -631,6 +653,7 @@ async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc})
   try { validateDoc({projectId, shots: state.storyboard.shots, warnings: state.storyboard.warnings}); }
   catch (err) { fail(400, `当前分镜不能保存草稿（缺号、重号保持只读）：${err.message}`); }
   checkGroundShots(state.storyboard.shots, doc, false);
+  if(doc.timeline?.authored)try{assertTimelineLocks(state.storyboard,doc);}catch(e){fail(400,e.message);}
   const hashes=await checkMediaAndCaptions(rootReal,projectId,state.storyboard,doc);
   const envelope = await persist(rootReal, projectId, 1, state.sources, doc, store.heldLocks.get(projectId),null,hashes.video,hashes.audio);
   return {draft:envelope.doc,...(envelope.audioHashes?{audioHashes:envelope.audioHashes}:{}),...(envelope.candidateHashes?{candidateHashes:envelope.candidateHashes}:{}),version: 1, sources: state.sources, writable: {enabled: true, reason: null}};

@@ -138,7 +138,8 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],assets=[],mo
     groups.set(s.id,{shot:s,parts});
   }
   const mapped=[];
-  captions.forEach((c,index)=>{
+  const authored=draft?edits?.authored:undefined;
+  (authored?.cues===undefined?captions:[]).forEach((c,index)=>{
     if(!span(c))return;
     if(!draft){mapped.push({...c});return;}
     const edit=get(edits?.captions,index)??{}, text=edit.text??c.text, original={...c,text,...(own(edit,'start')?{start:edit.start,end:edit.end}:{})};
@@ -163,8 +164,11 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],assets=[],mo
   });
   const track=(k,list)=>draft&&edits?.audio?.[k]?.muted ? [] : list.filter(span).map(x=>{const shift=draft?(edits?.audio?.[k]?.start??0):0;return {...x,start:sec(x.start+shift),end:sec(x.end+shift)};});
   const pictureEnd=Math.max(0,...picture.map(x=>x.end));
-  const a=resolveAuthoredTracks(draft?edits?.authored:undefined,assets);
-  const role=(key,legacy=[])=>[...(a.replaced.has(key)?[]:legacy),...a.clips.filter(c=>c.role===key)];
+  const a=resolveAuthoredTracks(authored,assets);
+  const role=(key,legacy=[])=>{
+    const keep=a.replaced.has(key)?[]:legacy,added=a.clips.filter(c=>c.role===key);
+    return added.length?[...keep,...added].sort((x,y)=>x.start-y.start):keep;
+  };
   const music=track('bgm',bgm);
   const result={picture,unplaced,captions:a.cues??mapped,voice:role('voice',track('voice',voice)),
     bgm:role('bgm',draft?music.map(x=>({...x,end:Math.min(x.end,pictureEnd)})).filter(span):music),sfx:role('sfx'),notes,pictureEnd};
