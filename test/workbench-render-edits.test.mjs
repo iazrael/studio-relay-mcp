@@ -70,3 +70,21 @@ test('project-only 降级预览/渲染复用同一段源时间；旧整镜字幕
   assert.equal(plan.manifest.captions[0].y,840);
   assert.match(preview.notes[0],/绝对时间/);
 });
+
+test('视频裁剪实际读取源入点；延后的配音保持音高、前后静音', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
+  const root=await mkdtemp(join(tmpdir(),'wb-cut-clock-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const projectId='第2期-声画时钟',base=join(root,projectId,'制作'),assets=join(base,'assets');
+  await mkdir(assets,{recursive:true});
+  execFileSync(ff,['-v','error','-f','lavfi','-i','color=red:s=108x192:r=24:d=1','-f','lavfi','-i','color=blue:s=108x192:r=24:d=1','-filter_complex','[0:v][1:v]concat=n=2:v=1:a=0','-c:v','libx264','-pix_fmt','yuv420p',join(assets,'video.mp4')]);
+  execFileSync(ff,['-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.2',join(assets,'voice.wav')]);
+  const source={id:'cutA',start:0,end:2,duration:2,source:'assets/video.mp4'};
+  const p={shots:[source],captions:[],voiceover:'assets/voice.wav'};
+  await writeFile(join(base,'draft.json'),JSON.stringify(p));await writeFile(join(base,'project.json'),JSON.stringify(p));
+  const doc={projectId,shots:[source],timeline:{clips:{cutA:[{in:1,out:2}]},audio:{voice:{muted:false,start:.4}}}};
+  const result=await exportTimeline(root,projectId,{revision:1,doc});
+  const film=join(root,projectId,result.file);assert.equal(result.duration,1);
+  const pix=frame(film,0);assert.ok(pix[2]>180 && pix[0]<50,'裁掉的红色前秒不出现在新片开头');
+  const audio=execFileSync(ff,['-v','error','-i',film,'-vn','-ar','8000','-ac','1','-f','s16le','pipe:1']);
+  const energy=(from,to)=>{let acc=0,sign=0;for(let i=from*8000|0;i<(to*8000|0);i++){const x=audio.readInt16LE(i*2);acc+=x*x;if(x>=0&&audio.readInt16LE(Math.max(0,i-1)*2)<0)sign++;}return [Math.sqrt(acc/((to-from)*8000)),sign/(to-from)];};
+  assert.ok(energy(.1,.25)[0]<20);const [rms,hz]=energy(.42,.57);assert.ok(rms>400&&Math.abs(hz-440)<12,`信号 ${rms} RMS, ${hz} Hz`);assert.ok(energy(.72,.88)[0]<20);
+});
