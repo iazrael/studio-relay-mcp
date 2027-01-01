@@ -6,9 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 async function fixture(t){
   const root=await mkdtemp(join(tmpdir(),'relay-reviews-'));t.after(()=>rm(root,{recursive:true,force:true}));
@@ -22,7 +20,7 @@ async function fixture(t){
   await writeFile(join(dir,'production.json'),JSON.stringify({videos:[{id:'B',shot:'s1',source:'assets/b.mp4'},{id:'other',shot:'s2',source:'assets/b.mp4'},{id:'bad',shot:'s1',source:'assets/link.mp4'}]}));
   await symlink(join(dir,'assets/b.mp4'),join(dir,'assets/link.mp4'));
   const prior=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let app;try{app=createWorkbench({projectsRoot:root,port:0,dbPath:join(root,'missing.sqlite')});}
+  let app;try{app=createWorkbench({projectsRoot:root,port:0});}
   finally{if(prior===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prior;}
   await app.start();t.after(()=>app.close());const origin='http://127.0.0.1:'+app.server.address().port;
   const base=origin+'/api/projects/'+encodeURIComponent(project);

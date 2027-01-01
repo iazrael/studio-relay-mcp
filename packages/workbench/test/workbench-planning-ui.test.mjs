@@ -5,15 +5,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 test('393px 从空工程开始写分镜、预览确认和整批撤回、保存待拍镜头及绑定画面',async t=>{
   const project='第01期-剧本',dir=await mkdtemp(join(tmpdir(),'planning-ui-')),projects=join(dir,'projects'),base=join(projects,project,'制作');await mkdir(join(base,'assets'),{recursive:true});
   for(const name of ['draft','project','production'])await writeFile(join(base,name+'.json'),JSON.stringify({shots:[],captions:[]}));
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  const wb=createWorkbench({projectsRoot:projects,dbPath:join(dir,'unused.sqlite'),port:0,host:'127.0.0.1'});
+  const wb=createWorkbench({projectsRoot:projects,port:0,host:'127.0.0.1'});
   let browser,p;
   t.after(async()=>{
     // Page routes may still be buffering media after the last UI assertion.

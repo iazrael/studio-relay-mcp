@@ -6,10 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
-import { seedTaskDb } from './workbench-tasks.test.mjs';
+import {createWorkbench} from './workbench-fixture.mjs';
+import { seedTaskWire } from './workbench-tasks.test.mjs';
 
 const sample = '第01期-烟雨江南';
 const empty = '第02期-空工程';
@@ -29,7 +27,7 @@ test('项目上下文、成片、筛选后的预览与手机空工程引导', as
   if (process.env.WORKBENCH_SAMPLE_VIDEO) await copyFile(process.env.WORKBENCH_SAMPLE_VIDEO, join(production,'assets/近景镜头.mp4'));
   // A discovered but undecodable output is still listed; it must not acquire a made-up duration.
   await writeFile(join(production, 'renders/v1/样片.mp4'), 'not a video');
-  const { mcp } = await seedTaskDb(join(projects,'isolated-db'));
+  const { mcp } = await seedTaskWire(join(projects,'isolated-db'));
   const app = createWorkbench({ projectsRoot: projects, mcp,
     staticDir: join(root,'web'), port: 0, host: '127.0.0.1' });
   await app.start();

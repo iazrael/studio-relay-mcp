@@ -4,9 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64');
 
@@ -35,7 +33,7 @@ async function boot(t, projects) {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-mute-'));
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot: projects, dbPath: join(tmp, 'absent.sqlite'), port: 0});
+  const wb = createWorkbench({projectsRoot: projects, port: 0});
   await wb.start();
   let browser;
   t.after(async () => {

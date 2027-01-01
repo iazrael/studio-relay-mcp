@@ -6,9 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
 import {mockMcp,makeRecord} from './mcp-fixture.mjs';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 // A complete local user journey, without an executor or external model.
 // The tiny PCM fixture is silence, not music. Two projects keep desktop

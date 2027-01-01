@@ -5,13 +5,11 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务也可见',async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-render-dialog-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  const wb=createWorkbench({projectsRoot:root,dbPath:join(root,'none.sqlite'),port:0});await wb.start();t.after(()=>wb.close());
+  const wb=createWorkbench({projectsRoot:root,port:0});await wb.start();t.after(()=>wb.close());
   const origin='http://127.0.0.1:'+wb.server.address().port;
   const browser=await chromium.launch();t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:390,height:844}});
@@ -42,7 +40,7 @@ test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务�
 
 test('取消渲染进入明确安全选择，焦点不丢失',async t=>{
   const root=await mkdtemp(join(tmpdir(),'wb-render-cancel-'));t.after(()=>rm(root,{recursive:true,force:true}));
-  const wb=createWorkbench({projectsRoot:root,dbPath:join(root,'none.sqlite'),port:0});await wb.start();t.after(()=>wb.close());
+  const wb=createWorkbench({projectsRoot:root,port:0});await wb.start();t.after(()=>wb.close());
   const origin='http://127.0.0.1:'+wb.server.address().port;
   const browser=await chromium.launch();t.after(()=>browser.close());
   const p=await browser.newPage({viewport:{width:393,height:852}});

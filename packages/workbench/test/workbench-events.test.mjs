@@ -4,9 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {mockMcp} from './mcp-fixture.mjs';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 test('事件连接、数据库变化与断线重连', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'workbench-events-'));

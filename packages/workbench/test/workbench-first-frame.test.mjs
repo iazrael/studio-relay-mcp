@@ -8,9 +8,7 @@ import {tmpdir} from 'node:os';
 import {PNG} from 'pngjs';
 import {config} from './mcp-fixture.mjs';
 import {resolveJobPlan} from './mcp-fixture.mjs';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 import {sha} from '../server/workbench-generation-ledger.mjs';
 
 const shotId=id=>'shot-new-00000000-0000-4000-8000-00000000000'+id;
@@ -20,9 +18,9 @@ async function fixture(t){
  await mkdir(join(dir,'assets'),{recursive:true});await mkdir(join(studio,'outputs'),{recursive:true});
  for(const name of ['draft','project','production'])await writeFile(join(dir,name+'.json'),JSON.stringify({shots:[],captions:[]}));
  await writeFile(join(dir,'assets/reference.png'),pic());
- const queue={config,studio:{root:studio},rows,db:{get:id=>rows.get(id)},paused:new Map(),submit(kind,args){calls.push({kind,args});rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(config,kind,args))});}};
+ const queue={config,studio:{root:studio},rows,paused:new Map(),submit(kind,args){calls.push({kind,args});rows.set(args.request_id,{id:args.request_id,kind,state:'queued',args:JSON.stringify(args),plan:JSON.stringify(resolveJobPlan(config,kind,args))});}};
  let wb,origin,api;
- const start=async()=>{const old=process.env.STUDIO_WORKBENCH_WRITE;try{process.env.STUDIO_WORKBENCH_WRITE='1';wb=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>f.queue),dbPath:join(root,'absent.sqlite')});}finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;api=origin+'/api/projects/'+encodeURIComponent(projectId);};
+ const start=async()=>{const old=process.env.STUDIO_WORKBENCH_WRITE;try{process.env.STUDIO_WORKBENCH_WRITE='1';wb=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>f.queue)});}finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;api=origin+'/api/projects/'+encodeURIComponent(projectId);};
  const f={root,dir,studio,projectId,rows,calls,queue,start,close:()=>wb.close(),request:(path,body,method='POST')=>fetch(api+path,{method:body===undefined?'GET':method,headers:{origin,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})};
  t.after(async()=>{await wb?.close();await rm(root,{recursive:true,force:true});});
  await start();const snap=await (await f.request('/storyboard-draft')).json();

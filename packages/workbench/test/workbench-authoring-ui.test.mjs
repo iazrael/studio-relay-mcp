@@ -4,9 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const stem='第01期-轨道编辑';
 async function fixture(t,shots=[],captions=[]){
@@ -14,7 +12,7 @@ async function fixture(t,shots=[],captions=[]){
   await mkdir(join(dir,'assets'),{recursive:true});
   for(const [file,doc] of [['draft',{shots,captions}],['project',{shots}]])await writeFile(join(dir,file+'.json'),JSON.stringify(doc));
   const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  const wb=createWorkbench({projectsRoot:projects,dbPath:join(projects,'test.sqlite'),port:0});
+  const wb=createWorkbench({projectsRoot:projects,port:0});
   await wb.start();const origin='http://127.0.0.1:'+wb.server.address().port;
   let browser;t.after(async()=>{await browser?.close();await wb.close();await rm(projects,{recursive:true,force:true});if(before===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=before;});
   browser=await chromium.launch();const page=await browser.newPage({viewport:{width:320,height:780},hasTouch:true});

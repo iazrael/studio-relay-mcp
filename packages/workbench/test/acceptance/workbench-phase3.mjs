@@ -8,9 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join, basename } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from '../workbench-fixture.mjs';
 import { config as providerFixture } from '../mcp-fixture.mjs';
 import { mediaFixtures, tones, subtitleBands } from './phase3-fixture.mjs';
 import { sha, fileSha, filmMetrics, samples } from './phase2-fixture.mjs';
@@ -22,7 +20,7 @@ const projects=join(scratch,'projects'),studio=join(scratch,'fake-executor');
 for(const d of [projects,join(studio,'inputs'),join(studio,'outputs')])mkdirSync(d,{recursive:true});
 const originals=new Map(),media=mediaFixtures(join(scratch,'measurement'));
 const calls=[],rows=new Map();
-const fakeQueue={config:providerFixture,studio:{root:studio},paused:new Map(),rows,db:{get:id=>rows.get(id)},
+const fakeQueue={config:providerFixture,studio:{root:studio},paused:new Map(),rows,
  submit(kind,args){
   calls.push({kind,args:structuredClone(args)});assert.equal(kind,'tts');assert.ok(!rows.has(args.request_id),'duplicate invocation');
   rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'submitted',result:'{}'});
@@ -37,7 +35,7 @@ async function step(name,fn){note(name);await fn();report.steps.push(name);}
 async function snap(name){const file=name+'.png';await page.screenshot({path:join(evidence,file),animations:'disabled'});report.screenshots.push(file);}
 async function startServer(){
  process.env.STUDIO_WORKBENCH_WRITE='1';
- wb=createWorkbench({projectsRoot:projects,dbPath:join(scratch,'isolated.sqlite'),host:'127.0.0.1',port:0,mcp:mockMcp(()=>fakeQueue)});
+ wb=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port:0,mcp:mockMcp(()=>fakeQueue)});
  await wb.start();base='http://127.0.0.1:'+wb.server.address().port;
 }
 async function newPage(mobile=false){

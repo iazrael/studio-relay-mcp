@@ -12,9 +12,7 @@ import assert from 'node:assert/strict';
 import { lstat, mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const ISSUE = '第10期-测试十';
 const ISSUE02 = '第02期-空期';
@@ -50,7 +48,7 @@ async function withServer(projectsRoot, webRoot, run, {write = false} = {}) {
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   if (write) process.env.STUDIO_WORKBENCH_WRITE = '1';
   const workbench = createWorkbench({
-    projectsRoot, staticDir: webRoot, dbPath: join(projectsRoot, 'missing-test-db.sqlite'),
+    projectsRoot, staticDir: webRoot,
     port: 0, host: '127.0.0.1',
   });
   await workbench.start();

@@ -13,9 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'server');
 const ISSUE = '第10期-测试十';
@@ -49,7 +47,7 @@ function spawnWorkbench(projectsRoot, webRoot) {
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
   const workbench = createWorkbench({
-    projectsRoot, staticDir: webRoot, dbPath: join(projectsRoot, 'missing-test-db.sqlite'),
+    projectsRoot, staticDir: webRoot,
     port: 0, host: '127.0.0.1',
   });
   const ready = workbench.start().then(() => `http://127.0.0.1:${workbench.server.address().port}`);
@@ -314,10 +312,10 @@ test('确定性并发接管：两个进程同时接管死锁，恰好一个成�
   // 子进程各自完整走 GET 快照 → PUT 首存，同时启动制造接管竞争
   const childScript = `
     (async () => {
-      const {createWorkbench} = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, 'workbench.mjs')).href)});
+      const {createWorkbench} = await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, '../test/workbench-fixture.mjs')).href)});
       const ws = process.env.WS;
       const wb = createWorkbench({projectsRoot: ws + '/projects', staticDir: ws + '/web',
-        dbPath: ws + '/db.sqlite', port: 0, host: '127.0.0.1'});
+        port: 0, host: '127.0.0.1'});
       await wb.start();
       const origin = 'http://127.0.0.1:' + wb.server.address().port;
       const p = encodeURIComponent(process.env.ISSUE);

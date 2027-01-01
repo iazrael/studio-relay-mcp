@@ -11,9 +11,7 @@ import {makeRecord} from './mcp-fixture.mjs';
 import {createDraftStore} from '../server/workbench-draft.mjs';
 import {handleNarrations,narrationPin} from '../server/workbench-narration.mjs';
 import {sha} from '../server/workbench-generation-ledger.mjs';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 async function setup(t){
   const root=await realpath(await mkdtemp(join(tmpdir(),'wb-narration-')));
@@ -77,7 +75,7 @@ test('原编号仅提交一次，真实下载字节封存；拒收同长替换�
 test('执行未连接、锁竞争、提交结果不明及重复确认不会再次调度',async t=>{
   const {root,projectId,options,request,snapshot}=await setup(t);
   assert.match((await request()).body.reason,/未连接/);
-  let submits=0;options.queue={config,db:{get:()=>null},submit:()=>{submits++;throw Error('ack lost');}};
+  let submits=0;options.queue={config,submit:()=>{submits++;throw Error('ack lost');}};
   const {digest}= (await request()).body.preview, submit={action:'submit',confirmed:true,digest};
   const other=createDraftStore({projectsRoot:root,writeEnabled:true});
   const {verifyLockOwnership}=await import('../server/workbench-draft.mjs');
@@ -102,7 +100,7 @@ test('执行未连接、锁竞争、提交结果不明及重复确认不会再�
 test('HTTP 写入仅同源 JSON、已知项目和精确确认参数',async t=>{
   const {root,projectId}=await setup(t);let submissions=0;
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let server;try{server=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>({config,db:{get:()=>null},submit(){submissions++;}}))});}
+  let server;try{server=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>({config,submit(){submissions++;}}))});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}
   await server.start();try{
     const origin='http://127.0.0.1:'+server.server.address().port;

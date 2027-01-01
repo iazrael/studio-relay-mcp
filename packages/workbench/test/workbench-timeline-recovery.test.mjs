@@ -4,9 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, truncate, rm } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-recovery-'));
@@ -34,7 +32,7 @@ async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) 
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await writeFile(join(dir,'assets','voice.wav'),wav); await writeFile(join(dir,'assets','music.wav'),wav);
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  wb = createWorkbench({projectsRoot:join(tmp,'projects'),dbPath:join(tmp,'none.sqlite'),port:0}); await wb.start();
+  wb = createWorkbench({projectsRoot:join(tmp,'projects'),port:0}); await wb.start();
   const origin = `http://127.0.0.1:${wb.server.address().port}`;
   browser = await chromium.launch();
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1440,height:900}}); page.setDefaultTimeout(4000);

@@ -7,9 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from '../workbench-fixture.mjs';
 import { hashes, issue, makeFixture } from './workbench-fixture.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(),'studio-acceptance-fixture-'));
@@ -31,7 +29,7 @@ async function snap(page,name) {
   report.screenshots.push(name+'.png');
 }
 async function startServer() {
-  app = createWorkbench({host:'127.0.0.1',port:0,projectsRoot:projects,dbPath:join(scratch,'test-only.sqlite')});
+  app = createWorkbench({host:'127.0.0.1',port:0,projectsRoot:projects});
   await app.start();
   origin='http://127.0.0.1:'+app.server.address().port;
 }

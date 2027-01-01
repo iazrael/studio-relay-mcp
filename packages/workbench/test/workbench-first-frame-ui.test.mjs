@@ -5,9 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const digest=value=>createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value)).digest('hex');
 test('首帧绑定弹层：请求级描述、明确核对、原任务、收录再绑定和统一保存',async t=>{
@@ -21,7 +19,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   const otherJpg=Buffer.concat([jpg,Buffer.from('another image fixture')]);
   await writeFile(join(dir,'assets/reference2.jpg'),otherJpg);
   const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  const workbench=createWorkbench({projectsRoot:projects,dbPath:join(base,'empty.sqlite'),host:'127.0.0.1',port:0});
+  const workbench=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port:0});
   if(before===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=before;
   let browser,page;
   t.after(async()=>{await page?.unrouteAll({behavior:'wait'});await browser?.close();await workbench.close();await rm(base,{recursive:true,force:true});});

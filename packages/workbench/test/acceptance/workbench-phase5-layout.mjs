@@ -2,9 +2,7 @@
 // acceptance may fail on a candidate: keep the findings and screenshots,
 // not just the process exit code. iPhone 15 Pro uses CSS 393x852 / DPR3.
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from '../workbench-fixture.mjs';
 import {mockMcp,makeRecord} from '../mcp-fixture.mjs';
 import {makeFixture,issue} from './workbench-fixture.mjs';
 import {existsSync,mkdtempSync,mkdirSync,copyFileSync,statSync,writeFileSync,readFileSync,rmSync,realpathSync} from 'node:fs';

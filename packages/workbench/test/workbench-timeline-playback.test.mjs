@@ -4,9 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64');
 
@@ -201,7 +199,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
 
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot: projects, dbPath: join(tmp, 'absent.sqlite'), port: 0});
+  const wb = createWorkbench({projectsRoot: projects, port: 0});
   await wb.start();
   t.after(async () => {
     await wb.close();
@@ -490,7 +488,7 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
 
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot: projects, dbPath: join(tmp, 'absent.sqlite'), port: 0});
+  const wb = createWorkbench({projectsRoot: projects, port: 0});
   await wb.start();
   t.after(async () => {
     await wb.close();

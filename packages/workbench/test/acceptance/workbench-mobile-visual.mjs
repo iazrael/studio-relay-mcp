@@ -7,9 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from '../mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from '../workbench-fixture.mjs';
 import { inputMedia, fileSha } from './phase2-fixture.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'workbench-ui-matrix-'));
@@ -259,7 +257,7 @@ async function checkSafeArea(){
 }
 try{
  console.log('Evidence: '+evidence);process.env.STUDIO_WORKBENCH_WRITE='1';
- wb=createWorkbench({projectsRoot:projects,dbPath:join(root,'isolated.sqlite'),port:0,host:'127.0.0.1'});await wb.start();base='http://127.0.0.1:'+wb.server.address().port;
+ wb=createWorkbench({projectsRoot:projects,port:0,host:'127.0.0.1'});await wb.start();base='http://127.0.0.1:'+wb.server.address().port;
  browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||(!existsSync(chromium.executablePath())?'chrome':undefined)});
  report.browser=browser.version();await newPage(393);
  await makeProject();await rejectPreflight();await seedHistory();await checkSafeArea();

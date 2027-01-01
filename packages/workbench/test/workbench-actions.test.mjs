@@ -7,16 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {makeRecord} from './mcp-fixture.mjs';
 import {createHash} from 'node:crypto';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'workbench-action-'));
   const data = join(dir, 'data'), projects = join(dir, 'projects');
   await mkdir(data); await mkdir(join(projects, '第01期-测试'), { recursive: true });
   const rows=new Map(), paused=new Map(), studio={root:data};
-  const queue={rows,paused,studio,db:{get:id=>rows.get(id)}};
+  const queue={rows,paused,studio};
   const valid=(r)=>!r||paused.size?[]:({
     held:['resume'],uncertain:r.kind.startsWith('flow_')?[r.kind==='flow_image'?'flow_download':'flow_reconcile']:['studio_reconcile'],
     download_held:['job_retry_download'],complete:r.kind.startsWith('flow_')?['flow_download']:[]
@@ -67,10 +65,10 @@ test('原单核对两步、并发重复、过期指纹和只读降级', async t 
   const stale = await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint });
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).code, 'RECONCILE_CHANGED');
-  assert.equal(queue.db.get('draw1').state, 'uncertain');
+  assert.equal(queue.rows.get('draw1').state, 'uncertain');
   queue.studio.inspectStudio = async () => ({ resultIndex: 1 });
   assert.equal((await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint })).status, 200);
-  assert.equal(queue.db.get('draw1').state, 'download_queued');
+  assert.equal(queue.rows.get('draw1').state, 'download_queued');
   assert.equal((await post('draw1', { action: 'studio_reconcile', confirmed: true, fingerprint })).status, 409);
   disconnect();
   assert.equal((await fetch(`${base}/api/tasks/draw1`)).status,503);
@@ -92,17 +90,17 @@ test('原参恢复、Flow 核对与补下载只接受当前状态和固定动作
   queue.paused.clear();
   assert.deepEqual((await (await fetch(`${base}/api/tasks/held1`)).json()).task.actions, ['resume']);
   assert.equal((await post('held1', { action: 'resume', confirmed: true })).status, 200);
-  assert.equal(queue.db.get('held1').state, 'queued');
-  assert.deepEqual(JSON.parse(queue.db.get('held1').args), args);
+  assert.equal(queue.rows.get('held1').state, 'queued');
+  assert.deepEqual(JSON.parse(queue.rows.get('held1').args), args);
   assert.equal((await post('held1', { action: 'resume', confirmed: true })).status, 409);
   assert.equal((await post('flow1', { action: 'flow_reconcile', confirmed: true })).status, 200);
-  assert.equal(queue.db.get('flow1').state, 'download_queued');
+  assert.equal(queue.rows.get('flow1').state, 'download_queued');
   assert.equal((await post('down1', { action: 'job_retry_download', confirmed: true })).status, 200);
-  assert.equal(queue.db.get('down1').state, 'download_queued');
+  assert.equal(queue.rows.get('down1').state, 'download_queued');
   assert.equal((await post('flow2', { action: 'flow_download', confirmed: true })).status, 200);
-  assert.equal(queue.db.get('flow2').state, 'download_queued');
+  assert.equal(queue.rows.get('flow2').state, 'download_queued');
   assert.equal((await post('flow3', { action: 'flow_download', confirmed: true })).status, 200);
-  assert.equal(queue.db.get('flow3').state, 'download_queued');
+  assert.equal(queue.rows.get('flow3').state, 'download_queued');
   assert.equal((await fetch(`${base}/api/tasks/held1/actions`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: '{' })).status, 400);
   assert.equal((await fetch(`${base}/api/tasks/held1/actions`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: Buffer.from([0xff]) })).status, 400);
   assert.equal((await fetch(`${base}/api/tasks/held1/actions`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body: 'x'.repeat(4097) })).status, 413);
@@ -160,10 +158,10 @@ integrationTest('工作台联调：真实页面两步确认后仅在原队列安
     await page.click('[data-action="studio_reconcile"]');
     await page.click('#action-dialog-confirm');
     await page.locator('#action-dialog-fingerprint code').waitFor();
-    assert.equal(queue.db.get('inspect1').state, 'uncertain');
+    assert.equal(queue.rows.get('inspect1').state, 'uncertain');
     await page.click('#action-dialog-confirm');
     await page.locator('.action-status--ok').waitFor();
-    assert.equal(queue.db.get('inspect1').state, 'download_queued');
+    assert.equal(queue.rows.get('inspect1').state, 'download_queued');
     assert.equal(queue.rows.size, 1);
   } finally {
     await browser.close();

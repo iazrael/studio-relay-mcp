@@ -22,7 +22,7 @@ export function mockMcp(peek){
     const s=peek();if(!s)throw new McpOffline();
     const rows=s.rows??new Map(),root=s.studio?.root??s.root;
     const meta={source:'.studio/relay.sqlite',serviceRunning:s.running??true,servicePid:null,readAt:new Date().toISOString()};
-    const row=id=>s.db?.get(id)??rows.get(id);
+    const row=id=>rows.get(id);
     const detail=r=>r&&{...r,args:object(r.args),plan:r.plan?object(r.plan):resolveJobPlan(s.config??config,r.kind,object(r.args)),result:object(r.result??'null'),created:r.created??'2026-01-01T00:00:00Z',recovery:r.recovery??({complete:'done',blocked:'resubmit',held:'resume',uncertain:'review',download_held:'download'}[r.state]??'active'),downloadRetryable:r.downloadRetryable??false,actions:r.actions??[],slots:r.slots??[]};
     if(s.reply){const v=await s.reply(tool,a);if(v!==undefined)return v;}
     switch(tool){
@@ -34,7 +34,12 @@ export function mockMcp(peek){
         const offset=a.offset??0,limit=a.limit??1000;
         return {total:filtered.length,counts:s.counts??counts,classCounts:s.classCounts??classCounts,truncated:offset+limit<filtered.length,tasks:filtered.slice(offset,offset+limit).map(({id,kind,state,recovery,downloadRetryable,created,error})=>({id,kind,state,recovery,downloadRetryable,created,error:error??null})),meta};
       }
-      case 'job_detail':return {job:detail(row(a.request_id))??null,meta};
+      case 'job_detail':{
+        const job=detail(row(a.request_id));
+        if(!job)return {job:null,meta};
+        if(job.result?.path){const {path,...receipt}=job.result;job.result={...receipt,filename:basename(path)};}
+        return {job,meta};
+      }
       case 'browser_tabs':return {tabs:(s.slots??[]).map(({jobId,jobState,...v})=>({...v,request_id:jobId,state:jobState})),legacy:s.legacy??[],meta};
       case 'generation_prepare':{
         const args={...a.args};if(typeof args.model==='string')args.model=args.model.trim();if(a.tool==='tts'&&args.text!==undefined){const {text,...rest}=args;Object.assign(args,rest,{prompt:text});delete args.text;}
@@ -48,7 +53,7 @@ export function mockMcp(peek){
         return {job_id:p.args.request_id,kind:a.tool,status:row(p.args.request_id)?.state??'queued'};
       }
       case 'artifact_stage':{
-        const name=a.sha256+'.'+a.format,prior=stage.get(name)??Buffer.alloc(0),bytes=Buffer.from(a.data,'base64');
+        const name=a.name??a.sha256+'.'+a.format,prior=stage.get(name)??Buffer.alloc(0),bytes=Buffer.from(a.data,'base64');
         if(prior.length!==a.offset)fail('unexpected offset');
         const data=Buffer.concat([prior,bytes]),complete=data.length===a.total_bytes;
         if(complete){if(sha(data)!==a.sha256)fail('素材 SHA 不符');await mkdir(join(root,'inputs'),{recursive:true});await writeFile(join(root,'inputs',name),data);stage.delete(name);}

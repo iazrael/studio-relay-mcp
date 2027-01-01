@@ -7,9 +7,8 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createWorkbench as realWorkbench, decodeAssetId, parseRange } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {decodeAssetId, parseRange} from '../server/workbench.mjs';
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -50,7 +49,7 @@ async function makeWorkspace(base) {
 }
 
 async function withServer(projectsRoot, webRoot, run) {
-  const workbench = createWorkbench({ projectsRoot, staticDir: webRoot, dbPath: join(projectsRoot, 'missing-test-db.sqlite'), port: 0, host: '127.0.0.1' });
+  const workbench = createWorkbench({ projectsRoot, staticDir: webRoot, port: 0, host: '127.0.0.1' });
   await workbench.start();
   const origin = `http://127.0.0.1:${workbench.server.address().port}`;
   try {
@@ -347,7 +346,7 @@ test('局域网入口只接受同源请求，本机入口仍独立校验 Host', 
   if (!address) return t.skip('无私网 IPv4');
   const root = await mkdtemp(join(tmpdir(), 'wb-lan-'));
   t.after(() => rm(root,{recursive:true,force:true}));
-  const wb = createWorkbench({port:0, projectsRoot:root, dbPath:join(root,'empty.db'), lanAddress:address});
+  const wb = createWorkbench({port:0, projectsRoot:root, lanAddress:address});
   await wb.start();
   t.after(() => wb.close());
   const port = wb.server.address().port;

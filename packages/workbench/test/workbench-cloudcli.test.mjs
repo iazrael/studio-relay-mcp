@@ -5,9 +5,7 @@ import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 import {cloudAgent} from '../server/workbench-cloudcli.mjs';
 
 const session = {success:true, provider:'zcode', sessionId:'session'};

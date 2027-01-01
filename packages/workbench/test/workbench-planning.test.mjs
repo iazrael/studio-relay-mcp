@@ -6,9 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createSession,applyCommand,diffShots,shotsFingerprint} from '../server/workbench-storyboard-edit.mjs';
 import {buildTimeline} from '../web/timeline-model.mjs';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const make=(n,source=null)=>({id:'shot-new-00000000-0000-4000-8000-'+String(n).padStart(12,'0'),draftAdded:true,source,start:0,end:0,duration:4,captionTexts:[],candidateIds:[],referenceIds:[],narration:'旁白 '+n,prompt:'镜头 '+n,locked:false});
 const doc=shots=>({projectId:'第01期-剧本',shots,warnings:[]});
@@ -54,8 +52,8 @@ test('待拍计划走落盘 CAS、锁与素材目录验证；未绑定预检拒�
   await writeFile(join(base,'assets','p.jpg'),media);await writeFile(join(base,'assets','q.jpg'),media);
   await symlink(join(base,'assets','p.jpg'),join(base,'assets','link.jpg'));
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let submissions=0;const queue={config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/local-fixture'}},studio:{root:tmp},db:{get:()=>null},submit(){submissions++;}};
-  let wb,origin;const start=async()=>{wb=createWorkbench({projectsRoot:projects,mcp:mockMcp(()=>queue),dbPath:join(tmp,'unused.sqlite'),port:0,host:'127.0.0.1'});await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;};
+  let submissions=0;const queue={config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/local-fixture'}},studio:{root:tmp},submit(){submissions++;}};
+  let wb,origin;const start=async()=>{wb=createWorkbench({projectsRoot:projects,mcp:mockMcp(()=>queue),port:0,host:'127.0.0.1'});await wb.start();origin='http://127.0.0.1:'+wb.server.address().port;};
   t.after(async()=>{await wb?.close();await rm(tmp,{recursive:true,force:true});if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;});
   await start();const api='/api/projects/'+encodeURIComponent(projectId),url=api+'/storyboard-draft';
   const get=()=>fetch(origin+url).then(r=>r.json());

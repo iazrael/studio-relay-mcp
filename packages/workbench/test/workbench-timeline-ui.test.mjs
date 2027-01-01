@@ -4,9 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 test('真实工作台只读时间轴：跨镜、切换保护、手机返回', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-test-'));
@@ -28,7 +26,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   const before = await Promise.all(files.map(f => readFile(join(dir,f))));
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot:projects, dbPath:join(tmp,'absent.sqlite'),port:0}); await wb.start();
+  const wb = createWorkbench({projectsRoot:projects,port:0}); await wb.start();
   t.after(async () => { await wb.close(); if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE; else process.env.STUDIO_WORKBENCH_WRITE = previous; });
   const origin = `http://127.0.0.1:${wb.server.address().port}`;
   const browser = await chromium.launch(); t.after(() => browser.close());

@@ -12,9 +12,7 @@ import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 import {mockMcp,offlineMcp} from './mcp-fixture.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../..', import.meta.url));
@@ -31,7 +29,7 @@ const FILLER_COUNT = 2010;                                  // 让任务总数�
 // UI 测试（workbench-tasks-ui.test.mjs）复用同一套临时库与服务装置
 // Frozen baseline public responses, never the MCP database. Large synthetic
 // filler rows exercise paging controls without consulting any generation service.
-export async function seedTaskDb(root) {
+export async function seedTaskWire(root) {
   const frozen=JSON.parse(await readFile(new URL('./task-wire-fixture.json',import.meta.url),'utf8'));
   const rows=new Map(Object.values(frozen.details).map(r=>[r.id,r]));
   for(let i=0;i<FILLER_COUNT;i++){
@@ -89,7 +87,7 @@ const TOTAL = 12 + FILLER_COUNT;                            // 12 条具名 + fi
 defineTest('任务列表：最新在前、截断说明、分类计数、字段收敛与脱敏', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-'));
   const web = await makeWeb(base);
-  const { mcp, bytes, snapshot } = await seedTaskDb(join(base, 'studio'));
+  const { mcp, bytes, snapshot } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const res = await fetch(`${origin}/api/tasks`);
     assert.equal(res.status, 200);
@@ -142,7 +140,7 @@ defineTest('任务列表：最新在前、截断说明、分类计数、字段�
 defineTest('筛选：class 与 state 双口径可组合，截断后旧任务经筛选仍可达', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-filter-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const review = await (await fetch(`${origin}/api/tasks?class=review`)).json();
     assert.equal(review.total, 5);
@@ -172,7 +170,7 @@ defineTest('筛选：class 与 state 双口径可组合，截断后旧任务经�
 defineTest('搜索：编号子串大小写不敏感，截断外的旧任务可直接搜到', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-search-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const q = async params => (await (await fetch(`${origin}/api/tasks?${params}`)).json());
     const stale = await q('q=t-review-proof');
@@ -193,7 +191,7 @@ defineTest('搜索：编号子串大小写不敏感，截断外的旧任务可�
 defineTest('详情：恢复指引与 queue 语义一致（held 原号重提、容量阻塞、补下载口径）', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-detail-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const proof = await (await fetch(`${origin}/api/tasks/t-review-proof`)).json();
     assert.equal(proof.task.recovery, 'review');
@@ -275,7 +273,7 @@ defineTest('详情：恢复指引与 queue 语义一致（held 原号重提、�
 defineTest('分页：offset 截取当前筛选结果，截断外旧任务经翻页可达', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-page-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const q = async params => (await (await fetch(`${origin}/api/tasks?${params}`)).json());
     const first = await q('limit=1000');
@@ -310,7 +308,7 @@ defineTest('分页：offset 截取当前筛选结果，截断外旧任务经翻�
 defineTest('槽位：实例哈希、挂起原因与升级前未决任务', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-slots-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const res = await fetch(`${origin}/api/slots`);
     assert.equal(res.status, 200);
@@ -358,7 +356,7 @@ defineTest('缺库与占用：任务接口 503 中文说明，不影响静态页
 defineTest('静态：任务页三件套按约定类型返回，白名单外仍 404', async () => {
   const base = await mkdtemp(join(tmpdir(), 'workbench-tasks-static-'));
   const web = await makeWeb(base);
-  const { mcp } = await seedTaskDb(join(base, 'studio'));
+  const { mcp } = await seedTaskWire(join(base, 'studio'));
   await withServer(base, mcp, async origin => {
     const port = new URL(origin).port;
     for (const [path, type, snippet] of [

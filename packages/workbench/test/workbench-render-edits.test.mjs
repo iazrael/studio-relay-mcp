@@ -130,7 +130,7 @@ integrationTest('真实保存与解码：字幕切点/样式、同源多轨增�
   execFileSync(ff,['-v','error','-f','lavfi','-i','sine=f=500:r=48000:d=1','-f','lavfi','-i','sine=f=1000:r=48000:d=1','-filter_complex','[0:a][1:a]concat=n=2:v=0:a=1',tone]);
   const prev=process.env.STUDIO_WORKBENCH_WRITE;
   let app;
-  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0,dbPath:join(root,'missing.sqlite')});}
+  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0});}
   finally{if(prev===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prev;}
   await app.start();t.after(()=>app.close());
   const origin='http://127.0.0.1:'+app.server.address().port,api=origin+'/api/projects/'+encodeURIComponent(id);

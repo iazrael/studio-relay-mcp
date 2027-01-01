@@ -7,9 +7,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { PNG } from 'pngjs';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 // videokit.py 同款选择逻辑：优先 ffmpeg-full（带 libass），可用 FFMPEG 环境变量覆盖。
 const FFMPEG_FULL = '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg';
@@ -174,7 +172,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   // ── 5 · 同一工程在浏览器连播：对比切点、字幕、声音 ──
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
-  const wb = createWorkbench({projectsRoot: projects, dbPath: join(tmp, 'absent.sqlite'), port: 0});
+  const wb = createWorkbench({projectsRoot: projects, port: 0});
   await wb.start();
   t.after(async () => {
     await wb.close();

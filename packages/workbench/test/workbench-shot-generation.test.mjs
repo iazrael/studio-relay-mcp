@@ -7,9 +7,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 test('saved-shot Flow generation confirms once and adopts only verified local receipt, across UI reload',async t=>{
   const temp=await realpath(await mkdtemp(join(tmpdir(),'relay-generation-')));t.after(()=>rm(temp,{recursive:true,force:true}));
@@ -19,8 +17,8 @@ test('saved-shot Flow generation confirms once and adopts only verified local re
   const jpg=await readFile(new URL('../../../examples/demo/jiangnan-portrait.jpg',import.meta.url));await writeFile(join(dir,'assets/frame.jpg'),jpg);
   const original=Buffer.from(JSON.stringify({shots:[shot,{...shot,id:'s2',start:4,end:8}]}));await writeFile(join(dir,'project.json'),original);await writeFile(join(dir,'draft.json'),original);
   const rows=new Map();let submits=0,attached=true;
-  const queue={config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/local-fixture'}},studio:{root:studio},rows,db:{get:id=>rows.get(id)},submit(kind,args){submits++;rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'submitted',result:'{}'});}};
-  const previous=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';const workbench=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>attached?queue:undefined),dbPath:join(temp,'does-not-exist')});if(previous===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=previous;
+  const queue={config:{flow_video:{calibrated:true,ui:'google-flow',projectUrl:'https://flow.google.com/project/local-fixture'}},studio:{root:studio},rows,submit(kind,args){submits++;rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'submitted',result:'{}'});}};
+  const previous=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';const workbench=createWorkbench({projectsRoot:root,port:0,mcp:mockMcp(()=>attached?queue:undefined)});if(previous===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=previous;
   await workbench.start();t.after(()=>workbench.close());const origin=`http://127.0.0.1:${workbench.server.address().port}`,base=origin+'/api/projects/'+encodeURIComponent(project),draft=base+'/storyboard-draft',generation=base+'/shots/s1/generation';
   const get=async url=>await(await fetch(url)).json(),post=(body,originHeader=origin)=>fetch(generation,{method:'POST',headers:{origin:originHeader,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const before=await get(draft);assert.equal((await get(generation)).preview,null);

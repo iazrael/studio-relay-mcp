@@ -4,9 +4,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
+import {createWorkbench} from './workbench-fixture.mjs';
 import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
 
 const id = '第01期-验收';
 async function fixture(t, {write = true, render, renderJobs, mcp=disconnectedMcp} = {}) {

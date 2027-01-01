@@ -4,9 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 test('真实缩略图和代理保留原件、支持 Range、条件缓存与失效', async t=>{
   const root=await mkdtemp(join(tmpdir(),'preview-test-'));

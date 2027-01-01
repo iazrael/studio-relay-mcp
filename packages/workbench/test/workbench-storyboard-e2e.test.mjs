@@ -17,9 +17,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { PNG } from 'pngjs';
-import { createWorkbench as realWorkbench } from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ISSUE = '第10期-联调牧场';
@@ -130,7 +128,7 @@ async function assertSourcesUnchanged(projects, before) {
 }
 
 // 写开关只在隔离环境生效：进服务前设置，退出后恢复（start 失败也恢复）。
-// dbPath 指向临时目录中不存在的库，素材接口照常可用（关联任务为空）。
+// 模拟执行服务未连接，素材接口照常可用（关联任务为空）。
 // Close the browsers belonging to each server instance before closing that server.
 // A Chromium client can keep a local media/HTTP connection open on failure;
 // waiting for server.close() first makes cleanup depend on the later t.after.
@@ -148,7 +146,6 @@ async function withWorkbench(projectsRoot, run, { write = true } = {}) {
   try {
     workbench = createWorkbench({
       projectsRoot,
-      dbPath: join(dirname(projectsRoot), 'relay-e2e-missing.sqlite'),
       port: 0,
       host: '127.0.0.1',
     });

@@ -6,9 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {PNG} from 'pngjs';
-import {createWorkbench as realWorkbench} from '../server/workbench.mjs';
-import {offlineMcp as disconnectedMcp} from './mcp-fixture.mjs';
-const createWorkbench=options=>realWorkbench({mcp:disconnectedMcp,...options});
+import {createWorkbench} from './workbench-fixture.mjs';
 
 const project='第01期-候选审片', encoded=encodeURIComponent(project);
 const shots=Array.from({length:10},(_,i)=>({id:'s'+(i+1),start:i*4,end:(i+1)*4,source:'assets/original.png'}));
@@ -29,7 +27,7 @@ async function fixture(t){
   for(const [name,bytes] of Object.entries(files))await writeFile(join(dir,name),bytes);
   await symlink(join(dir,'assets/original.png'),join(dir,'assets/link.png'));
   const prev=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let server;try {server=createWorkbench({projectsRoot:root,port:0,dbPath:join(root,'nonexistent.sqlite')});}
+  let server;try {server=createWorkbench({projectsRoot:root,port:0});}
   finally {if(prev===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prev;}
   await server.start();t.after(()=>server.close());const origin='http://127.0.0.1:'+server.server.address().port;
   const url=origin+'/api/projects/'+encoded+'/storyboard-draft', get=async()=>await(await fetch(url)).json();
