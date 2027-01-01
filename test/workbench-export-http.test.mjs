@@ -156,3 +156,33 @@ test('a second workbench cannot render while another instance holds the project 
   });
   assert.equal(r.status,409); assert.equal(renders,0);
 });
+
+test('a saved take pins its bytes: never hand a trusted replacement hash to the renderer', async t => {
+  const {createHash}=await import('node:crypto');
+  const {readFile}=await import('node:fs/promises');
+  const digest=b=>createHash('sha256').update(b).digest('hex');
+  const take='assets/alternate.mp4', chosen=Buffer.from('chosen take');
+  const f=await fixture(t,{render:async(root,project,snapshot)=>{
+    assert.equal(snapshot.candidateHashes?.[take],digest(chosen),'renderer receives the original revision\'s server-derived digest');
+    const current=await readFile(join(root,project,'制作',take));
+    if(digest(current)!==snapshot.candidateHashes[take]) throw Object.assign(new Error('do not echo private path'),{code:'LOCAL_RENDER_CONFLICT'});
+    const directory='制作/renders/take',file=directory+'/film.mp4';
+    await mkdir(join(root,project,directory),{recursive:true});
+    await writeFile(join(root,project,file),chosen);
+    return {revision:snapshot.revision,directory,file,duration:1,shots:1,captions:0};
+  }});
+  await mkdir(join(f.path,'assets'));
+  await writeFile(join(f.path,take),chosen);
+  await writeFile(join(f.path,'production.json'),JSON.stringify({videos:[{id:'B',shot:'s1',source:take}]}));
+  const doc=await f.save();
+  doc.shots[0].adoptedCandidate={id:'B',source:take};
+  const update=await fetch(f.api(id)+'/storyboard-draft',{method:'PUT',headers:f.headers,body:JSON.stringify({baseRevision:1,doc})});
+  assert.equal(update.status,200,await update.text());
+  const saved=await f.post({baseRevision:2});
+  assert.equal(saved.status,200,await saved.text());
+  await writeFile(join(f.path,take),'replacement');
+  const stale=await f.post({baseRevision:2});
+  assert.equal(stale.status,409);
+  const body=await stale.json();assert.match(body.error,/候选|重新核对/);assert.equal(body.mediaUrl,undefined);
+  assert.doesNotMatch(body.error,/private path/);
+});

@@ -619,6 +619,25 @@ async function readActionJson(req, res) {
   catch { sendError(res, 400, '请求编码无效。'); }
 }
 
+// Legacy drafts without a selected take need no pins. For an adopted take,
+// both its current project association and its original server-side digest
+// must still be known. The renderer checks those very bytes while copying.
+function selectedCandidateHashes(snapshot) {
+  const pins = new Map();
+  for (const shot of snapshot.draft.shots) {
+    const take = shot.adoptedCandidate;
+    if (!take) continue;
+    const match = snapshot.storyboard?.candidates?.find(c =>
+      c.shotId === shot.id && c.id === take.id && c.source === take.source);
+    const savedHash = snapshot.candidateHashes && Object.hasOwn(snapshot.candidateHashes, take.source)
+      ? snapshot.candidateHashes[take.source] : null;
+    if (!match || typeof savedHash !== 'string' || !/^[0-9a-f]{64}$/.test(savedHash) ||
+        (match.sha256 !== undefined && match.sha256 !== savedHash)) return null;
+    pins.set(take.source, savedHash);
+  }
+  return Object.fromEntries(pins);
+}
+
 async function exportSavedRevision(res, ctx, projectId, baseRevision) {
   const root = await openRoot(ctx.root);
   const knownProject = (await listProjects(root)).some(p => p.id === projectId);
@@ -631,11 +650,14 @@ async function exportSavedRevision(res, ctx, projectId, baseRevision) {
   if (body.version !== baseRevision) return sendError(res, 409, '草稿版本已变化，请刷新核对后再导出。');
   if (body.conflict) return sendError(res, 409, '来源已变化，请先处理草稿冲突。');
   if (!body.draft || !body.writable?.enabled) return sendError(res, 409, '当前草稿只读或已锁定，不能导出。');
+  const hashes = selectedCandidateHashes(body);
+  if (!hashes) return sendError(res, 409, '已采用候选的来源或文件指纹已变化，请重新核对并选择后保存。');
   if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
   try {
     const render = ctx.renderTimeline ?? (await import('./workbench-render.mjs')).exportTimeline;
     if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
-    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft, sources:body.sources});
+    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft, sources:body.sources,
+      ...(Object.keys(hashes).length ? {candidateHashes:hashes} : {})});
     if (revision !== baseRevision || typeof directory !== 'string' ||
         !/^制作\/renders\/[^./\\][^/\\]*$/u.test(directory) || file !== directory+'/film.mp4' ||
         !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(shots) || shots < 1 ||
@@ -644,6 +666,7 @@ async function exportSavedRevision(res, ctx, projectId, baseRevision) {
     if (!(await resolveMediaFile(root, decodeAssetId(asset)))?.size) throw new Error('invalid export file');
     return sendJson(res, 200, {revision,directory,file,duration,shots,captions,mediaUrl:'/media/'+asset});
   } catch (err) {
+    if (err?.code === 'LOCAL_RENDER_CONFLICT') return sendError(res, 409, '已采用的候选文件已变化，请重新核对并选择后保存。');
     if (err?.code === 'LOCAL_RENDER_INVALID') return sendError(res, 422, '请检查素材是否可用、字幕是否超出画面或音轨是否会被截断。');
     return sendError(res, 500, '本地导出未完成，请检查素材、磁盘和 FFmpeg 后重试。');
   }
