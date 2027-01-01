@@ -28,6 +28,7 @@ const STATIC_FILES = new Map([
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
   ['/storyboard.html', 'storyboard.html'], ['/storyboard.css', 'storyboard.css'], ['/storyboard.js', 'storyboard.js'],
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
+  ['/timeline-authoring.mjs', 'timeline-authoring.mjs'],
   ['/timeline-editor.mjs', 'timeline-editor.mjs'], ['/timeline-model.mjs', 'timeline-model.mjs'],
   ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
@@ -49,6 +50,7 @@ const STATIC_TYPES = {
   'storyboard.css': 'text/css; charset=utf-8',
   'storyboard.js': 'text/javascript; charset=utf-8',
   'timeline.mjs': 'text/javascript; charset=utf-8',
+  'timeline-authoring.mjs': 'text/javascript; charset=utf-8',
   'timeline-editor.mjs': 'text/javascript; charset=utf-8',
   'timeline-model.mjs': 'text/javascript; charset=utf-8',
   'timeline.css': 'text/css; charset=utf-8',
@@ -794,6 +796,29 @@ async function handleGeneration(req,res,ctx,segments,url){
     readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true}),method:req.method,body,settings:Object.fromEntries(url.searchParams)});
   return sendJson(res,out.status,out.body);
 }
+async function handleNarrations(req,res,ctx,segments,url){
+  res.setHeader('Cache-Control','no-store');
+  if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
+  if(url.search)return sendError(res,400,'旁白操作不接受地址参数。');
+  let body;
+  if(req.method==='POST'){
+    if(!writeAllowed(req,res,ctx))return;
+    body=await readActionJson(req,res);
+    if(body===undefined)return;
+    const valid=body?.confirmed===true && (
+      body.action==='submit' && exactFields(body,['confirmed','action','digest']) && typeof body.digest==='string' && /^[a-f0-9]{64}$/.test(body.digest) ||
+      ['collect','abandon'].includes(body.action) && exactFields(body,['confirmed','action','requestId']) && typeof body.requestId==='string' && /^wb-tts-[a-f0-9]{64}$/.test(body.requestId));
+    if(!valid)return sendError(res,400,'请明确确认旁白操作。');
+  }
+  const project=await knownProjectFor(res,ctx,segments[2]);
+  if(!project)return;
+  const {root:rootReal,projectId}=project;
+  const {handleNarrations:run}=await import('./workbench-narration.mjs');
+  if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
+  const out=await run({rootReal,projectId,method:req.method,body,queue:ctx.executor?.(),draftStore:ctx.draft,
+    readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
+  return sendJson(res,out.status,out.body);
+}
 async function handleProjectWrite(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
   const upload=segments.length===5;
@@ -881,6 +906,7 @@ async function handle(req, res, ctx) {
       } finally { ctx.busy.delete(id.value); }
     }
     if (segments[1] === 'projects') {
+      if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
       if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
       if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);
       if (segments.length===2&&!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
