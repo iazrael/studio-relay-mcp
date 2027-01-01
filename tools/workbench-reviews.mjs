@@ -57,7 +57,7 @@ async function mediaInfo(dir,source,expected,nominal){
       const {stdout}=await exec('ffprobe',['-v','error','-protocol_whitelist','file,pipe','-format_whitelist',localFormats,'-show_entries','stream=codec_type,width,height,duration:format=duration','-of','json',join(dir,source)],{timeout:10000,maxBuffer:128*1024});
       const result=JSON.parse(stdout),video=result.streams?.find(s=>s.codec_type==='video'&&s.width>0&&s.height>0);
       if(!video)return null;
-      probe={duration:Number(video.duration)||Number(result.format?.duration)||0};
+      probe={duration:Number(video.duration)||Number(result.format?.duration)||0,width:video.width,height:video.height};
       if(await candidateMediaHash(dir,source)!==hash)return null;
       if(metadata.size>=256)metadata.clear();
       metadata.set(hash,probe);
@@ -65,7 +65,7 @@ async function mediaInfo(dir,source,expected,nominal){
   }
   const duration=kind==='image'?nominal:probe.duration;
   if(!Number.isFinite(duration)||duration<=0)return null;
-  return {kind,sha256:hash,duration};
+  return {kind,sha256:hash,duration,width:probe.width,height:probe.height};
 }
 const selected=(shot)=>shot.adoptedCandidate?.id??null;
 export async function readProjectReviews({rootReal,projectId,snapshot}){
@@ -136,6 +136,7 @@ export async function handleReviews({rootReal,projectId,snapshot,readDraft,draft
   try{
     if(method==='GET')return response(200,await readProjectReviews({rootReal,projectId,snapshot:snapshot??await read()}));
     if(!validReviewRequest(body))return response(400,{error:'审片参数不正确。'});
+    if(body.status==='changes'&&!body.note.trim())return response(400,{error:'请选择需修改时，填写具体修改意见。'});
     if(!draftStore.writeEnabled)return response(403,{error:'工作台未启用写入。'});
     return await runExclusive(draftStore,projectId,async()=>{
       const check=async()=>{

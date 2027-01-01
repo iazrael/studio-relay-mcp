@@ -12,7 +12,7 @@ async function fixture(t){
   const root=await mkdtemp(join(tmpdir(),'relay-reviews-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const project='第01期-审片',dir=join(root,project,'制作');await mkdir(join(dir,'assets'),{recursive:true});
   for(const [name,color] of [['a','red'],['b','blue']]){
-    execFileSync(process.env.FFMPEG??'ffmpeg',['-v','error','-f','lavfi','-i','color='+color+':s=96x54:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p',join(dir,'assets/'+name+'.mp4')]);
+    execFileSync(process.env.FFMPEG??'ffmpeg',['-v','error','-f','lavfi','-i','color='+color+':s='+(name==='b'?'54x96':'96x54')+':r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p',join(dir,'assets/'+name+'.mp4')]);
   }
   const shots=[{id:'s1',source:'assets/a.mp4',start:0,end:2},{id:'s2',source:'assets/a.mp4',start:2,end:4}];
   await writeFile(join(dir,'project.json'),JSON.stringify({shots}));
@@ -38,6 +38,7 @@ test('review CAS binds same-project real media, persists separately and remains 
   const body={baseRevision:1,head:view.head,shotId:'s1',candidateId:'B',stageDigest:b.stageDigest,status:'approved',note:'看过',time:1};
   for(const bad of [{...body,candidateId:'other'},{...body,stageDigest:'a'.repeat(64)},{...body,baseRevision:2}])assert.equal((await send('/reviews','POST',bad)).status,409);
   assert.equal((await send('/reviews','POST',body,{'Content-Type':'application/json'})).status,403);
+  assert.equal((await send('/reviews','POST',{...body,status:'changes',note:'  '})).status,400);
   const before=await readFile(join(dir,'workbench-draft.json'));
   const replies=await Promise.all([send('/reviews','POST',body),send('/reviews','POST',body)]);
   assert.deepEqual(replies.map(r=>r.status).sort(),[201,409]);
@@ -94,8 +95,15 @@ ui('mobile Chromium compares real clips at one time and records review without a
   await page.getByLabel('审片对象').selectOption('B');
   await page.setViewportSize({width:390,height:844});
   assert.equal(await b.isVisible(),true);assert.equal(await a.isVisible(),false);
+  await page.getByRole('button',{name:'需修改',exact:true}).click();
+  assert.match(await page.locator('.sb-review__message').innerText(),/请填写/);
+  assert.equal((await get('/reviews')).history.length,0);
   await page.getByLabel('审片备注').fill('左边太暗');
   await page.getByLabel('记录当前时间点').check();
+  await slider.evaluate(n=>{n.value='1.4';n.dispatchEvent(new Event('input'));});
+  assert.match(await page.locator('.sb-review__form label').filter({hasText:'已记录'}).innerText(),/0.80/);
+  const portrait=await b.boundingBox();assert.ok(portrait.height/portrait.width>1.7);
+  if(process.env.STUDIO_REVIEW_SCREENSHOT)await page.screenshot({path:process.env.STUDIO_REVIEW_SCREENSHOT,fullPage:true});
   let releaseRequest;
   const delayed=new Promise(r=>{releaseRequest=r;});
   let arrive;

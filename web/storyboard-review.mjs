@@ -1,6 +1,5 @@
 // Independent review panel. No mutation of draft, adoption, or render.
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
-const labelFor=m=>m.candidateId??'原始素材';
 const judgment=r=>r.status==='approved'?'通过':'需修改';
 const displayTime=n=>Number(n).toFixed(2)+' 秒';
 export function createShotReview(host,{projectId,api,getContext}){
@@ -11,12 +10,21 @@ export function createShotReview(host,{projectId,api,getContext}){
   const summary=el('summary','候选对比与审片');panel.append(summary);
   const content=el('div',undefined,'sb-review__body');panel.append(content);host.replaceChildren(panel);
   function stop(){cleanup();cleanup=()=>{};}
+  function labelFor(m){
+    if(m.candidateId===null)return '原始素材';
+    const row=view?.shots?.find(s=>s.shotId===context?.shotId);
+    const all=row?.media?.filter(x=>x.candidateId!==null)??[];
+    const index=all.findIndex(x=>x.candidateId===m.candidateId);
+    const id=m.candidateId;
+    const short=id.startsWith('wb-flow-')?id.slice(-6):id.length>18?id.slice(0,9)+'…'+id.slice(-6):id;
+    return (index<0?'历史候选':'候选 '+(index+1))+' · '+short;
+  }
   function appendHistory(){
     const history=(view.history??[]).filter(r=>r.shotId===context.shotId).reverse();
     if(history.length){
       const details=el('details',undefined,'sb-review__history');details.append(el('summary','审片历史 · '+history.length));
       for(const r of history){const line=el('p',undefined,'sb-review__entry');
-        line.append(el('strong',(r.candidateId??'原始素材')+' · '+judgment(r)+(r.stale?' · 历史版本':'')));
+        const title=el('strong',labelFor(r)+' · '+judgment(r)+(r.stale?' · 历史版本':''));title.title=r.candidateId??'原始素材';line.append(title);
         line.append(el('small','v'+r.revision+' · '+new Date(r.createdAt).toLocaleString()+(r.time===null?'':' · '+displayTime(r.time))));
         if(r.note)line.append(el('span',r.note));
         details.append(line);}
@@ -34,7 +42,7 @@ export function createShotReview(host,{projectId,api,getContext}){
     if(!pick(bId)||bId===aId)bId=items.find(x=>x.candidateId!==aId)?.candidateId??aId;
     const cards=el('div',undefined,'sb-review__pair'),players=[],sides=[];
     const mobile=matchMedia('(max-width: 600px)');let visibleSide=items.length>1?reviewSide:'A';
-    let syncFocus=()=>{};
+    let syncFocus=()=>{},clearMark=()=>{};
     const selectionControls=[];
     const playingPlayers=()=>mobile.matches?players.filter(p=>p.side===visibleSide):players;
     const slider=el('input');slider.type='range';slider.min='0';slider.step='.01';slider.setAttribute('aria-label','共同播放时间');
@@ -53,6 +61,7 @@ export function createShotReview(host,{projectId,api,getContext}){
       select.onchange=()=>{if(pending)return;reviewSide=side;if(side==='A')aId=items[+select.value].candidateId;else bId=items[+select.value].candidateId;draw();};
       heading.append(select);card.append(heading);
       const media=el('div',undefined,'sb-review__media');
+      if(Number.isFinite(m.width)&&Number.isFinite(m.height)&&m.width>0&&m.height>0)media.style.setProperty('--review-aspect',m.width+' / '+m.height);
       const n=el(m.kind==='image'?'img':'video');n.src=m.url;
       if(m.kind==='video'){
         n.playsInline=true;n.muted=true;n.preload='metadata';players.push({video:n,m,side});
@@ -106,7 +115,7 @@ export function createShotReview(host,{projectId,api,getContext}){
     targetLabel.append(target);
     selectionControls.push(target);
     syncFocus=side=>{
-      pause();reviewSide=side;target.value=side;
+      pause();if(reviewSide!==side)clearMark();reviewSide=side;target.value=side;
       visibleSide=side;cards.dataset.visibleSide=side;cards.dataset.reviewSide=side;
       seek(time);
       for(const button of selectionControls.filter(n=>n.matches('button')))button.setAttribute('aria-pressed',String(button.textContent===side));
@@ -115,7 +124,10 @@ export function createShotReview(host,{projectId,api,getContext}){
     target.onchange=()=>{if(!pending)syncFocus(target.value);};
     const note=el('textarea');note.maxLength=2000;note.rows=2;note.placeholder='备注（可选）';note.setAttribute('aria-label','审片备注');
     const mark=el('input');mark.type='checkbox';mark.setAttribute('aria-label','记录当前时间点');
-    const markLabel=el('label','记录当前时间点');markLabel.prepend(mark);
+    const markText=el('span','记录当前时间点'),markLabel=el('label');markLabel.append(mark,markText);
+    let markedTime=null;
+    clearMark=()=>{markedTime=null;mark.checked=false;markText.textContent='记录当前时间点';};
+    mark.onchange=()=>{if(!mark.checked){clearMark();return;}pause();markedTime=time;markText.textContent='已记录 '+displayTime(markedTime)+'（取消可重选）';};
     const actions=el('div',undefined,'sb-review__actions');
     const approved=el('button','通过','btn'),changes=el('button','需修改','btn');
     const message=el('p','', 'sb-review__message');message.setAttribute('role','status');
@@ -132,8 +144,9 @@ export function createShotReview(host,{projectId,api,getContext}){
     async function submit(status){
       const live=getContext(),m=sides.find(s=>s.side===target.value)?.m;
       if(pending||!m||!live?.canWrite||live.shotId!==context?.shotId||view.version!==live.revision)return;
+      if(status==='changes'&&!note.value.trim()){message.textContent='请填写具体修改意见。';note.focus();return;}
       pause();const seq=epoch;
-      const body={baseRevision:live.revision,head:view.head,shotId:live.shotId,candidateId:m.candidateId,stageDigest:m.stageDigest,status,note:note.value,time:mark.checked?time:null};
+      const body={baseRevision:live.revision,head:view.head,shotId:live.shotId,candidateId:m.candidateId,stageDigest:m.stageDigest,status,note:note.value,time:markedTime};
       pending=true;repaint();
       try{await api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}
       catch(err){if(seq===epoch)message.textContent=err.message;return;}

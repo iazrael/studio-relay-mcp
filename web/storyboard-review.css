@@ -35,3 +35,9 @@
 .sb-review__pair[data-review-side=A] [data-side=A] .sb-review__media,
 .sb-review__pair[data-review-side=B] [data-side=B] .sb-review__media{outline:2px solid #24a997;outline-offset:-2px}
 .sb-review__form>label:has(select){display:grid;grid-template-columns:auto minmax(0,1fr);font-weight:650}
+.sb-review select,.sb-review__switch button,.sb-review__actions button,.sb-review__controls button{min-height:44px}
+.sb-review__form>label{min-height:44px}
+.sb-review__form input[type=checkbox]{width:20px;height:20px}
+@media(max-width:600px){
+  .sb-review__media{aspect-ratio:var(--review-aspect,9/16)}
+}
