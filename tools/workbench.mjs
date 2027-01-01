@@ -5,6 +5,8 @@
 // （SQLite readOnly 打开，绝不实例化会写库的 Store，不启动 MCP/Chrome）。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+import {createPreviewCache, previewKey} from './workbench-preview.mjs';
+import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
 import { networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
@@ -551,16 +553,34 @@ async function resolveMediaFile(rootReal, decoded) {
       if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return null;
       throw err;
     }
-    if (index === decoded.parts.length - 1) return info.isFile() ? {abs, size: info.size} : null;
+    if (index === decoded.parts.length - 1) return info.isFile() ? {abs, size: info.size, ino:info.ino, ctimeMs:info.ctimeMs} : null;
     if (!info.isDirectory()) return null;
   }
   return null;
 }
 
-async function serveMedia(req, res, rootReal, rawId) {
+async function serveMedia(req, res, rootReal, rawId, mode, previews) {
   const decoded = decodeAssetId(rawId);
-  const file = await resolveMediaFile(rootReal, decoded);
+  let file = await resolveMediaFile(rootReal, decoded);
   if (!file) return sendError(res, 404, UNKNOWN_MEDIA);
+  if (mode !== null) {
+    if (!previews || !['thumb','proxy'].includes(mode) || decoded.mime.startsWith('audio/'))
+      return sendError(res, 400, '预览参数无效。');
+    const key = previewKey(file,mode);
+    try {
+      file = await previews.get(file, decoded.mime, mode, key);
+    } catch (err) {
+      console.error('预览生成失败', err.code ?? err.name);
+      return sendError(res, 503, '无法生成预览，请重试或查看原件。');
+    }
+    res.setHeader('Cache-Control','private, no-cache');
+    res.setHeader('ETag','"'+key+'"');
+    if (req.headers['if-none-match'] === '"'+key+'"') {
+      res.writeHead(304);
+      return res.end();
+    }
+    if (req.headers['if-range'] && req.headers['if-range'] !== '"'+key+'"') delete req.headers.range;
+  }
   const range = parseRange(req.headers.range, file.size);
   if (range?.invalid) {
     res.setHeader('Content-Range', `bytes */${file.size}`);
@@ -568,7 +588,7 @@ async function serveMedia(req, res, rootReal, rawId) {
   }
   const length = range ? range.end - range.start + 1 : file.size;
   res.writeHead(range ? 206 : 200, {
-    'Content-Type': decoded.mime,
+    'Content-Type': file.mime ?? decoded.mime,
     'Accept-Ranges': 'bytes',
     'Content-Length': String(length),
     ...(range ? { 'Content-Range': `bytes ${range.start}-${range.end}/${file.size}` } : {}),
@@ -905,7 +925,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -917,6 +937,9 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
   try { data = await readFile(join(base, name)); }
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
+  }
+  if (remote && name.endsWith('.html')) {
+    data = Buffer.from(data.toString().replace('<head>', '<head><meta name="light-preview" content="enabled">'));
   }
   if (liveAI && (name === 'index.html' || name === 'storyboard.html')) {
     data = Buffer.from(data.toString().replace('<html lang="zh-CN">', '<html lang="zh-CN" data-cloudcli>'));
@@ -930,9 +953,12 @@ async function handle(req, res, ctx) {
   if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
   const {localAddress, localPort, remoteAddress} = req.socket;
   const host = req.headers.host;
-  const allowed = localAddress === ctx.lanAddress && ctx.lanPeers
+  const remote = req.socket.deviceAllowed !== undefined;
+  const allowed = remote ? host === localAddress + ':' + localPort && await req.socket.deviceAllowed
+    : localAddress === ctx.lanAddress && ctx.lanPeers
     ? host === localAddress + ':' + localPort && ctx.lanPeers.check(remoteAddress)
     : localAddress === '127.0.0.1' && (host === '127.0.0.1:' + localPort || host === 'localhost:' + localPort);
+  if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
   if (!allowed) return sendError(res, 403, ctx.lanPeers ? '访问地址未获允许。' : '仅限本机访问。');
   if (req.headers.origin !== undefined && req.headers.origin !== 'http://' + host) return sendError(res, 403, '禁止跨域读取。');
   const url = new URL(req.url, 'http://localhost');
@@ -1078,11 +1104,12 @@ async function handle(req, res, ctx) {
   if (segments[0] === 'media' && segments.length === 2) {
     if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
     const rootReal = await openRoot(ctx.root);
-    return serveMedia(req, res, rootReal, segments[1]);
+    return serveMedia(req, res, rootReal, segments[1], url.searchParams.get('preview'),
+      remote || localAddress === '127.0.0.1' ? ctx.previews : null);
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI, remote);
 }
 
 export function createWorkbench(options = {}) {
@@ -1114,7 +1141,7 @@ export function createWorkbench(options = {}) {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
     renderTimeline: options.renderTimeline, exports: new Map(), requests:new Set(), renderJobs:options.renderJobs,
-    closing: false,
+    closing: false, previews:createPreviewCache(),
     lanAddress: options.lanAddress,
   };
   if (options.cloudCLI && !ctx.aiDemo) {
@@ -1141,6 +1168,21 @@ export function createWorkbench(options = {}) {
         });
       });
       await listen(server, host, port);
+      if (options.iosId) {
+        try {
+          const readStatus = options.tailnetStatus ?? tailnetStatus;
+          const pair = {...tailnetPair(await readStatus(), options.iosId), deviceId: options.iosId};
+          const number = server.address().port;
+          ctx.tailnet = createServer(onRequest);
+          ctx.tailnet.on('connection', socket => {
+            socket.deviceAllowed = allowTailnet(socket, pair, readStatus);
+          });
+          await listen(ctx.tailnet, pair.local, number);
+          console.log('工作台 Tailscale 入口：http://' + pair.local + ':' + number);
+        } catch (err) {
+          console.error('Tailscale 入口未启用，请检查设备和本机服务。', err.name);
+        }
+      }
       if (lan) {
         try {
           ctx.lanPeers = lanPeers(ctx.lanAddress);
@@ -1161,9 +1203,11 @@ export function createWorkbench(options = {}) {
         // so no render start/import/generation can race manager shutdown or release draft ownership.
         await Promise.allSettled(ctx.requests);
         await ctx.renderJobs?.close();
+        await ctx.previews.close();
         await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
         await Promise.allSettled(ctx.exports.values());
+        if (ctx.tailnet?.listening) await new Promise(done => ctx.tailnet.close(done));
         if (lan?.listening) await new Promise(done => lan.close(() => done()));
         await new Promise(done => server.close(() => done()));
         await Promise.resolve(ctx.draft.releaseAll())
@@ -1175,9 +1219,9 @@ export function createWorkbench(options = {}) {
 }
 
 async function main() {
-  const {write, lanAddress, cloudCLI} = await workbenchSettings();
+  const {write, lanAddress, cloudCLI, iosId} = await workbenchSettings();
   process.env.STUDIO_WORKBENCH_WRITE = write ? '1' : '0';
-  const workbench = createWorkbench({lanAddress, cloudCLI});
+  const workbench = createWorkbench({lanAddress, cloudCLI, iosId});
   try {
     await workbench.start();
   } catch (err) {

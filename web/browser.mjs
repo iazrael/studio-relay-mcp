@@ -24,3 +24,11 @@ export async function copyText(text) {
     focus?.focus({preventScroll:true});
   }
 }
+
+export function lightPreview() {
+  return !!globalThis.document?.querySelector('meta[name="light-preview"]');
+}
+
+export function previewUrl(url, mode = 'proxy') {
+  return lightPreview() && /^\/media\/[A-Za-z0-9_-]+$/.test(url) ? url + '?preview=' + mode : url;
+}
