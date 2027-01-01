@@ -635,7 +635,7 @@ async function exportSavedRevision(res, ctx, projectId, baseRevision) {
   try {
     const render = ctx.renderTimeline ?? (await import('./workbench-render.mjs')).exportTimeline;
     if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
-    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft});
+    const {revision,directory,file,duration,shots,captions} = await render(root, projectId, {revision:baseRevision, doc:body.draft, sources:body.sources});
     if (revision !== baseRevision || typeof directory !== 'string' ||
         !/^制作\/renders\/[^./\\][^/\\]*$/u.test(directory) || file !== directory+'/film.mp4' ||
         !Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(shots) || shots < 1 ||

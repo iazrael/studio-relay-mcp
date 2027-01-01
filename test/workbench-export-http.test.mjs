@@ -75,9 +75,11 @@ test('render receives only the saved snapshot; the response links to a verified 
     return {revision:argument.revision,directory,file,duration:1,shots:1,captions:0,internal:'hidden'};
   }});
   const doc = await f.save();
+  const saved = await (await fetch(f.api(id) + '/storyboard-draft')).json();
   const r = await f.post();
   const out = await r.json();
-  assert.equal(r.status,200,JSON.stringify(out)); assert.deepEqual(snapshot,{revision:1,doc});
+  assert.equal(r.status,200,JSON.stringify(out)); assert.deepEqual(snapshot,{revision:1,doc,sources:saved.sources});
+  assert.match(snapshot.sources.draft.sha256,/^[0-9a-f]{64}$/);
   assert.equal(out.internal,undefined);
   assert.equal(out.revision,1);
   assert.match(out.mediaUrl,/^\/media\/[A-Za-z0-9_-]+$/);
