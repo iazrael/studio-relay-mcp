@@ -1,3 +1,4 @@
+import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
 // - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
 //   任何文件；刷新或关闭页面即还原为原稿。保留 4B1 的输入保护、撤回屏障与模拟冲突。
@@ -1179,6 +1180,7 @@ function renderDetail() {
 // 空列表详情：清掉旧媒体/元信息/表单值，只留空态说明与恢复入口（重读/返回素材库）。
 function renderEmptyDetail() {
   $('versions').hidden=true;
+  generation?.update(null);
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
@@ -1476,6 +1478,17 @@ function renderForm(shot) {
 }
 
 // 轻量刷新：不重绘表单，只更新版本绑定徽标、脏徽标与重读按钮。
+let generation;
+function updateShotGeneration(){
+  if(MODE!=='real')return;
+  generation??=createShotGeneration($('shot-generation'),{projectId:PROJECT_ID,api,getContext:()=>{
+    const shot=currentShot();return shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null;
+  },onCandidate:candidate=>{
+    state.candidates=[...state.candidates.filter(c=>c.id!==candidate.id),candidate];
+    void loadAssets(timelineDataEpoch);renderList();if(currentShot())renderVersions(currentShot());
+  }});
+  const shot=currentShot();generation.update(shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null);
+}
 function updateFormState() {
   const stale = state.session.revision !== state.formRevision;
   const empty = state.session.doc.shots.length === 0;
@@ -1486,6 +1499,7 @@ function updateFormState() {
   $('form-base').classList.toggle('sb-pill--stale', stale && !state.readonly && !empty);
   $('form-dirty').hidden = !formDirty();
   timelineExportAvailability();
+  updateShotGeneration();
   // 缺号/重号、草稿损坏与空列表是人工可修复的只读态：保留页内重读入口，修复后无需整页刷新
   const rereadUseful = state.readonly || state.writable.reason === 'draft_unreadable' || empty;
   $('reread').hidden = MODE === 'real'
