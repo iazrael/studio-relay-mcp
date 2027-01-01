@@ -1,5 +1,5 @@
 // 分镜编辑原型页（web/storyboard.html）的浏览器验证（第四批 4B1，返工第 2 轮）。
-// 用 127.0.0.1 随机端口的白名单静态服务只提供本页三个文件、共用样式与两个分镜模块；
+// 用 127.0.0.1 随机端口的白名单静态服务只提供本页、入口模块、共用样式与分镜模块；
 // 页面数据全部为内存模拟样例，不读写真实 projects/.studio，不发起任何生成或外部请求。
 // 覆盖：正常路径、锁与撤回屏障、未知时长、输入保护（确认放弃/取消/失败）、
 // 表单绑定版本与模拟冲突、可撤回步数、缩略图预览、参考素材反查、窄屏与刷新边界。
@@ -23,6 +23,7 @@ const MIME = {
 // 白名单：只有分镜页自身与它引用的模块/共用样式，其余路径一律 404。
 const FILES = {
   '/browser.mjs': 'web/browser.mjs',
+  '/workspace-entry.mjs': 'web/workspace-entry.mjs',
   '/storyboard.html': 'web/storyboard.html',
   '/storyboard.css': 'web/storyboard.css',
   '/style.css': 'web/style.css',
