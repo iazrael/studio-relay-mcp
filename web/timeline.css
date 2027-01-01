@@ -363,3 +363,9 @@
  .timeline-label--edit .timeline-add-track{padding-inline:2px}
  .timeline-label--edit .icon{width:12px;height:12px}
 }
+.timeline-monitor-sheet .timeline-sheet-body{display:grid;gap:6px}
+.timeline-monitor-sheet [data-listen]{display:flex;justify-content:start;gap:8px}
+.timeline-monitor-sheet [data-listen] .icon{width:18px;height:18px}
+.timeline-monitor-sheet [data-listen] small{margin-inline-start:auto;color:var(--green)}
+.timeline-monitor-sheet [data-listen][aria-pressed=true] small{color:var(--text-3)}
+@media(max-width:767px){.timeline-bar .timeline-mute .timeline-monitor-open{width:88px;font-size:11px;gap:4px}}

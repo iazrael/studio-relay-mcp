@@ -14,7 +14,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
-  const mute = {voice: false, bgm: false};
+  const mute = {voice:false,bgm:false,sfx:false};
   // 播放状态：anchor 记录起始游标与单调时钟起点，每帧用实际经过时间换算，不累加步长。
   let playing = false, anchorHead = 0, anchorTime = 0, raf = 0, blocked = '';
   let follow = true, progScroll = 0, dragPointer = null, dragStart = 0;
@@ -278,6 +278,22 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       b.disabled = !m[key].length; // 没有该音轨时禁用，不提供无效控件
       muteBox.append(b);
     }
+    if(m.sfx?.length){
+      // Keep the mobile transport at two fixed rows. When a third role is
+      // present the same two-button space becomes a single monitor mixer.
+      const opener=button('轨道监听',()=>{
+        const d=node('dialog','timeline-track-sheet timeline-monitor-sheet');d.setAttribute('aria-label','轨道监听');
+        const title=node('header');title.append(node('h2','','轨道监听'),button('关闭',()=>d.close()));
+        const body=node('div','timeline-sheet-body');
+        for(const [role,name] of [['voice','旁白'],['bgm','配乐'],['sfx','音效']]){
+          const b=button(name,()=>{setMuted(role,!mute[role]);state();});
+          const state=()=>{b.replaceChildren(glyph(role),node('span','',name),node('small','',mute[role]?'已静音':'监听中'));b.setAttribute('aria-pressed',String(mute[role]));};
+          b.disabled=!m[role].length;b.setAttribute('aria-label','静音'+name+'轨');b.dataset.listen=role;state();body.append(b);
+        }
+        d.append(title,body);d.addEventListener('close',()=>{d.remove();root.querySelector('.timeline-monitor-open')?.focus({preventScroll:true});},{once:true});document.body.append(d);d.showModal();
+      });
+      opener.classList.add('timeline-monitor-open');opener.setAttribute('aria-label','轨道监听');opener.append(glyph('sfx'));muteBox.replaceChildren(opener);
+    }
     const zoom = node('div','timeline-zoom');
     function rescale(value) {
       const offset = head * scale - scroller.scrollLeft;
@@ -377,6 +393,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     if(canEditTrack()){
       const lock=button('吸附',()=>{snap=!snap;render();});lock.className='timeline-snap';lock.setAttribute('aria-label','切点吸附');lock.setAttribute('aria-pressed',String(snap));lock.title='拖动时吸附到切点或播放头';rail.firstChild.replaceChildren(lock);
     }
+    const edgesFor=item=>[0,head,...[...m.picture,...m.captions,...m.voice,...m.bgm,...(m.sfx??[])].filter(x=>x!==item).flatMap(x=>[x.start,x.end])];
     const step = Math.max(1, Math.ceil(60 / scale));
     canvas.style.setProperty('--step',step*scale+'px');
     for (let t = 0; t * scale < m.end * scale - 32; t += step) { const tickMark = node('span', 'timeline-tick', `${t}s`); tickMark.style.left = `${t * scale}px`; ruler.append(tickMark); }
@@ -407,7 +424,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = asset.url; if (asset.kind === 'image') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
         clip.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
-          attachTrimHandles(clip,item,{scale,pause,getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
+          attachTrimHandles(clip,item,{scale,pause,snapping:()=>snap,anchors:edgesFor(item),getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
             commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
             onError:message=>{error=message;render();}});
         }
@@ -417,7 +434,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
           let lane=lanes.findIndex(end=>end<=item.start);if(lane<0)lane=lanes.length;lanes[lane]=item.end;clip.style.top=(lane*44)+'px';
           const a=item.assetId?[...assets.values()].find(a=>a.id===item.assetId):null;
           if(a){const wave=trackWave(a,item);clip.prepend(wave.canvas);wave.canvas._show=wave.show;}
-          const anchors=[0,head,...[...m.picture,...m.captions,...m.voice,...m.bgm,...(m.sfx??[])].filter(x=>x!==item).flatMap(x=>[x.start,x.end])];
+          const anchors=edgesFor(item);
           attachTrackDrag(clip,{...item,assetKey:a&&assetKey(a)},{scale,anchors,pause,snapping:()=>snap,canEdit:canEditTrack,open:()=>editSheet(kind,item.id),error:message=>{error=message;render();},
             commit:async(edge,d)=>{
               const edits=editHost.edits,auth=edits.authored,key=kind==='captions'?'cues':'audioClips',next=auth[key].map(p=>{
@@ -852,7 +869,7 @@ function createPlayer({onBlocked} = {}) {
   // 每帧调用：换画面、跟字幕、走声音只在这一处；模型与素材不变时不重建媒体节点。
   function sync({model, assets, head = 0, playing = false, mode = 'original', mute} = {}) {
     if (!ensureDom() || !model || !Array.isArray(model.picture)) return;
-    if (mute) { muted.voice = Boolean(mute.voice); muted.bgm = Boolean(mute.bgm); }
+    if (mute) { muted.voice = Boolean(mute.voice); muted.bgm = Boolean(mute.bgm); muted.sfx=Boolean(mute.sfx); }
     const ticket = gen;
     const sig = model === lastModel ? lastSig : [mode,
       model.picture.map(s => `${segKey(s)}|${s.end}`).join(','),

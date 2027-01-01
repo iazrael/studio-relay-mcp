@@ -46,10 +46,10 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
   const close=el('button','完成');close.type='button';close.className='btn timeline-inspector-close';close.onclick=()=>{wrap.open=false;summary.focus({preventScroll:true});};tabs.append(close);
   if(groups.size)choose(groups.has(section)?section:groups.keys().next().value);
   else body.append(el('p','当前草稿无可编辑项。'));
-  if(typeof onExport==='function'){const button=act(exportArea,'快速预览',async()=>{exportFeedback.textContent='正在本地渲染…';const out=await onExport();exportFeedback.textContent='已导出';exportFeedback.title=out.file;
+  if(typeof onExport==='function'){const button=act(exportArea,edits.authored?'成片校样':'快速预览',async()=>{exportFeedback.textContent='正在本地渲染…';const out=await onExport();exportFeedback.textContent='已导出';exportFeedback.title=out.file;
       if(/^\/media\/[A-Za-z0-9_-]+$/.test(out.mediaUrl??'')){const link=el('a','打开成片');link.href=out.mediaUrl;link.target='_blank';link.rel='noopener';exportFeedback.append(' · ',link);}
     },canExport,exportFeedback);button.dataset.timelineExport='';button.dataset.timelineBlocked=String(Boolean(exportBlocked));
-    button.title=exportBlocked||(!canExport?'请先保存当前草稿':'本地导出，不覆盖原稿');
+    button.title=exportBlocked||(!canExport?'请先保存当前草稿':'渲染可播放成片，核对实际混音和字幕断行；不覆盖原稿');
     button.classList.add('timeline-export-button');button.dataset.glyph='play';exportArea.append(exportFeedback);
   }
   body.append(feedback);return {editor:wrap,exportArea};
@@ -58,7 +58,7 @@ export function makeTimelineEditor({shot,part,head,edits={},captions,shots,edita
 
 // Uncommitted drag only paints a local affordance. Cancel and lost capture
 // restore the old clip; a completed gesture writes one undoable command.
-export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause}){
+export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause,snapping,anchors=[]}){
   for(const edge of ['in','out']){
     const handle=document.createElement('span');handle.className='timeline-trim-'+edge;
     handle.title=edge==='in'?'拖动入点':'拖动出点';handle.setAttribute('aria-hidden','true');clip.append(handle);
@@ -68,7 +68,13 @@ export function attachTrimHandles(clip,item,{scale,getParts,commit,onError,pause
     handle.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();e.stopPropagation();pause();pending={x:e.clientX,id:e.pointerId,value:edge==='in'?item.localIn:item.localOut};handle.setPointerCapture(e.pointerId);};
     const position=e=>{
       const parts=getParts(),p=parts[item.part],base=p[edge],lo=edge==='in'?(parts[item.part-1]?.out??0):p.in+.2,hi=edge==='in'?p.out-.2:(parts[item.part+1]?.in??item.duration);
-      const value=Math.max(lo,Math.min(hi,Math.round((base+(e.clientX-pending.x)/scale)*100)/100));handle.style.transform='translateX('+((value-base)*scale)+'px)';return value;
+      let delta=(e.clientX-pending.x)/scale;
+      if(snapping?.()&&!e.altKey&&Math.abs(e.clientX-pending.x)>=3){
+        const at=edge==='in'?item.start:item.end,target=at+delta;
+        let nearest=7/scale;
+        for(const mark of anchors){const gap=mark-target;if(Math.abs(gap)<nearest){nearest=Math.abs(gap);delta=mark-at;}}
+      }
+      const value=Math.max(lo,Math.min(hi,Math.round((base+delta)*100)/100));handle.style.transform='translateX('+((value-base)*scale)+'px)';return value;
     };
     handle.onpointermove=e=>{if(pending?.id===e.pointerId)pending.value=position(e);};
     handle.onpointerup=async e=>{if(pending?.id!==e.pointerId)return;e.preventDefault();e.stopPropagation();const value=position(e),parts=getParts();reset();if(parts[item.part][edge]===value)return;try{await commit(parts.map((p,i)=>i===item.part?{...p,[edge]:value}:p));}catch(err){onError(err.message);}};

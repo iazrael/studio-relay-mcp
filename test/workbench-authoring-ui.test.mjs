@@ -60,6 +60,9 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio[data-clip-id]')].filter(a=>!a.paused&&a.currentTime>0).length===2);
   const times=await page.locator('.timeline-preview audio').evaluateAll(ns=>ns.map(n=>n.currentTime).sort((a,b)=>a-b));
   assert.ok(Math.abs(times[1]-times[0]-.3)<.1);
+  await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
+  assert.equal(await page.locator('.timeline-preview audio[data-clip-id]').evaluateAll(ns=>ns.filter(a=>a.muted).length),2);
+  await button(page.getByRole('dialog',{name:'轨道监听'}),'关闭').click();
   await button(page,'收起').click();assert.equal(await page.locator('.timeline-preview audio').count(),0);
 });
 test('拖动在播放头附近吸附，取消不写入；键盘仍可精确设置边界',async t=>{
@@ -78,4 +81,14 @@ test('拖动在播放头附近吸附，取消不写入；键盘仍可精确设�
  await page.waitForFunction(()=>document.querySelector('.timeline-captions [data-authored-id]')?.title==='字幕 0–2 秒');
  await c.focus();await page.keyboard.press('Enter');await dlg.getByLabel('开始（秒）').fill('0.07');await apply(page);
  assert.equal(await c.getAttribute('title'),'字幕 0.07–2 秒');
+});
+test('画面裁切和字幕使用同一吸附开关；关闭后保留细调',async t=>{
+  const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);await page.setViewportSize({width:1000,height:800});
+  await page.getByRole('slider',{name:'播放头'}).focus();await page.keyboard.press('ArrowRight');
+  const picture=page.locator('.timeline-picture .timeline-clip').first();
+  const trim=async(dx)=>{const h=await picture.locator('.timeline-trim-in').boundingBox();const x=h.x+h.width/2,y=h.y+h.height/2;await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y,{steps:6});await page.mouse.up();};
+  await trim(56);
+  await page.waitForFunction(()=>document.querySelector('.timeline-picture .timeline-clip')?.title==='画面 0–4 秒');
+  await button(page,'切点吸附').click();await trim(56);
+  assert.equal(await picture.getAttribute('title'),'画面 0–3.07 秒');
 });
