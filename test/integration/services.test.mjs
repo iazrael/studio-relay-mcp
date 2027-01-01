@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createHash,randomBytes} from 'node:crypto';
-import {mkdtemp,mkdir,readFile,rm,stat} from 'node:fs/promises';
+import {mkdtemp,mkdir,readFile,rm,stat,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -58,8 +58,12 @@ const minimalEnv=home=>({PATH:process.env.PATH??'',HOME:home,TMPDIR:home,TMP:hom
   NODE_NO_WARNINGS:'1',TEST_BROWSER:'0',FLOW_BROWSER_TEST:'0',STUDIO_SLOT_CDP_TEST:'0'});
 async function makeEnv(t){
   const root=await mkdtemp(join(tmpdir(),'studio-service-contract-'));
-  const owner=join(root,'owner'),work=join(root,'workbench'),projects=join(work,'projects');
-  for(const p of [owner,work,projects])await mkdir(p);
+  const owner=join(root,'owner'),work=join(root,'workbench'),projects=join(work,'projects'),collection=join(work,'workspaces'),travel=join(collection,'travel');
+  for(const p of [owner,work,projects,collection,travel])await mkdir(p);
+  for(const [path,id,name] of [[projects,'science','科普'],[travel,'travel','旅行']]){
+    await writeFile(join(path,'workspace.json'),JSON.stringify({schemaVersion:1,id,name}));
+    await writeFile(join(path,'AGENTS.md'),'# 制作工作区\n');
+  }
   const token=randomBytes(32).toString('hex'),clients=[],services=[];
   const ownerRoot=join(owner,'data'),unused=join(work,'must-not-be-used-studio-home');
   const clicks=async()=>{
@@ -83,7 +87,7 @@ async function makeEnv(t){
     },
     async workbench(endpoint){
       const child=await startProcess(workbenchEntry,work,{...minimalEnv(work),
-        STUDIO_HOME:unused,STUDIO_CONFIG:join(work,'absent.json'),STUDIO_WORKBENCH_PROJECTS_ROOT:projects,
+        STUDIO_HOME:unused,STUDIO_CONFIG:join(work,'absent.json'),STUDIO_WORKBENCH_PROJECTS_ROOT:projects,STUDIO_WORKBENCH_WORKSPACES_ROOT:collection,
         STUDIO_WORKBENCH_WRITE:'1',STUDIO_WORKBENCH_PORT:'0',STUDIO_MCP_URL:endpoint,STUDIO_MCP_TOKEN:token},
         /制作工作台素材服务已启动：(http:\/\/127\.0\.0\.1:\d+)/);
       services.push(child);return child;
@@ -114,9 +118,11 @@ async function finalJob(client,id,state){
   assert.equal(value.status,state,JSON.stringify(value));
   return value;
 }
-function http(origin){
+function http(origin, workspace='science'){
   return async(path,{method='GET',body,status=200,headers={}}={})=>{
-    const res=await fetch(origin+path,{method,redirect:'error',signal:AbortSignal.timeout(10000),
+    const url=new URL(path,origin);
+    if(workspace && url.pathname!=='/api/workspaces')url.searchParams.set('workspace',workspace);
+    const res=await fetch(url,{method,redirect:'error',signal:AbortSignal.timeout(10000),
       headers:{origin,...(body!==undefined?{'content-type':'application/json'}:{}),...headers},
       body:body===undefined?undefined:Buffer.isBuffer(body)?body:JSON.stringify(body)});
     if(![].concat(status).includes(res.status))assert.fail(method+' '+path+': '+res.status+' '+await res.text());
@@ -161,6 +167,9 @@ test('independent Workbench stages a real reference, recovers an original receip
   let client=await f.connect(owner.url);
   const id='第01期-隔离验收',path='/api/projects/'+encodeURIComponent(id);
   const src=picture();
+  const travelRequest=http(wb.url,'travel');
+  assert.deepEqual((await json(request('/api/workspaces'))).workspaces.map(x=>x.id).sort(),['science','travel']);
+  await travelRequest('/api/projects',{method:'POST',body:{number:1,name:'隔离验收'},status:201});
   await request('/api/projects',{method:'POST',body:{number:1,name:'隔离验收'},status:201});
   await request(path+'/assets/import?name=reference.png',{method:'POST',body:src,
     headers:{'content-type':'application/octet-stream'},status:[200,201]});
@@ -176,6 +185,8 @@ test('independent Workbench stages a real reference, recovers an original receip
   const before=await json(request(first));
   const ref=before.referenceOptions.find(a=>a.name==='reference.png');
   assert.ok(ref);
+  assert.equal((await json(travelRequest(path+'/assets'))).assets.length,0);
+  await travelRequest('/media/'+ref.id,{status:404});
   const settings={prompt:'测试静态画面',referenceIds:[ref.id]};
   const preview=(await json(request(first,{method:'POST',body:{action:'preview',settings}}))).preview;
   assert.ok(preview,JSON.stringify(before));assert.equal(preview.references.length,1);
@@ -184,6 +195,9 @@ test('independent Workbench stages a real reference, recovers an original receip
   const submitted=await Promise.all([request(first,{method:'POST',body:submit}),request(first,{method:'POST',body:submit})]);
   assert.equal(submitted.length,2);
   const done=await finalJob(client,preview.requestId,'complete');
+  assert.equal((await f.clicks()).length,1);
+  await travelRequest('/api/tasks/'+preview.requestId,{status:404});
+  await travelRequest('/api/tasks/'+preview.requestId+'/actions',{method:'POST',body:{action:'job_retry_download',confirmed:true},status:404});
   assert.equal((await f.clicks()).length,1);
   assert.ok((await f.clicks())[0].names.includes(sha(src)+'.png'),'staging did not preserve reference digest');
   const previousDraft=await draft();
