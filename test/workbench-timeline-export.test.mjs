@@ -138,10 +138,12 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
     const drift = Math.max(...mean.map((v, i) => Math.abs(v - target[i])));
     assert.ok(drift < 45, `${label}：${second}s 帧应为 ${expected}，实测 RGB ${mean.map(v => Math.round(v)).join(',')}（偏差 ${Math.round(drift)}）`);
   };
-  assertColor(3.9, 'red', 'cut1-before');
-  assertColor(4.1, 'green', 'cut1-after');
-  assertColor(7.9, 'green', 'cut2-before');
-  assertColor(8.1, 'blue', 'cut2-after');
+  const [numerator, denominator] = report.fps.split('/').map(Number);
+  assert.equal(numerator / denominator, 24, 'preview 应以 24 fps 导出');
+  assertColor(4 - 1/24, 'red', 'cut1-before');
+  assertColor(4, 'green', 'cut1-after');
+  assertColor(8 - 1/24, 'green', 'cut2-before');
+  assertColor(8, 'blue', 'cut2-after');
   assertColor(9.5, 'blue', 'tail');
 
   // ── 3 · 成片字幕：film.srt 与烧录帧 ──
@@ -237,7 +239,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   assert.equal(midBoth[1]?.muted, false, '浏览器配乐未静音');
   assert.equal(tailVoice?.paused, false, '浏览器第 9 秒配音应仍在播');
   assert.equal(tailBgm?.paused, true, '浏览器第 9 秒配乐应已停');
-  console.log(`[5B 误差记录] 成片切点 frame 级精确于 4.00/8.00s；浏览器切点实测 s1→s2=${cut1.toFixed(2)}s（偏差 ${(cut1 - 4).toFixed(2)}s）、s2→s3=${cut2.toFixed(2)}s（偏差 ${(cut2 - 8).toFixed(2)}s）、字幕隐去=${captionGone.toFixed(2)}s（偏差 ${(captionGone - 7).toFixed(2)}s）；成片频带响度 440Hz：mid ${voiceMid.toFixed(1)}dB / tail ${voiceTail.toFixed(1)}dB，880Hz：mid ${bgmMid.toFixed(1)}dB / tail ${bgmTail.toFixed(1)}dB`);
+  console.log(`[5B 误差记录] 成片已核对 4/8 秒切点及前一帧，浏览器时间码精度为 0.1 秒，实测 s1→s2=${cut1.toFixed(2)}s（偏差 ${(cut1 - 4).toFixed(2)}s）、s2→s3=${cut2.toFixed(2)}s（偏差 ${(cut2 - 8).toFixed(2)}s）、字幕隐去=${captionGone.toFixed(2)}s（偏差 ${(captionGone - 7).toFixed(2)}s）；成片频带响度 440Hz：mid ${voiceMid.toFixed(1)}dB / tail ${voiceTail.toFixed(1)}dB，880Hz：mid ${bgmMid.toFixed(1)}dB / tail ${bgmTail.toFixed(1)}dB`);
   console.log('[5B 未覆盖项] 未做人耳真实听音与真实扬声器验证；Safari 音频策略、真实设备弱网缓冲下的音画同步未测；成片字幕按白像素出现/消失自动判定，未逐字比对排版。');
 
   // ── 6 · 浏览器静音不落盘：导出物与工程一字不变 ──
