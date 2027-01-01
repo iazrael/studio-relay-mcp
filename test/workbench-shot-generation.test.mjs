@@ -559,6 +559,58 @@ test('外部改版后撤回被阻止，不用旧历史覆盖新镜头，当前�
   assert.deepEqual(state.applied.map(entry => entry.candidateId), [c1.candidateId]);
 });
 
+test('撤回 B 恢复 A 跨版本被阻止：current/applied/withdrawn 不变，两候选保留', async () => {
+  const f = fixture();
+  await f.generate({ inputs: { prompt: '推近' } }, ['gen-a']); // A 基于 v1
+  const [a] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: a.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  f.shots['shot-01'].prompt = '外部新改的提示词'; // 外部改版 v1 → v2
+  await f.generate({ inputs: { duration: 8 } }, ['gen-b']); // B 基于 v2
+  const [, b] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: b.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  // 撤回 B 会恢复 v1 的 A：被撤回项是 v2，但恢复目标已跨版本
+  await failsWith(f.gen.withdraw({ projectId: 'ep10', shotId: 'shot-01',
+    baseVersion: shotVersion(f.shot()), confirmed: true }), 'STALE');
+  const state = f.gen.adoption('ep10', 'shot-01');
+  assert.equal(state.current.candidateId, b.candidateId);
+  assert.equal(state.current.content.prompt, '外部新改的提示词');
+  assert.deepEqual(state.applied.map(entry => entry.candidateId), [a.candidateId, b.candidateId]);
+  assert.deepEqual(state.withdrawn, []);
+  assert.equal(f.gen.candidates('ep10', 'shot-01').length, 2);
+});
+
+test('v2 链上撤回 C 可恢复 v2 的 B，继续撤回 B（恢复 v1 的 A）被阻止', async () => {
+  const f = fixture();
+  await f.generate({ inputs: { prompt: '推近' } }, ['gen-a']); // A 基于 v1
+  const [a] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: a.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  f.shots['shot-01'].prompt = '外部新改的提示词'; // 外部改版 v1 → v2
+  await f.generate({ inputs: { duration: 8 } }, ['gen-b']); // B 基于 v2
+  await f.generate({ inputs: { narration: '新旁白' } }, ['gen-c']); // C 基于 v2
+  const [, b, c] = f.gen.candidates('ep10', 'shot-01');
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: b.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  await f.gen.adopt({ projectId: 'ep10', shotId: 'shot-01', candidateId: c.candidateId,
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  // 撤回 C：恢复目标 B 是 v2，允许
+  const w1 = await f.gen.withdraw({ projectId: 'ep10', shotId: 'shot-01',
+    baseVersion: shotVersion(f.shot()), confirmed: true });
+  assert.equal(w1.withdrawn.candidateId, c.candidateId);
+  assert.equal(w1.current.candidateId, b.candidateId);
+  assert.equal(w1.current.candidateBaseVersion, shotVersion(f.shot()));
+  // 继续撤回 B：恢复目标 A 是 v1，阻止
+  await failsWith(f.gen.withdraw({ projectId: 'ep10', shotId: 'shot-01',
+    baseVersion: shotVersion(f.shot()), confirmed: true }), 'STALE');
+  const state = f.gen.adoption('ep10', 'shot-01');
+  assert.equal(state.current.candidateId, b.candidateId);
+  assert.deepEqual(state.applied.map(entry => entry.candidateId), [a.candidateId, b.candidateId]);
+  assert.deepEqual(state.withdrawn.map(entry => entry.candidateId), [c.candidateId]);
+  assert.equal(f.gen.candidates('ep10', 'shot-01').length, 3);
+});
+
 test('adopt 在途篡改请求对象不影响已验证参数', async () => {
   const f = fixture();
   await f.generate({}, ['gen-a']);

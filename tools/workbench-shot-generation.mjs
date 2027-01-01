@@ -15,8 +15,8 @@
 //   count），候选一经追加不改不删；采用前不改变当前镜头。
 // - 采用必须显式确认并重查版本与锁，且候选生成时的基线版本必须等于镜头当前版本
 //   （旧候选可看不可采用）；采用后可逐条撤回（LIFO），撤回也重查锁与版本（锁定镜头
-//   禁止改写），并要求当前采用条目仍基于镜头当前版本——外部改版后撤回一律阻止，
-//   不用旧历史覆盖新镜头；撤回后两版（撤回前/恢复后）都保留可看。
+//   禁止改写），并要求被撤回条目与即将恢复的上一条都仍基于镜头当前版本——外部改版
+//   后撤回一律阻止，不用旧历史覆盖新镜头；撤回后两版（撤回前/恢复后）都保留可看。
 // - adopt/withdraw 在首个 await 前固定已验证的目标参数，在途改写请求对象不影响
 //   锁/版本与候选判定。
 // - 执行者契约：submit({orderId, projectId, shotId, model, count, content}) 登记原单
@@ -414,6 +414,12 @@ export function createShotGeneration({ executor, readShot, now = Date.now } = {}
       // 采用后镜头被外部改版：撤回会恢复旧基线内容，覆盖新镜头，明确阻止。
       fail('STALE', '当前采用记录基于旧版本，镜头已被外部改版；撤回会用旧历史覆盖新镜头，已阻止，请刷新后人工核对。',
         { currentVersion: shot.version, adoptedBaseVersion: withdrawn.candidateBaseVersion });
+    }
+    // 恢复目标同样必须在当前版本上：跨版本恢复（如回到改版前的旧候选）同样覆盖新镜头。
+    const restoreTarget = state.applied.length > 1 ? state.applied[state.applied.length - 2] : null;
+    if (restoreTarget && restoreTarget.candidateBaseVersion !== shot.version) {
+      fail('STALE', '撤回将恢复的上一条采用记录基于旧版本，恢复会覆盖当前镜头，已阻止；旧候选保留可看，请刷新后人工核对。',
+        { currentVersion: shot.version, restoreBaseVersion: restoreTarget.candidateBaseVersion });
     }
     state.applied = state.applied.slice(0, -1);
     state.withdrawn.push(Object.freeze({ ...withdrawn, withdrawnAt: now() }));
