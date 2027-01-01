@@ -266,3 +266,27 @@ test('new generation/import operations reject origin, unexpected fields and unkn
   assert.equal((await fetch(f.api(id)+'/assets/import?name='+encodeURIComponent('花'.repeat(130)+'.mp4'),{method:'POST',headers:h,body:'bytes'})).status,400);
   assert.equal((await fetch(f.api('第99期-缺失')+'/assets/import?name=x.mp4',{method:'POST',headers:h,body:'bytes'})).status,404);
 });
+
+test('shutdown waits accepted background start even after client disconnect before closing render manager',async t=>{
+  const entered=Promise.withResolvers(),released=Promise.withResolvers();
+  const transitions=[];
+  const f=await fixture(t,{renderJobs:renderManager({
+    async start(){transitions.push('start');entered.resolve();await released.promise;transitions.push('accepted');return {id:renderId,revision:1,preset:'standard',status:'running'};},
+    async close(){transitions.push('manager closed');}
+  })});
+  await f.save();const abort=new AbortController();
+  const first=fetch(f.api(id)+'/renders',{method:'POST',headers:f.headers,body:JSON.stringify(renderInput),signal:abort.signal});
+  try{
+    await entered.promise;abort.abort();await assert.rejects(first,{name:'AbortError'});
+    const closing=f.app.close();await new Promise(r=>setTimeout(r,20));assert.deepEqual(transitions,['start']);
+    released.resolve();await closing;assert.deepEqual(transitions,['start','accepted','manager closed']);
+  } finally {released.resolve();await first.catch(()=>{});}
+});
+test('render history drops unsafe receipts and sanitizes internal error text without losing cancelled status',async t=>{
+  let job={id:renderId,revision:1,preset:'standard',status:'completed',stage:'done',result:{revision:1,directory:'制作/renders/r-test',file:'制作/renders/r-test/film.mp4',duration:1,shots:1,captions:0}};
+  const f=await fixture(t,{renderJobs:renderManager({get:()=>job})});
+  const r=f.api(id)+'/renders/'+renderId;
+  const missing=await(await fetch(r)).json();assert.equal(missing.status,'failed');assert.equal(missing.result,undefined);assert.equal(missing.error.code,'LOCAL_RENDER_OUTPUT_MISSING');
+  job={...job,result:undefined,status:'cancelled',error:{code:'LOCAL_RENDER_CANCELLED',message:'/Users/private/forbidden'}};
+  const cancelled=await(await fetch(r)).json();assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.error.code,'LOCAL_RENDER_CANCELLED');assert.doesNotMatch(cancelled.error.message,/private/);
+});
