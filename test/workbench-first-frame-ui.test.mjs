@@ -68,7 +68,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   const plan=page.locator('#planning-dialog');await plan.getByText('粘贴多行剧本',{exact:true}).click();
   await plan.locator('#planning-text').fill('4｜旁白｜保存的视频提示词');await btn(plan,'读取到分镜').click();await btn(plan,'预览分镜').click();await btn(plan,'加入草稿').click();
   await page.locator('#save').click();await page.waitForFunction(()=>document.body.textContent.includes('已落盘版本 1'));assert.equal(putCount,1);
-  await btn(page,'准备画面').click();await dialog.waitFor();
+  await btn(page,'准备画面').click();await dialog.waitFor();assert.equal(await page.locator('.sb-list').isVisible(),false);
   await btn(dialog,'生成首帧').click();await dialog.getByLabel('首帧图像描述').fill('首帧独立描述');
   await dialog.getByText('参考图（可选）',{exact:true}).click();
   await btn(dialog,'reference.jpg').click();
@@ -103,6 +103,6 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   await btn(dialog,'再生成一张').click();assert.equal(await dialog.getByLabel('首帧图像描述').inputValue(),'保存的视频提示词');
   await dialog.getByLabel('首帧图像描述').fill('已有画面时另做首帧');await btn(dialog,'核对生成').click();await btn(dialog,'确认生成一次').waitFor();
   assert.equal((await json(draft)).draft.shots[0].source,'assets/collected.jpg');assert.equal(submits,1);
-  attached=false;await btn(dialog,'刷新原任务').click();await dialog.getByText('未连接生成队列',{exact:true}).waitFor();assert.equal(await btn(dialog,'确认生成一次').count(),0);
+  attached=false;await btn(dialog,'刷新原任务').click();await btn(dialog,'再生成一张').waitFor();assert.equal(await btn(dialog,'确认生成一次').count(),0);await btn(dialog,'再生成一张').click();await dialog.getByText('未连接生成队列',{exact:true}).waitFor();
   assert.deepEqual(await readFile(join(dir,'project.json')),original);
 });

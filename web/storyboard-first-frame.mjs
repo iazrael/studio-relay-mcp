@@ -37,7 +37,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
   host.append(statusLine,switchEdit,records,form,proposal);
   function note(){
     const why=!canGenerate()?reason():'';
-    statusLine.textContent=[why,status,data?.reason].filter((value,index,all)=>value&&all.indexOf(value)===index).join(' · ');
+    statusLine.textContent=[why,status,editing?data?.reason:null].filter((value,index,all)=>value&&all.indexOf(value)===index).join(' · ');
     refresh.disabled=busy;host.setAttribute('aria-busy',String(busy));
   }
   function paintFields(){
@@ -145,7 +145,7 @@ export function createFirstFramePanel(host,{shot,projectId,revision,api,canGener
     }
     // Latest record above historical candidates; status/history belongs to this
     // shot and is never inferred from a filename or another shot's result.
-    for(const row of [...rows].reverse()){
+    for(const row of rows){
       const card=el('article','first-frame-record');card.dataset.requestId=row.requestId;
       const historical=!row.current||row.revision!==revision;
       const heading=el('div','first-frame-record-head');

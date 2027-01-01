@@ -800,7 +800,7 @@ body.sb-page .topbar__note { margin-left: auto; }
  #compact-progress[data-critical=true]{color:var(--orange);background:var(--orange-fill)}
  .sb-list:has(#prepare-next:not([hidden])) .sb-list__head #compact-progress:not([data-critical=true]){display:none}
  .sb-list:has(#compact-progress[data-critical=true]) .sb-prepare-next{display:none}
- .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);gap:0}
+ body[data-view="list"] .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);grid-template-rows:44px minmax(0,1fr);gap:0}
  .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-list__head{grid-row:1;grid-column:1}
  .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-prepare-next{grid-row:1;grid-column:2;padding:0 6px 0 0}
  .sb-list:has(#prepare-next:not([hidden])):not(:has(#compact-progress[data-critical=true])) .sb-shots{grid-row:2;grid-column:1/-1}
