@@ -1,8 +1,7 @@
 // 制作工作台 · 素材服务（第一批 A）+ 任务中心（第二批 · 只读）。
 // 契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets、
 // GET|HEAD /media/:id（单段 Range），错误一律非 2xx + {error:中文}。
-// 任务中心：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，只读自 .studio/relay.sqlite
-// （SQLite readOnly 打开，绝不实例化会写库的 Store，不启动 MCP/Chrome）。
+// 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
 import {createPreviewCache, previewKey} from './workbench-preview.mjs';
@@ -10,11 +9,11 @@ import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs'
 import { networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
-import { constants, createReadStream, readFileSync, statSync } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import {createMcpClient,McpOffline,getJob} from './mcp-client.mjs';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
 import { workbenchSettings } from './workbench-cloudcli-check.mjs';
@@ -162,10 +161,7 @@ async function listProjects(rootReal) {
 }
 
 // ── 任务中心（第二批 · 只读）────────────────────────────
-// 数据只读自 <repo>/.studio/relay.sqlite（与生成服务共用，SQLite readOnly 打开）。
-// 输出统一脱敏：执行内部（browserResult/recoveryFile/capacity/pending）不外泄，
-// 长文本截断并标注，实例号只给 sha256 前 12 位（与 MCP tabDiagnostics 同口径）。
-const TASK_DB_DEFAULT = join(REPO_ROOT, '.studio', 'relay.sqlite');
+// Browser-facing presentation is kept separate from authenticated MCP receipts.
 const PRIVATE_RESULT_KEYS = new Set(['browserResult', 'recoveryFile', 'capacity', 'pending']);
 const TEXT_LIMIT = 600;
 const ERROR_LIMIT = 400;
@@ -179,16 +175,10 @@ const RECOVERY_LABELS = {
   resume: '已挂起', active: '进行中', done: '已完成',
 };
 
-class TaskDbError extends Error {
-  constructor(message) { super(message); this.name = 'TaskDbError'; }
-}
-
 const truncate = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}…（已截断）` : text);
 const parseJson = text => {
   try { return JSON.parse(text); } catch { return null; }
 };
-const hashInstance = epoch => createHash('sha256').update(epoch).digest('hex').slice(0, 12);
-
 // 递归脱敏：丢弃私有执行内部键，长字符串截断并标注，数组最多保留 20 项。
 function redactValue(value, depth = 0) {
   if (typeof value === 'string') return value.length > TEXT_LIMIT ? truncate(value, TEXT_LIMIT) : value;
@@ -203,185 +193,20 @@ function redactValue(value, depth = 0) {
   return out;
 }
 
-// 与队列 view() 的 canRetry 同口径：uncertain 任务是否已有“已确认产物”凭证可补下载。
-// flow_video 有凭证即可（不要求 clip_id）；flow_image / flow_trim 须 proof.kind 同类
-// 且带产物编号（src/queue.mjs exactFlowArtifact）。
-function hasDownloadProof(kind, result) {
-  const proof = result?.browserResult;
-  if (!proof) return false;
-  if (!kind.startsWith('flow_')) return true;
-  if (kind === 'flow_video') return true;
-  return proof.kind === kind
-    && (kind === 'flow_image' ? Boolean(proof.image_id) : Boolean(proof.scene_id && proof.revision));
+function taskListItem(row){
+  const {id,kind,state,recovery,created,downloadRetryable=false,error}=row;
+  return {id,kind,state,recovery,created,downloadRetryable,kindLabel:KIND_LABELS[kind]??kind,
+    recoveryLabel:RECOVERY_LABELS[recovery],error:error?truncate(error,LIST_ERROR_LIMIT):null};
 }
-
-// 状态 → 恢复分类。语义与 src/queue.mjs 的 view()/pump()/submit() 一致：
-// held 靠原工具原编号同参重提恢复（重启不会自动恢复），download_queued 属进行中，
-// download_held / held 可能因标签页容量挂起（result.capacity 为阻塞任务编号）。
-function recoveryOf(kind, state, result) {
-  const capacity = Array.isArray(result?.capacity) && result.capacity.length ? result.capacity : null;
-  switch (state) {
-    case 'complete':
-      return { class: 'done' };
-    case 'uncertain': {
-      const downloadRetryable = hasDownloadProof(kind, result);
-      return {
-        class: 'review', downloadRetryable,
-        hint: downloadRetryable
-          ? '网页产物已有确认凭证，可用 MCP 的 job_retry_download 只补下载，不要重新生成。'
-          : '结果未知：不要用同一编号重发。请用 MCP 的 job_status 核对原号，或在原网页人工确认后再决定补下载或换新编号重提。',
-      };
-    }
-    case 'download_held':
-      return {
-        class: 'download', blockingRequestIds: capacity,
-        hint: capacity
-          ? '下载因标签页容量不足挂起。请等阻塞任务完成、容量空出，再用 MCP 的 job_retry_download 只补下载，不会重新生成。'
-          : '产物已确认、下载未完成。可用 MCP 的 job_retry_download 只补下载，不会重新生成。',
-      };
-    case 'download_queued':
-      // next() 会拾取补下载队列，属进行中，不要引导再次补下载。
-      return { class: 'active', hint: '补下载已排队，正在执行，无需重复操作。' };
-    case 'blocked':
-      return {
-        class: 'resubmit',
-        hint: '中断发生在点击提交之前，本单未提交。请人工检查平台与页面状态后，用新的请求编号重新提交。',
-      };
-    case 'held':
-      return {
-        class: 'resume', blockingRequestIds: capacity,
-        hint: capacity
-          ? '任务因标签页容量不足挂起，服务重启不会自动恢复。请等阻塞任务完成、容量空出后，再用原工具、原编号和相同参数重新提交。'
-          : '任务排队时被挂起，服务重启不会自动恢复。请先处理挂起原因（见下方错误信息，例如先恢复同一会话中更早的任务），再用原工具、原编号和相同参数重新提交。',
-      };
-    default:
-      return { class: 'active' };
-  }
-}
-
-function taskListItem(job, recovery) {
-  return {
-    id: job.id,
-    kind: job.kind,
-    kindLabel: KIND_LABELS[job.kind] ?? job.kind,
-    state: job.state,
-    recovery: recovery.class,
-    recoveryLabel: RECOVERY_LABELS[recovery.class],
-    downloadRetryable: recovery.downloadRetryable === true,
-    created: job.created,
-    error: job.error ? truncate(job.error, LIST_ERROR_LIMIT) : null,
-  };
-}
-
-// 来源与时效：库文件位置、最后写入时间、WAL 未合并字节、生成服务是否在运行。
-function readTaskMeta(dbPath) {
-  const meta = {
-    source: relative(REPO_ROOT, dbPath),
-    readAt: new Date().toISOString(),
-    serviceRunning: false,
-    servicePid: null,
-  };
-  try { meta.dbModified = statSync(dbPath).mtime.toISOString(); } catch { /* 缺库时由调用方报错 */ }
-  try { meta.walBytes = statSync(`${dbPath}-wal`).size; } catch { meta.walBytes = 0; }
-  try {
-    const pid = Number(readFileSync(join(dirname(dbPath), 'server.lock'), 'utf8').trim());
-    if (Number.isSafeInteger(pid) && pid > 0) {
-      try { process.kill(pid, 0); meta.serviceRunning = true; } catch (err) { if (err.code === 'EPERM') meta.serviceRunning = true; }
-      if (meta.serviceRunning) meta.servicePid = pid;
-    }
-  } catch { /* 无锁文件即服务未运行 */ }
-  return meta;
-}
-
-function openTaskDb(dbPath) {
-  let missing = false;
-  try { statSync(dbPath); }
-  catch (err) {
-    if (err.code !== 'ENOENT') throw err;
-    missing = true;
-  }
-  if (missing) {
-    throw new TaskDbError(`任务库不存在（${relative(REPO_ROOT, dbPath)}）：还没运行过生成服务，没有可展示的任务。`);
-  }
-  try { return new DatabaseSync(dbPath, { readOnly: true }); }
-  catch {
-    throw new TaskDbError(`任务库暂时无法只读打开（${relative(REPO_ROOT, dbPath)}）：可能正被生成服务占用，稍后刷新重试。`);
-  }
-}
-
-function listTasks(db, query) {
-  const rows = db.prepare('SELECT id, kind, state, result, error, created FROM jobs ORDER BY created DESC, rowid DESC').all()
-    .map(row => {
-      const recovery = recoveryOf(row.kind, row.state, parseJson(row.result));
-      return { row, recovery };
-    });
-  const counts = {};
-  const classCounts = {};
-  for (const { row, recovery } of rows) {
-    counts[row.state] = (counts[row.state] ?? 0) + 1;
-    classCounts[recovery.class] = (classCounts[recovery.class] ?? 0) + 1;
-  }
-  let filtered = rows;
-  const stateFilter = query.get('state');
-  if (stateFilter) filtered = filtered.filter(({ row }) => row.state === stateFilter);
-  const classFilter = query.get('class');
-  if (classFilter) filtered = filtered.filter(({ recovery }) => recovery.class === classFilter);
-  // 编号子串搜索在服务端做：截断（total 超过 limit）时前端本地过滤会丢截断外的任务。
-  const q = (query.get('q') ?? '').trim().toLowerCase();
-  if (q) filtered = filtered.filter(({ row }) => row.id.toLowerCase().includes(q));
-  const limitParam = Number(query.get('limit'));
-  const limit = Number.isInteger(limitParam) && limitParam > 0 ? Math.min(limitParam, 2000) : 1000;
-  // 分页 offset：在当前筛选结果内截取，total 不变；非法值按从头开始。
-  const offsetParam = Number(query.get('offset'));
-  const offset = Number.isInteger(offsetParam) && offsetParam > 0 ? Math.min(offsetParam, filtered.length) : 0;
-  return {
-    total: filtered.length,
-    counts,
-    classCounts,
-    truncated: filtered.length > offset + limit,
-    tasks: filtered.slice(offset, offset + limit).map(({ row, recovery }) => taskListItem(row, recovery)),
-  };
-}
-
-function taskDetail(db, id) {
-  const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(id);
-  if (!job) return null;
-  const result = parseJson(job.result);
-  const recovery = recoveryOf(job.kind, job.state, result);
-  const plan = parseJson(job.plan) ?? {};
-  const slots = db.prepare(
-    `SELECT t.epoch, t.kind, t.slot, t.phase, t.active, t.reason,
-       (SELECT state FROM jobs WHERE id=t.job_id) AS jobState
-     FROM studio_tabs t WHERE t.job_id=? ORDER BY t.kind, t.slot`,
-  ).all(id).map(tab => ({
-    instance: hashInstance(tab.epoch),
-    tool: tab.kind,
-    slot: tab.slot,
-    phase: tab.phase,
-    active: Boolean(tab.active),
-    jobState: tab.jobState ?? null,
-    reason: tab.reason ?? null,
-  }));
-  return {
-    ...taskListItem(job, recovery),
-    recoveryHint: recovery.hint ?? null,
-    ...(recovery.blockingRequestIds ? { blockingRequestIds: redactValue(recovery.blockingRequestIds) } : {}),
-    plan: {
-      modelId: plan.modelId ?? null,
-      thinkingLevel: plan.thinkingLevel ?? null,
-      timeoutMs: plan.timeoutMs ?? null,
-      downloadTimeoutMs: plan.downloadTimeoutMs ?? null,
-      temporaryChat: plan.temporaryChat === true,
-      sessionKey: plan.sessionKey ?? null,
-      options: redactValue(plan.options ?? {}),
-    },
-    args: redactValue(parseJson(job.args) ?? {}),
-    result: job.state === 'complete' ? redactValue(result ?? {}) : null,
-    error: job.error ? truncate(job.error, ERROR_LIMIT) : null,
-    slots,
-    actions: [],
-    media: [],
-  };
+function publicTask(row){
+  const p=row.plan??{};
+  return {...taskListItem(row),recoveryHint:row.recoveryHint??null,
+    ...(row.blockingRequestIds?{blockingRequestIds:redactValue(row.blockingRequestIds)}:{}),
+    plan:{modelId:p.modelId??null,thinkingLevel:p.thinkingLevel??null,timeoutMs:p.timeoutMs??null,
+      downloadTimeoutMs:p.downloadTimeoutMs??null,temporaryChat:p.temporaryChat===true,
+      sessionKey:p.sessionKey??null,options:redactValue(p.options??{})},
+    args:redactValue(row.args??{}),result:row.state==='complete'?redactValue(row.result??{}):null,
+    error:row.error?truncate(row.error,ERROR_LIMIT):null,slots:row.slots??[],actions:row.actions??[],media:[]};
 }
 
 // 只为大小相符的候选文件计算指纹。缓存限本次服务，文件替换后重新计算。
@@ -397,120 +222,38 @@ async function digestFile(path, info, cache) {
   return digest;
 }
 
-async function mediaLinks(db, ctx, rootReal, projects, taskId) {
-  const links = new Map(), byPath = new Map(), bySize = new Map();
-  for (const project of projects) for (const asset of project.assets) {
-    const file = join(rootReal, project.id, asset.path);
-    byPath.set(file, asset);
-    byPath.set(join(ctx.root, project.id, asset.path), asset);
-    if (!bySize.has(asset.bytes)) bySize.set(asset.bytes, []);
-    bySize.get(asset.bytes).push({ file, asset });
+async function mediaLinks(ctx, rootReal, projects, request_id) {
+  const bySize=new Map(),links=new Map();
+  for(const project of projects)for(const asset of project.assets){
+    if(!bySize.has(asset.bytes))bySize.set(asset.bytes,[]);
+    bySize.get(asset.bytes).push({file:join(rootReal,project.id,asset.path),asset});
   }
-  const jobs = db.prepare('SELECT id, state, args, result FROM jobs').all();
-  const byId = new Map(jobs.map(job => [job.id, job]));
-  const inputDir = join(dirname(ctx.dbPath), 'inputs');
-  const outputDir = join(dirname(ctx.dbPath), 'outputs');
-  const link = (id, asset, role) => {
-    const list = links.get(asset.id) ?? [];
-    if (!list.some(item => item.id === id && item.role === role)) list.push({ id, role, asset });
-    links.set(asset.id, list);
-  };
-  async function add(id, path, role, record) {
-    if (typeof path !== 'string' || !path.startsWith('/')) return;
-    const direct = byPath.get(resolve(path));
-    if (direct) return link(id, direct, role);
-    const dir = record ? outputDir : inputDir;
-    if (dirname(path) !== dir) return;
-    try {
-      let size = record?.bytes, digest = record?.sha256;
-      if (size && !bySize.has(size)) return;
-      if (!size || !/^[a-f0-9]{64}$/.test(digest ?? '')) {
-        if (!(await lstat(dir)).isDirectory()) return;
-        const info = await lstat(path);
-        if (!info.isFile() || (size && info.size !== size)) return;
-        size = info.size;
-        if (!size || !bySize.has(size)) return;
-        digest = await digestFile(path, info, ctx.digests);
+  const sizes=[...bySize.keys()].filter(n=>Number.isSafeInteger(n)&&n>0);
+  for(let i=0;i<sizes.length;i+=128){
+    const reply=await ctx.mcp.call('job_media',{...(request_id?{request_id}:{}),sizes:sizes.slice(i,i+128)});
+    for(const x of reply.links){
+      if((request_id&&request_id!==x.request_id)||!['reference','result'].includes(x.role)||!bySize.has(x.bytes))continue;
+      for(const {file,asset} of bySize.get(x.bytes)){
+        try{
+          const info=await lstat(file);
+          if(!info.isFile()||info.size!==x.bytes||await digestFile(file,info,ctx.digests)!==x.sha256)continue;
+          const list=links.get(asset.id)??[];links.set(asset.id,list);
+          if(!list.some(v=>v.id===x.request_id&&v.role===x.role))list.push({id:x.request_id,role:x.role,asset});
+        }catch(e){if(e.code!=='ENOENT')throw e;}
       }
-      for (const { file, asset } of bySize.get(size)) {
-        const info = await lstat(file);
-        if (info.isFile() && info.size === size && await digestFile(file, info, ctx.digests) === digest) link(id, asset, role);
-      }
-    } catch (err) {
-      if (err.code !== 'ENOENT') console.warn('素材指纹核对失败', err.code);
-    }
-  }
-  const output = job => job?.state === 'complete' ? parseJson(job.result) : null;
-  for (const job of jobs) {
-    if (taskId && job.id !== taskId) continue;
-    const result = output(job);
-    await add(job.id, result?.path, 'result', result);
-    const args = parseJson(job.args);
-    if (!args || typeof args !== 'object') continue;
-    const refs = Array.isArray(args.references) ? args.references : [];
-    for (const name of [...refs, args.start_frame, args.end_frame]) {
-      if (typeof name === 'string' && name && !name.startsWith('.') && !/[\\/\0]/.test(name)) await add(job.id, join(inputDir, name), 'reference');
-    }
-    if (Array.isArray(args.reference_jobs)) for (const id of args.reference_jobs) {
-      const ref = output(byId.get(id));
-      await add(job.id, ref?.path, 'reference', ref);
     }
   }
   return links;
 }
-
-async function taskMedia(ctx, db, id) {
-  const job = db.prepare('SELECT state, args, result FROM jobs WHERE id=?').get(id);
-  const args = parseJson(job?.args);
-  const hasRefs = args && (args.start_frame || args.end_frame || args.references?.length || args.reference_jobs?.length);
-  if (!(job?.state === 'complete' && parseJson(job.result)?.path) && !hasRefs) return [];
+async function taskMedia(ctx,row){
+  const a=row.args??{};
+  if(!(row.state==='complete'&&row.result?.sha256)&&!a.start_frame&&!a.end_frame&&!a.references?.length&&!a.reference_jobs?.length)return [];
   let rootReal;
-  try { rootReal = await openRoot(ctx.root); }
-  catch (err) { if (err instanceof DriveOfflineError) return []; throw err; }
-  const projects = [];
-  for (const project of await listProjects(rootReal)) projects.push({ id: project.id, assets: await scanAssets(rootReal, project.id) });
-  const links = await mediaLinks(db, ctx, rootReal, projects, id);
-  return [...links.values()].flat().filter(link => link.id === id).map(({ asset, role }) => ({ ...asset, role }));
-}
-
-// 只读镜像 tabDiagnostics：绑定槽位 + 挂起原因，理由口径与 Store.tabHold 一致（不含释放动作分支）。
-function slotViews(db) {
-  const getJob = db.prepare('SELECT state, result FROM jobs WHERE id=?');
-  const queuedDep = db.prepare(`SELECT id FROM jobs WHERE kind=? AND json_extract(plan,'$.sessionKey')=?
-    AND state IN ('queued','held','preparing','submitted','uncertain','download_queued','download_held') LIMIT 1`);
-  const hasLegacyTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_tab_holds'").get();
-  const legacy = hasLegacyTable
-    ? db.prepare(`SELECT id, kind FROM jobs
-        WHERE kind IN ('draw','tts','lyria','discuss') AND state IN ('uncertain','download_held','download_queued','submitted')
-        AND (id IN (SELECT id FROM legacy_tab_holds) OR (json_extract(result,'$.browserResult') IS NOT NULL
-          AND json_extract(result,'$.browserResult.epoch') IS NULL))`).all()
-        .map(row => ({ request_id: row.id, tool: row.kind, reason: '升级前未决任务，请在原独立 Chrome 人工核对' }))
-    : [];
-  const slots = db.prepare('SELECT * FROM studio_tabs ORDER BY epoch, kind, slot').all().map(row => {
-    const job = getJob.get(row.job_id);
-    let reason;
-    if (row.phase !== 'bound') reason = row.reason ?? '等待核实标签页';
-    else if (job?.state !== 'complete') reason = '原任务未完成，请核对原编号或补下载';
-    else {
-      const proof = parseJson(job.result ?? '{}')?.browserResult;
-      if (!proof) reason = '缺少原网页凭证';
-      else if (proof.optionSnapshot?.unreadable?.length) reason = `无法只读核对选项 ${proof.optionSnapshot.unreadable.join(', ')}，请在原窗口保存并手动结束会话`;
-      else if (!proof.resumable && row.session_key.startsWith(`${row.kind}:named:`)) reason = '具名会话不能重开，请在原浏览器保存并手动结束';
-      else if (queuedDep.get(row.kind, row.session_key)) reason = `仍有依赖此页的任务：${queuedDep.get(row.kind, row.session_key).id}`;
-      else reason = row.active ? '当前活跃页，仅在后续提交后可自动退休' : '关闭前仍需校验原页';
-    }
-    return {
-      instance: hashInstance(row.epoch),
-      tool: row.kind,
-      slot: row.slot,
-      phase: row.phase,
-      active: Boolean(row.active),
-      jobId: row.job_id,
-      jobState: job?.state ?? null,
-      reason,
-    };
-  });
-  return { slots, legacy };
+  try{rootReal=await openRoot(ctx.root);}catch(e){if(e instanceof DriveOfflineError)return [];throw e;}
+  const projects=[];
+  for(const p of await listProjects(rootReal))projects.push({id:p.id,assets:await scanAssets(rootReal,p.id)});
+  const links=await mediaLinks(ctx,rootReal,projects,row.id);
+  return [...links.values()].flat().map(({asset,role})=>({...asset,role}));
 }
 
 const sendJson = (res, status, body) => {
@@ -851,7 +594,7 @@ async function handleGeneration(req,res,ctx,segments,url){
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
   const {handleShotGeneration}=await import('./workbench-shot-generation.mjs');
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
-  const out=await handleShotGeneration({rootReal,projectId,shotId:shot.value,queue:ctx.executor?.(),draftStore:ctx.draft,
+  const out=await handleShotGeneration({rootReal,projectId,shotId:shot.value,mcp:ctx.mcp,draftStore:ctx.draft,
     readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true}),method:req.method,body,settings:Object.fromEntries(url.searchParams)});
   return sendJson(res,out.status,out.body);
 }
@@ -884,13 +627,12 @@ async function handleReadiness(req,res,ctx,segments,url){
   const snapshot=(await handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})).body;
   const {readProjectReadiness}=await import('./workbench-readiness.mjs');
   const {readProjectReviews}=await import('./workbench-reviews.mjs');
-  let db;try{db=openTaskDb(ctx.dbPath);}catch(e){if(!(e instanceof TaskDbError))throw e;}
-  try{
-    const manager=await getRenderManager(ctx);
-    return sendJson(res,200,await readProjectReadiness({rootReal,projectId,snapshot,db,
-      readReviews:()=>readProjectReviews({rootReal,projectId,snapshot}),
-      readRenderJobs:async()=>Promise.all((await manager.list(projectId)).map(j=>publicRenderJob(rootReal,projectId,j)))}));
-  }finally{db?.close();}
+  const manager=await getRenderManager(ctx);
+  const available=await ctx.mcp.call('job_revision',{}).then(r=>r.available).catch(()=>false);
+  return sendJson(res,200,await readProjectReadiness({rootReal,projectId,snapshot,
+    getJob:available?id=>getJob(ctx.mcp,id):null,
+    readReviews:()=>readProjectReviews({rootReal,projectId,snapshot}),
+    readRenderJobs:async()=>Promise.all((await manager.list(projectId)).map(j=>publicRenderJob(rootReal,projectId,j)))}));
 }
 async function handleFirstFrameRoute(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
@@ -914,7 +656,7 @@ async function handleFirstFrameRoute(req,res,ctx,segments,url){
   const {root:rootReal,projectId}=project;
   const {handleFirstFrame}=await import('./workbench-first-frame.mjs');
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
-  const out=await handleFirstFrame({rootReal,projectId,shotId:shot.value,queue:ctx.executor?.(),draftStore:ctx.draft,method:req.method,body,
+  const out=await handleFirstFrame({rootReal,projectId,shotId:shot.value,mcp:ctx.mcp,draftStore:ctx.draft,method:req.method,body,
       readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
   return sendJson(res,out.status,out.body);
 }
@@ -937,7 +679,7 @@ async function handleNarrations(req,res,ctx,segments,url){
   const {root:rootReal,projectId}=project;
   const {handleNarrations:run}=await import('./workbench-narration.mjs');
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
-  const out=await run({rootReal,projectId,method:req.method,body,queue:ctx.executor?.(),draftStore:ctx.draft,
+  const out=await run({rootReal,projectId,method:req.method,body,mcp:ctx.mcp,draftStore:ctx.draft,
     readDraft:()=>handleStoryboardDraft({method:'GET'},ctx.draft,rootReal,{projectId,knownProject:true})});
   return sendJson(res,out.status,out.body);
 }
@@ -1026,13 +768,12 @@ async function handle(req, res, ctx) {
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action','confirmed','fingerprint'].includes(k)) ||
           !names.includes(body.action) || body.confirmed !== true ||
           (body.fingerprint !== undefined && (body.action !== 'studio_reconcile' || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.fingerprint)))) return sendError(res, 400, '操作参数无效。');
-      const queue = ctx.executor?.();
-      if (!queue || queue.closing) return sendError(res, 503, '执行服务未连接，当前只能查看。');
       if (ctx.busy.has(id.value)) return sendError(res, 409, '该任务正在处理，请稍后刷新。');
       ctx.busy.add(id.value);
       try {
-        return sendJson(res, 200, await queue.perform(id.value, body.action, body.fingerprint));
+        return sendJson(res, 200, await ctx.mcp.call('job_action',{request_id:id.value,action:body.action,...(body.fingerprint?{fingerprint:body.fingerprint}:{})}));
       } catch (err) {
+        if(err instanceof McpOffline)return sendError(res,503,err.message);
         if (body.action === 'studio_reconcile' && body.fingerprint && err.code === 'RECONCILE_CHANGED') {
           return sendJson(res, 409, {error:'任务或网页产物已变化，请重新核对。',code:'RECONCILE_CHANGED'});
         }
@@ -1076,24 +817,20 @@ async function handle(req, res, ctx) {
         'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
       ctx.eventStreams.add(res);
       res.write(': connected\n\n');
-      let db;
-      let version;
-      let executor = ctx.executor?.();
-      const tick = () => {
-        try {
-          if (!db) { db = openTaskDb(ctx.dbPath); version = db.prepare('PRAGMA data_version').get().data_version; res.write('data: invalidate\n\n'); return; }
-          const next = db.prepare('PRAGMA data_version').get().data_version;
-          const owner = ctx.executor?.();
-          if (next !== version || owner !== executor) { version = next; executor = owner; res.write('data: invalidate\n\n'); }
-          else res.write(': keepalive\n\n');
-        } catch (err) {
-          if (!(err instanceof TaskDbError)) console.error('任务事件读取失败：', err.message);
-          db?.close(); db = undefined;
-        }
+      let version,reading=false;
+      const tick=async()=>{
+        if(reading||res.destroyed||res.writableEnded)return;
+        reading=true;
+        try{
+          let next;
+          try{next=(await ctx.mcp.call('job_revision',{})).revision;}catch{next=null;}
+          if(!res.destroyed&&!res.writableEnded)res.write(next===version?': keepalive\n\n':'data: invalidate\n\n');
+          version=next;
+        }finally{reading=false;}
       };
-      tick();
-      const timer = setInterval(tick, 2000);
-      res.on('close', () => { clearInterval(timer); db?.close(); ctx.eventStreams.delete(res); });
+      void tick();
+      const timer=setInterval(tick,2000);
+      res.on('close',()=>{clearInterval(timer);ctx.eventStreams.delete(res);});
       return;
     }
     if (segments.length === 2 && segments[1] === 'projects') {
@@ -1110,42 +847,36 @@ async function handle(req, res, ctx) {
       const projects = await listProjects(rootReal);
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       const assets = await scanAssets(rootReal, id.value);
-      let db;
-      try {
-        db = openTaskDb(ctx.dbPath);
-        const links = await mediaLinks(db, ctx, rootReal, [{ id: id.value, assets }]);
-        for (const asset of assets) asset.taskIds = [...new Set(links.get(asset.id)?.map(link => link.id) ?? [])];
-      } catch (err) {
-        if (!(err instanceof TaskDbError)) throw err;
-        for (const asset of assets) asset.taskIds = [];
-      } finally { db?.close(); }
+      try{
+        const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
+        for(const a of assets)a.taskIds=[...new Set(links.get(a.id)?.map(v=>v.id)??[])];
+      }catch(e){
+        if(!(e instanceof McpOffline))throw e;
+        for(const a of assets)a.taskIds=[];
+      }
       return sendJson(res, 200, { assets });
     }
-    // 任务中心（第二批 · 只读）：短连接按请求开关，避免长期占用生成服务的库。
-    if (segments.length === 2 && segments[1] === 'tasks') {
-      const db = openTaskDb(ctx.dbPath);
-      try {
-        return sendJson(res, 200, { ...listTasks(db, url.searchParams), meta: readTaskMeta(ctx.dbPath) });
-      } finally { db.close(); }
+    if(segments.length===2&&segments[1]==='tasks'){
+      const {searchParams:q}=url,args={};
+      for(const k of ['q','state','class'])if(q.get(k))args[k]=q.get(k);
+      for(const k of ['offset','limit']){const n=Number(q.get(k));if(Number.isSafeInteger(n)&&n>0)args[k]=k==='limit'?Math.min(n,2000):n;}
+      const r=await ctx.mcp.call('job_list',args);
+      return sendJson(res,200,{...r,tasks:r.tasks.map(taskListItem)});
     }
-    if (segments.length === 3 && segments[1] === 'tasks') {
-      const id = decodeSegment(segments[2]);
-      if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
-      const db = openTaskDb(ctx.dbPath);
-      try {
-        const task = taskDetail(db, id.value);
-        if (!task) return sendError(res, 404, '任务编号不存在。');
-        const queue = ctx.executor?.();
-        if (queue && !queue.closing) task.actions = ctx.busy.has(id.value) ? [] : queue.actions(id.value);
-        task.media = await taskMedia(ctx, db, id.value);
-        return sendJson(res, 200, { task, meta: readTaskMeta(ctx.dbPath) });
-      } finally { db.close(); }
+    if(segments.length===3&&segments[1]==='tasks'){
+      const id=decodeSegment(segments[2]);
+      if(!id.ok)return sendError(res,400,'请求路径编码无效。');
+      const {job,meta}=await ctx.mcp.call('job_detail',{request_id:id.value});
+      if(!job||job.id!==id.value)return sendError(res,404,'任务编号不存在。');
+      const task=publicTask(job);
+      if(ctx.busy.has(id.value))task.actions=[];
+      task.media=await taskMedia(ctx,job);
+      return sendJson(res,200,{task,meta});
     }
-    if (segments.length === 2 && segments[1] === 'slots') {
-      const db = openTaskDb(ctx.dbPath);
-      try {
-        return sendJson(res, 200, { ...slotViews(db), meta: readTaskMeta(ctx.dbPath) });
-      } finally { db.close(); }
+    if(segments.length===2&&segments[1]==='slots'){
+      const [{tabs,legacy},{meta}]=await Promise.all([ctx.mcp.call('browser_tabs',{}),ctx.mcp.call('job_revision',{})]);
+      const slots=tabs.map(({request_id,state,...v})=>({...v,jobId:request_id,jobState:state??null}));
+      return sendJson(res,200,{slots,legacy,meta});
     }
     return sendError(res, 404, '未知路径。');
   }
@@ -1161,20 +892,19 @@ async function handle(req, res, ctx) {
 }
 
 export function createWorkbench(options = {}) {
-  const root = resolve(options.projectsRoot ?? join(REPO_ROOT, 'projects'));
+  const root = resolve(options.projectsRoot ?? process.env.STUDIO_WORKBENCH_PROJECTS_ROOT ?? join(REPO_ROOT, 'projects'));
   const webDir = resolve(options.staticDir ?? join(PACKAGE_ROOT, 'web'));
-  const dbPath = resolve(options.dbPath ?? TASK_DB_DEFAULT);
   const host = options.host ?? '127.0.0.1';
   // 端口由进程环境（PM2 通过 env 提供 STUDIO_WORKBENCH_PORT）决定，非法值回退 6888。
   const envPort = Number(process.env.STUDIO_WORKBENCH_PORT);
-  const port = options.port ?? (Number.isInteger(envPort) && envPort >= 1 && envPort <= 65535 ? envPort : 6888);
+  const port = options.port ?? (Number.isInteger(envPort) && envPort >= 0 && process.env.STUDIO_WORKBENCH_PORT?.trim() && envPort <= 65535 ? envPort : 6888);
   // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
   const onRequest = (req, res) => {
     const accepted=handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
       // 任务库缺失或被占用按 503 说明原因，不掩盖。
-      if (err instanceof DriveOfflineError || err instanceof TaskDbError || err.code === 'EIO' || err.code === 'EBUSY') {
+      if (err instanceof DriveOfflineError || err instanceof McpOffline || err.code === 'EIO' || err.code === 'EBUSY') {
         return sendError(res, 503, err.message);
       }
       console.error('工作台请求处理失败：', req.method, req.url, err);
@@ -1188,7 +918,7 @@ export function createWorkbench(options = {}) {
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {
-    root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
+    root, webDir, aiDemo: options.aiDemo, mcp:options.mcp??createMcpClient(), digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
     renderTimeline: options.renderTimeline, exports: new Map(), requests:new Set(), renderJobs:options.renderJobs,
     closing: false, previews:createPreviewCache(),
@@ -1208,7 +938,7 @@ export function createWorkbench(options = {}) {
   }
   let closing = null;
   return {
-    server, root, webDir, host, port, dbPath, writeEnabled,
+    server, root, webDir, host, port, writeEnabled,
     async start() {
       const listen = (listener, address, number) => new Promise((done, fail) => {
         listener.once('error', fail);
@@ -1254,6 +984,7 @@ export function createWorkbench(options = {}) {
         await Promise.allSettled(ctx.requests);
         await ctx.renderJobs?.close();
         await ctx.previews.close();
+        await ctx.mcp.close?.();
         await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
         await Promise.allSettled(ctx.exports.values());

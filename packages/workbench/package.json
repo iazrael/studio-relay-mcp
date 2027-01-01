@@ -16,7 +16,7 @@
     "test:browser": "node ../../tools/test-suites.mjs workbench"
   },
   "dependencies": {
-    "@studio-relay/mcp": "0.2.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "pngjs": "7.0.0"
   },
   "devDependencies": {

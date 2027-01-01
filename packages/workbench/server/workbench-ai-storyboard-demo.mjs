@@ -1,3 +1,4 @@
+import {McpOffline} from './mcp-client.mjs';
 // 4AI1 隔离演示：第三批模拟 AI 服务 + 临时样例工程 + 分镜编辑区（docs/实施/制作工作台.md 4AI1）。
 // 复用 createWorkbench / createWorkbenchAI / createMockCloudCLI 与 context 校验器；样例工程
 // 写在 mkdtemp 临时目录，不读写真实 projects/.studio，不接真实模型。草稿写入只在工厂内
@@ -231,7 +232,7 @@ export function createStoryboardDemo() {
   process.env.STUDIO_WORKBENCH_WRITE = '1';
   let workbench;
   try {
-    workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: root, dbPath: join(root, 'demo-missing.db') });
+    workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: root, mcp: {call:async()=>{throw new McpOffline();}} });
   } finally {
     if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = previous;

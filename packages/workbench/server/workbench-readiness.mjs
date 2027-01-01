@@ -17,7 +17,7 @@ const json=bytes=>{try{return bytes?JSON.parse(bytes):null;}catch{return null;}}
 const safe=async fn=>{try{return await fn();}catch{return null;}};
 const reviewStatus=r=>r?.status==='approved'||r?.decision==='passed'?'passed':r?.status==='changes'||r?.decision==='changes'?'changes':null;
 
-export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,readReviews,readRenderJobs}){
+export async function readProjectReadiness({rootReal,projectId,snapshot,getJob=null,readReviews,readRenderJobs}){
   const dir=join(rootReal,projectId,'制作');
   if(await realpath(dir).catch(()=>null)!==dir)throw Error('制作目录不可用。');
   // At most a single hash per source per projection. The existing hash cache
@@ -47,16 +47,14 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
   ]);
   const project=projectBytes&&sha(projectBytes)===snapshot?.sources?.project?.sha256?json(projectBytes):null;
   const idCounts=new Map();for(const s of document?.shots??[])idCounts.set(s.id,(idCounts.get(s.id)??0)+1);
-  let getJob;
-  try{getJob=db?.prepare('SELECT id,kind,state,args FROM jobs WHERE id=?');}catch{/* unavailable */}
   const peeks=new Map();
-  function job(id,args){
+  async function job(id,args){
     if(!getJob)return null;
-    if(!peeks.has(id))peeks.set(id,(()=>{try{return getJob.get(id)??null;}catch{return null;}})());
-    const row=peeks.get(id);
+    if(!peeks.has(id))peeks.set(id,safe(()=>getJob(id)));
+    const row=await peeks.get(id);
     if(!row||row.kind!=='flow_video')return null;
-    if(args&&row.args!==JSON.stringify(args))return null;
-    if(!args&&json(Buffer.from(row.args??''))?.request_id!==id)return null;
+    if(args&&JSON.stringify(row.args)!==JSON.stringify(args))return null;
+    if(!args&&row.args?.request_id!==id)return null;
     return row;
   }
   const reviewRows=reviews?.version===version?reviews.shots??[]:[];
@@ -101,7 +99,7 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
       if(rec.shotId!==shot.id)continue;
       const receipt=await safe(()=>generationReceipt(dir,rec));
       if(receipt){states.push('collected');continue;}
-      const row=job(rec.requestId,rec.args);
+      const row=await job(rec.requestId,rec.args);
       states.push(!row?'needs_check':active.has(row.state)?'active':terminal.has(row.state)?'none':'needs_check');
     }
     // Native tasks are only linked by the explicit original project request id,
@@ -110,7 +108,7 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,db=null,
     const req=original.length===1?original[0].flow?.request_id:null;
     if(valid&&typeof req==='string'&&/^[A-Za-z0-9][\w-]{0,79}$/.test(req)&&!states.length){
       if(associated.some(c=>c.id===req))states.push('collected');
-      else {const row=job(req);states.push(!row?'needs_check':active.has(row.state)?'active':terminal.has(row.state)?'none':'needs_check');}
+      else {const row=await job(req);states.push(!row?'needs_check':active.has(row.state)?'active':terminal.has(row.state)?'none':'needs_check');}
     }
     generation=states.includes('needs_check')?'needs_check':states.includes('active')?'active':states.includes('collected')||associated.length?'collected':generation;
     const unused=associated.filter(c=>!(adopted&&c.source===effectiveSource&&c.sha256===fileHash));

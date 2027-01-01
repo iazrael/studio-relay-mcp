@@ -1,3 +1,4 @@
+import {McpOffline} from './mcp-client.mjs';
 import { resolve, join } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,7 +47,7 @@ export function createDemo({autoFinish=true}={}) {
     return ai.handle(req, res);
   };
   const dir = mkdtempSync(join(tmpdir(), 'workbench-ai-demo-'));
-  const workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: dir, dbPath: join(dir, 'empty.db') });
+  const workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: dir, mcp: {call:async()=>{throw new McpOffline();}} });
   return { ...workbench, shot, upstream, async close() { await workbench.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
