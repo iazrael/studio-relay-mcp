@@ -10,6 +10,7 @@ import {fixtureCall} from './production-fixture.mjs';
 const batch=(project,call,inputs,batchSize,cooldown)=>runBatch(project,fixtureCall(call,inputs),{},batchSize,cooldown);
 import { createHash } from 'node:crypto';
 
+const toolsRoot=fileURLToPath(new URL('../',import.meta.url));
 const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
 const filters=spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'';
 const kit=(...args)=>execFileSync('python3',[fileURLToPath(new URL('../tools/videokit.py',import.meta.url)),...args],{encoding:'utf8',stdio:'pipe'});
@@ -98,7 +99,7 @@ test('原稿纠错、跨分钟字幕、无音轨、插帧、音画检查和防�
   assert.match(readFileSync(path('out/film.srt'),'utf8'),/00:00:00,500/);
   assert.throws(render,/FileExistsError/);
   assert.throws(()=>kit('validate',video,path('invalid')),/缺少音视频/);
-  const result=execFileSync('python3',['-B','-c','from tools.videokit import stamp;print(stamp(61.253, True))'],{encoding:'utf8'});
+  const result=execFileSync('python3',['-B','-c','from tools.videokit import stamp;print(stamp(61.253, True))'],{encoding:'utf8',cwd:toolsRoot});
   assert.equal(result.trim(),'00:01:01,253');
 });
 
@@ -108,7 +109,7 @@ test('跨镜字幕按镜头切换位置，SRT 保留完整句子',{skip:!filters
 from pathlib import Path
 import sys
 subtitles(dict(shots=[dict(start=0,end=1),dict(start=1,end=2,subtitle_y=1200)],
-               captions=[dict(start=.9,end=1.3,text='跨镜')]),Path(sys.argv[1]))`,dir]);
+               captions=[dict(start=.9,end=1.3,text='跨镜')]),Path(sys.argv[1]))`,dir],{cwd:toolsRoot});
   const ass=readFileSync(join(dir,'film.ass'),'utf8');
   assert.match(ass,/0:00:01\.00,0:00:01\.30,.*1200/);
   assert.equal(readFileSync(join(dir,'film.srt'),'utf8').split('跨镜').length,2);
@@ -238,7 +239,7 @@ test('批量仅合并相同水印，保留同 ID 不同文案及单平台导出'
 test('曲线跨多次转向及短尾段保持时间、位置和透明度连续',()=>{
   const script=execFileSync('python3',['-B','-c',
     "from tools.videokit import moving_watermark; print(*moving_watermark('ID',.18,480,32.03,42),sep='\\n')"
-  ],{encoding:'utf8'});
+  ],{encoding:'utf8',cwd:toolsRoot});
   let last, time='0:00:00.00';
   const levels=new Set();
   for (const line of script.trim().split('\n')) {
