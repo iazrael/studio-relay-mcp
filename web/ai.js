@@ -1,3 +1,4 @@
+import {uid} from './browser.mjs';
 const $ = selector => document.querySelector(selector);
 document.querySelectorAll('button.btn, a.btn').forEach(element => element.classList.add('ui-press'));
 const status = $('#status'), cards = $('#suggestions');
@@ -55,7 +56,7 @@ $('#confirmed').onchange = () => { $('#send').disabled = !$('#confirmed').checke
 $('#send').onclick = async () => {
   if (busy || locked || uncertain || !$('#confirmed').checked || !preparedIntent || !caps?.enabled) return;
   const combo = JSON.parse($('#combination').value);
-  const input = {requestId:caps.requestPrefix + crypto.randomUUID(), projectId:shot.projectId, shotId:shot.shotId, baseVersion:shot.baseVersion, intent:preparedIntent, ...combo, confirmed:true};
+  const input = {requestId:caps.requestPrefix + uid(), projectId:shot.projectId, shotId:shot.shotId, baseVersion:shot.baseVersion, intent:preparedIntent, ...combo, confirmed:true};
   const ticket = nextRevision(); busy = true; locked = true; job = null; preference = null;
   invalidate(); cards.replaceChildren(); $('#actions').hidden = true; message('正在发送模拟请求');
   try {

@@ -5,6 +5,8 @@
 // （SQLite readOnly 打开，绝不实例化会写库的 Store，不启动 MCP/Chrome）。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+import { networkInterfaces } from 'node:os';
+import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
 import { constants, createReadStream, readFileSync, statSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
@@ -23,6 +25,7 @@ import {scanAssets,MEDIA_TYPES,encodeId} from './workbench-asset-index.mjs';
 const ISSUE_RE = /^第(\d+)期-/;
 // 约定静态文件白名单：四批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
+  ['/browser.mjs', 'browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
@@ -37,6 +40,7 @@ const STATIC_FILES = new Map([
   ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
 const STATIC_TYPES = {
+  'browser.mjs': 'text/javascript; charset=utf-8',
   'ai.html': 'text/html; charset=utf-8',
   'ai.js': 'text/javascript; charset=utf-8',
   'ai.css': 'text/css; charset=utf-8',
@@ -508,10 +512,16 @@ const methodError = (res, allow) => {
   sendError(res, 405, '不支持的请求方法。');
 };
 
-// Host 必须是本机回环加当前端口（防 DNS 重绑定）；带 Origin 时必须同源，否则视为跨域读取。
-const checkHost = (header, port) => header === `127.0.0.1:${port}` || header === `localhost:${port}`;
-const checkOrigin = (origin, port) =>
-  !origin || origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+// 仅接受本机已配置的私网 IPv4，来源同时受网卡掩码和私网范围限制。
+function lanPeers(address) {
+  const iface = Object.values(networkInterfaces()).flat().find(i => i.address === address && !i.internal);
+  const prefix = address.startsWith('10.') ? 8 : address.startsWith('192.168.') ? 16 :
+    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(address) ? 12 : 0;
+  if (!isIPv4(address) || !prefix || !iface?.cidr) throw new Error('请指定本机私网 IPv4 地址');
+  const peers = new BlockList();
+  peers.addSubnet(address, Math.max(prefix, Number(iface.cidr.split('/')[1])));
+  return peers;
+}
 
 const decodeSegment = raw => {
   try { return { ok: true, value: decodeURIComponent(raw) }; }
@@ -870,9 +880,13 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI) {
 
 async function handle(req, res, ctx) {
   if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
-  const port = ctx.actualPort();
-  if (!checkHost(req.headers.host, port)) return sendError(res, 403, '仅限本机访问。');
-  if (!checkOrigin(req.headers.origin, port) || (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)) return sendError(res, 403, '禁止跨域读取。');
+  const {localAddress, localPort, remoteAddress} = req.socket;
+  const host = req.headers.host;
+  const allowed = localAddress === ctx.lanAddress && ctx.lanPeers
+    ? host === localAddress + ':' + localPort && ctx.lanPeers.check(remoteAddress)
+    : localAddress === '127.0.0.1' && (host === '127.0.0.1:' + localPort || host === 'localhost:' + localPort);
+  if (!allowed) return sendError(res, 403, ctx.lanPeers ? '访问地址未获允许。' : '仅限本机访问。');
+  if (req.headers.origin !== undefined && req.headers.origin !== 'http://' + host) return sendError(res, 403, '禁止跨域读取。');
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
   const segments = pathname.split('/').filter(part => part.length > 0);
@@ -1029,7 +1043,7 @@ export function createWorkbench(options = {}) {
   const port = options.port ?? 4173;
   // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
-  const server = createServer((req, res) => {
+  const onRequest = (req, res) => {
     const accepted=handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
       // 任务库缺失或被占用按 503 说明原因，不掩盖。
@@ -1043,13 +1057,15 @@ export function createWorkbench(options = {}) {
     // Track handlers separately from socket activity: a disconnected client does not cancel a write.
     ctx.requests.add(accepted);
     accepted.then(()=>ctx.requests.delete(accepted),()=>ctx.requests.delete(accepted));
-  });
+  };
+  const server = createServer(onRequest);
+  const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {
     root, webDir, dbPath, aiDemo: options.aiDemo, executor: options.executor, digests: new Map(), busy: new Set(), eventStreams: new Set(),
     draft: createDraftStore({projectsRoot: root, writeEnabled}),
     renderTimeline: options.renderTimeline, exports: new Map(), requests:new Set(), renderJobs:options.renderJobs,
     closing: false,
-    actualPort: () => server.address()?.port ?? port,
+    lanAddress: options.lanAddress,
   };
   if (options.cloudCLI && !ctx.aiDemo) {
     ctx.liveAI = liveSuggestions({
@@ -1066,14 +1082,24 @@ export function createWorkbench(options = {}) {
   let closing = null;
   return {
     server, root, webDir, host, port, dbPath, writeEnabled,
-    start() {
-      return new Promise((done, fail) => {
-        server.once('error', fail);
-        server.listen(port, host, () => {
-          server.removeListener('error', fail);
+    async start() {
+      const listen = (listener, address, number) => new Promise((done, fail) => {
+        listener.once('error', fail);
+        listener.listen(number, address, () => {
+          listener.removeListener('error', fail);
           done();
         });
       });
+      await listen(server, host, port);
+      if (lan) {
+        try {
+          ctx.lanPeers = lanPeers(ctx.lanAddress);
+          await listen(lan, ctx.lanAddress, server.address().port);
+          console.log('工作台局域网入口：http://' + ctx.lanAddress + ':' + server.address().port);
+        } catch (err) {
+          console.error('局域网入口启动失败，仅本机可用：', err.message);
+        }
+      }
     },
     close() {
       // 幂等，顺序固定：1) 标记停单（新请求 503）→ 2) 结束事件流 → 3) 等在途/排队
@@ -1088,6 +1114,7 @@ export function createWorkbench(options = {}) {
         await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
         await Promise.allSettled(ctx.exports.values());
+        if (lan?.listening) await new Promise(done => lan.close(() => done()));
         await new Promise(done => server.close(() => done()));
         await Promise.resolve(ctx.draft.releaseAll())
           .catch(err => console.error('释放草稿写锁失败：', err.name));
@@ -1098,7 +1125,7 @@ export function createWorkbench(options = {}) {
 }
 
 async function main() {
-  const workbench = createWorkbench({ cloudCLI: process.env.STUDIO_WORKBENCH_CLOUDCLI === '1' });
+  const workbench = createWorkbench({ lanAddress: process.env.STUDIO_WORKBENCH_LAN, cloudCLI: process.env.STUDIO_WORKBENCH_CLOUDCLI === '1' });
   try {
     await workbench.start();
   } catch (err) {

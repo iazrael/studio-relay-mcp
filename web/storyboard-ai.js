@@ -1,3 +1,4 @@
+import {uid, copyText} from './browser.mjs';
 // 分镜建议面板。真实模式由工作台服务端配置，演示页复用同一套校验。
 // 三条建议带差异展示。「带入编辑区」是显式操作：先重核建议仍 ready（服务端按磁盘最新
 // 镜头重算版本，变化/加锁即 stale），再核对选中镜头、锁与表单脏输入，最后经分镜编辑器
@@ -126,7 +127,7 @@ export async function initAiPanel(bridge, projectDir, live = false) {
     if (!selected || selected !== shot.shotId) { panelMessage('选中镜头已变化，请重新核对发送内容。'); return; }
     const combo = JSON.parse($('ai-combination').value);
     const input = {
-      requestId: caps.requestPrefix + crypto.randomUUID(), projectId: shot.projectId,
+      requestId: caps.requestPrefix + uid(), projectId: shot.projectId,
       shotId: shot.shotId, baseVersion: shot.baseVersion, intent: preparedIntent, ...combo, confirmed: true,
     };
     const ticket = nextRevision(); busy = true; locked = true; job = null; preference = null;
@@ -190,7 +191,7 @@ export async function initAiPanel(bridge, projectDir, live = false) {
         copy.className = 'btn ui-press'; copy.textContent = '复制建议';
         copy.onclick = async () => {
           try {
-            await navigator.clipboard.writeText(item.diff.map(d => d.after).join('\n'));
+            await copyText(item.diff.map(d => d.after).join('\n'));
             panelMessage('已复制建议。');
           } catch { panelMessage('无法访问剪贴板，请选中文字复制。'); }
         };

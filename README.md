@@ -108,3 +108,15 @@ STUDIO_CHECK=1 npm run setup -- tts
 ## 许可证
 
 源代码和文档采用 [MIT 许可证](LICENSE)。
+
+### 家庭局域网访问独立工作台
+
+默认只监听本机。要额外开放一个入口，把下面的 IP 换成运行工作台的电脑当前使用的私网 IPv4。
+
+```sh
+STUDIO_WORKBENCH_LAN=192.168.1.2 node tools/workbench.mjs
+# 已经用 PM2 管理时，改用这一行
+STUDIO_WORKBENCH_LAN=192.168.1.2 pm2 restart studio-relay-workbench --update-env
+```
+
+同网段设备打开 http://192.168.1.2:4173/ 。HTTP 没有加密，也没有额外登录，能访问的设备可以查看素材、使用已开启的功能。只在可信网络开启，不做公网端口转发。地址失效时只保留本机入口。关闭时去掉变量重启，PM2 用 `STUDIO_WORKBENCH_LAN='' pm2 restart studio-relay-workbench --update-env`。
