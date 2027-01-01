@@ -24,8 +24,8 @@ MCP 默认仅监听 `http://127.0.0.1:6889/mcp`，环境变量 STUDIO_MCP_PORT �
 - `generation_prepare({tool,args})`：服务器用原工具输入 schema 解析、规范化并进行校准参数核对，返回 plan/plan_sha256、规范化 args 与 model；不写任务、不生成。确认后 `generation_submit({tool,args,plan_sha256})` 同步核对计划哈希后调用原队列。request_id 不影响执行计划；旧计划改动不自动提交。
 - `job_action({request_id,action,fingerprint?})`：原号、恢复类型与实时状态的校验，支持原核对和补下载，不重复生成；二次核对失败保留 RECONCILE_CHANGED。
 - `browser_tabs` 继续提供 MCP 的槽位和旧任务核对信息。
-- `artifact_stage({sha256,format,total_bytes,offset,data,name?})`：仅 png/jpg/webp 参考图；单块≤1 MiB，单文件≤20 MiB。默认 sha256+扩展名；CLI 可提供与原任务一致的可信 basename，禁止覆盖名称已存在但内容不同的文件。顺序写入私有临时文件，相同块重放须一致；完整长度及 SHA-256 核验后原子发布。未完成文件不成为生成可用输入，停止/再次持锁启动清理临时上传。
-- `job_artifact_read({request_id,sha256,offset})`：仅已完成任务所确认的本地产物，完整哈希匹配才可分块读取；单块≤1 MiB、总量≤80 MiB。回传 filename、format、bytes、sha256、offset、base64 data、eof。不得传文件路径。工作台逐块验证、整体指纹并本地完整解码后写入工程。
+- `artifact_stage({sha256,format,total_bytes,offset,data,name?})`：仅 png/jpg/webp 参考图；单块≤1 MiB，单文件≤20 MiB。默认 sha256+扩展名；CLI 可提供与原任务一致的可信 basename，禁止覆盖名称已存在但内容不同的文件。顺序写入私有临时文件，相同块重放须一致；完整长度及 SHA-256 核验后原子发布。未完成文件不成为生成可用输入，上次有效块后闲置15分钟即过期；过期需从0重新上传（未过期可从原块继续），下次上传检查回收容量。停止/再次持锁启动清理临时上传，不动已确认文件。
+- `job_artifact_read({request_id,sha256,offset})`：仅已完成任务所确认的本地产物，完整哈希匹配才可分块读取；单块≤1 MiB、总量≤80 MiB。回传 filename、format、bytes、sha256、offset、base64 data、eof。不得传文件路径。新生图/音频均保存真实下载SHA；历史无下载SHA的音频仅以原长度和格式校验、现算指纹并显式标注 legacy_fingerprint（不代表旧原始下载证明）。确认产物缺失且原保存SHA吻合时返回 ARTIFACT_MISSING，允许显式按原号补下载；其他错误不作为补下载依据。工作台逐块验证、整体指纹并本地完整解码后写入工程。
 - `job_media({request_id?,sizes})`：返回任务输入/确认产物的角色、bytes、sha256，工作台按自身工程文件指纹建立关联，不读取 MCP 的输入/输出目录。
 - 所有工具错误为 isError + structuredContent.error；关键核对错误携带 code。MCP 原任务未登记与通信不明严格区分。
 

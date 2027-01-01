@@ -38,6 +38,7 @@ test('HTTP prepare/submit pins plan, chunk transfer and collection pin original 
   await reject('artifact_stage',stage(0,wrong));
   const sealed=await call('artifact_stage',stage(half,bytes.subarray(half)));
   assert.equal(sealed.complete,true);
+  await reject('artifact_stage',stage(0,wrong));
   await reject('artifact_stage',{...stage(0,bytes),name:'../bad.png'});
   const args={request_id:'validation',prompt:'draw reference',references:[sealed.name]};
   const prep=await call('generation_prepare',{tool:'draw',args});
@@ -55,6 +56,10 @@ test('HTTP prepare/submit pins plan, chunk transfer and collection pin original 
   assert.equal(hash(Buffer.from(output.data,'base64')),job.result.sha256);assert.equal(output.eof,true);
   await reject('job_artifact_read',{request_id:'missing',sha256:job.result.sha256,offset:0});
   await reject('job_artifact_read',{request_id:args.request_id,sha256:'f'.repeat(64),offset:0});
+  await rm(join(root,'outputs',output.filename));
+  let missing=await c.client.callTool({name:'job_artifact_read',arguments:{request_id:args.request_id,sha256:job.result.sha256,offset:0}});
+  assert.equal(missing.structuredContent.code,'ARTIFACT_MISSING');
+  await writeFile(join(root,'outputs',output.filename),Buffer.from(output.data,'base64'));
   assert.notEqual((await call('job_revision',{})).revision,before.revision);
   // A new read of the same job never clicks again, and a conflicting input is rejected.
   await reject('generation_submit',{tool:'draw',args:{...args,prompt:'changed'},plan_sha256:prep.plan_sha256});

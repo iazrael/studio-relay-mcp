@@ -911,7 +911,7 @@ export class Studio {
   async saveArtifact(job,plan,r,context,page,result,audioKey) {
     const audio=isAudio(job.kind);
     const transparent=job.kind==='draw' && String(plan.options?.background).trim().toLowerCase()==='transparent';
-    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context,false,undefined,(job.kind==='tts' && /^wb-tts-[a-f0-9]{64}$/.test(job.id)) || (job.kind==='draw' && /^wb-draw-[a-f0-9]{64}$/.test(job.id)));
+    const action=(button,afterSave)=>transferResult(page,button,this.root,job.id,audio,plan.downloadTimeoutMs,this.stop.signal,transparent,afterSave,context,false,undefined,true);
     if (audio) {
       const verify=async includeData=>{
         const media=await audioProof(result,includeData);

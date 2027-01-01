@@ -20,7 +20,7 @@ const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type
 const errorReply=error=>{
   const message=isSafeError(error)
     ? error.message : '本地任务操作失败，请检查配置与存储。';
-  return wrap({error:message,...(error?.code==='RECONCILE_CHANGED'?{code:error.code}:{})},true);
+  return wrap({error:message,...(['RECONCILE_CHANGED','ARTIFACT_MISSING'].includes(error?.code)?{code:error.code}:{})},true);
 };
 const safeReply=async call=>{
   try { return wrap(await call()); }
