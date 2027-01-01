@@ -1319,7 +1319,7 @@ function renderList() {
   list.textContent = '';
   if (!doc.shots.length) {
     const empty=el('li','sb-empty sb-plan-empty');
-    if(canPlan()){empty.append(icon('#i-image-off'),el('strong','','从一个剧本开始'),el('span','','先写分镜，画面可以稍后准备。'));}
+    if(canPlan()){empty.append(icon('#i-image-off'),el('strong','','还没有分镜镜头'),el('span','','先写分镜，或返回素材库准备画面。'));}
     else empty.append(el('span','','当期没有分镜镜头。请返回素材库或重读最新。'));
     list.append(empty);
     return;
@@ -1573,7 +1573,9 @@ function refreshProductionPanels(){
   }});
   if(state.disk.revision===null)readiness.clear();
   else void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving});
-  review??=createShotReview($('shot-review'),{projectId:PROJECT_ID,api,getContext:reviewContext});
+  review??=createShotReview($('shot-review'),{projectId:PROJECT_ID,api,getContext:reviewContext,onChanged:()=>{
+    if(readiness&&state.disk.revision!==null)void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving},{force:true});
+  }});
   review.update(reviewContext());
 }
 
@@ -1685,7 +1687,7 @@ function renderStatusReal() {
     chip.classList.toggle('sb-dirty--clean', !dirty);
   };
   if (state.readonly) return setChip('只读 · 不能保存', true);
-  if (empty) return setChip('空分镜 · 无可编辑内容', true);
+  if (empty) return setChip(canPlan()&&!needPersist()?'空分镜':'空分镜 · '+(needPersist()?'尚未保存':'无可编辑内容'),!canPlan()||needPersist());
   if (state.saving) return setChip(`${state.busyLabel ?? '正在保存'}…`, true);
   if (state.disk.doc === null && state.disk.revision === 0) return setChip('尚未保存 · 基线版本 0', true);
   if (!state.disk.doc) return setChip('只读 · 落盘内容不可用', true);
