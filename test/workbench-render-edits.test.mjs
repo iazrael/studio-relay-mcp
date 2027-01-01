@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {mkdtemp,rm,readFile,writeFile,mkdir,readdir,symlink} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {PNG} from 'pngjs';
+import {timelineProjection} from '../tools/workbench-timeline.mjs';
 import {exportTimeline,makeRenderPlan} from '../tools/workbench-render.mjs';
 import {assertTimelineLocks,buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
 
@@ -48,4 +49,17 @@ test('已保存的本地修订实际渲染：FFmpeg 分割、变换候选、字�
   await symlink(join(assets,'r.png'),join(assets,'linked.png'));
   await assert.rejects(exportTimeline(root,projectId,{revision:3,doc:{...doc,shots:[{...shots[0],source:'assets/linked.png'},shots[1]],timeline:{}}}),/符号链接/);
   assert.deepEqual(await readdir(join(base,'renders')),[result.directory.split('/').at(-1)]);
+});
+
+
+test('project-only 降级预览/渲染复用同一段源时间；旧整镜字幕不是随镜锚',()=>{
+  const source={id:'base',start:0,end:4,source:'assets/b.mp4',source_in:2,source_out:5,hold_end:1};
+  const project={shots:[source],captions:[{start:0,end:4,text:'绝对时间'}]};
+  const doc={projectId:'demo',shots:[{id:'base',start:0,end:4,duration:5,source:source.source}]};
+  const projection=timelineProjection(undefined,project);
+  const preview=buildTimeline({shots:doc.shots,captions:projection.captions,timing:projection.timing,mode:'draft'});
+  const plan=makeRenderPlan({doc,project,projection});
+  for(const k of ['source_in','source_out','hold_end'])assert.equal(preview.picture[0][k],plan.manifest.shots[0][k]);
+  assert.deepEqual(preview.captions,[{start:0,end:4,text:'绝对时间'}]);
+  assert.match(preview.notes[0],/绝对时间/);
 });

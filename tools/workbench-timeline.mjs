@@ -26,6 +26,7 @@ export function timelineProjection(draft, project){
   const captions = raw.filter(c => c && typeof c.text === 'string' && c.text.trim() && Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start).map(({start,end,text,shotId,anchor}) => ({start,end,text,...(typeof shotId==='string' || shotId===null || anchor==='absolute' ? {shotId:shotId??null}: {})}));
   const path = value => typeof value === 'string' && value.trim() && !value.includes('\\') && !/^(?:\/|[a-z]:)/i.test(value) && !/(?:^|\/)\.\.(?:\/|$)/.test(value) ? value.trim() : null;
   const lastEnd = Array.isArray(project?.shots) ? project.shots.at(-1)?.end : null;
-  const timing=Object.fromEntries((Array.isArray(draft?.shots)?draft.shots:[]).filter(s=>s?.id && [s.source_in,s.source_out,s.hold_end].some(Number.isFinite)).map(s=>[s.id,{...Object.fromEntries(['source_in','source_out','hold_end'].filter(k=>Number.isFinite(s[k])).map(k=>[k,s[k]]))}]));
+  const effectiveShots=new Map([...(Array.isArray(project?.shots)?project.shots:[]),...(Array.isArray(draft?.shots)?draft.shots:[])].filter(s=>typeof s?.id==='string').map(s=>[s.id,s]));
+  const timing=Object.fromEntries([...effectiveShots.values()].filter(s=>s?.id && [s.source_in,s.source_out,s.hold_end].some(Number.isFinite)).map(s=>[s.id,{...Object.fromEntries(['source_in','source_out','hold_end'].filter(k=>Number.isFinite(s[k])).map(k=>[k,s[k]]))}]));
   return {captions,...(Object.keys(timing).length?{timing}:{}), voiceover:path(draft?.voiceover??project?.voiceover), bgm:path(draft?.bgm??project?.bgm), bgmEnd: Number.isFinite(lastEnd) && lastEnd > 0 ? lastEnd : null};
 }
