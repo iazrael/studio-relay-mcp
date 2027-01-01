@@ -865,7 +865,7 @@ async function handle(req, res, ctx) {
         'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
       ctx.eventStreams.add(res);
       res.write(': connected\n\n');
-      let version,reading=false;
+      let version,lastRevision,lastCheck=0,reading=false;
       const tick=async()=>{
         if(reading||res.destroyed||res.writableEnded)return;
         reading=true;
@@ -874,9 +874,11 @@ async function handle(req, res, ctx) {
           try{
             const revision=(await ctx.mcp.call('job_revision',{})).revision;
             if(!ctx.manifest)next=revision;
+            else if(version!=null&&revision===lastRevision&&performance.now()-lastCheck<15_000)next=version;
             else {
               // A change in another workspace must not invalidate this view.
               const {tasks}=await scopedList(ctx.mcp,await ctx.owners(),{limit:Number.MAX_SAFE_INTEGER});
+              lastRevision=revision;lastCheck=performance.now();
               next=createHash('sha256').update(JSON.stringify(tasks)).digest('hex');
             }
           }catch{next=null;}
@@ -992,26 +994,26 @@ export function createWorkbench(options = {}) {
       if(mine.size){
         // Historical standalone ledgers may have been copied to another workspace.
         // Shared ids have no unique owner; neither side may display or recover them.
-        for(const w of (await ctx.registry.list(false)).workspaces){
-          if(!w.available||w.id===c.manifest.id)continue;
-          const other=(await ctx.registry.get(w.id)).root;
+        for(const w of await ctx.registry.available()){
+          if(w.manifest.id===c.manifest.id)continue;
+          const other=w.root;
           for(const id of (await projectOwners(other,await listProjects(other))).keys())mine.delete(id);
         }
       }
       return mine;
     };
-  if (options.cloudCLI && !c.aiDemo) {
-    c.liveAI = liveSuggestions({
-      workspaceId:manifest?.id, projectPath: REPO_ROOT, sendJson, connect: options.cloudCLI.connect,
-      async loadDraft(projectId) {
-        if (!projectId || !ISSUE_RE.test(projectId)) return null;
-        const rootReal = await openRoot(root);
-        const knownProject = (await listProjects(rootReal)).some(project => project.id === projectId);
-        const out = await handleStoryboardDraft({method:'GET'}, c.draft, rootReal, {projectId, knownProject});
-        return out.body;
-      },
-    });
-  }
+    if (options.cloudCLI && !c.aiDemo) {
+      c.liveAI = liveSuggestions({
+        workspaceId:manifest?.id, projectPath: REPO_ROOT, sendJson, connect: options.cloudCLI.connect,
+        async loadDraft(projectId) {
+          if (!projectId || !ISSUE_RE.test(projectId)) return null;
+          const rootReal = await openRoot(root);
+          const knownProject = (await listProjects(rootReal)).some(project => project.id === projectId);
+          const out = await handleStoryboardDraft({method:'GET'}, c.draft, rootReal, {projectId, knownProject});
+          return out.body;
+        },
+      });
+    }
     return c;
   }
   if(options.singleRootFixture)ctx.fixture=scoped({root});

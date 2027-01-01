@@ -50,6 +50,8 @@ test('工作区从受信目录发现；建立两区同名工程并快照默认�
     await writeFile(join(dir,'assets','clip.png'),id);
     assert.equal((await post('/api/projects?workspace='+id,{number:1,name:'另一个名字'})).status,409);
   }
+  const draft=await(await get('/api/projects/'+encodeURIComponent(project)+'/storyboard-draft?workspace=aa')).json();
+  assert.deepEqual(draft.storyboard.warnings,[]);
   await restart();
   const w=await(await get('/api/workspaces')).json();assert.deepEqual(w.workspaces.map(v=>v.id),['aa','bb']);assert.equal(w.canCreate,true);
   for(const id of ['aa','bb']){
@@ -72,6 +74,8 @@ test('分页、统计、详情、占槽和补救均从本工作区的项目台�
     await post('/api/workspaces',{id:ws,name:ws});await post('/api/projects?workspace='+ws,{number:1,name:'相同'});
   }
   await ledger('aa','a1');await ledger('aa','a2');await ledger('bb','b');
+  const orphanDir=join(collection,'aa',project,'制作','jobs');
+  await writeFile(join(orphanDir,'orphan.json'),JSON.stringify({args:{request_id:'orphan'},clip_id:'clip',sha256:'a'.repeat(64)}));
   const [page,detail,slots]=await Promise.all(['/api/tasks?workspace=aa&limit=1&offset=1','/api/tasks/a1?workspace=aa','/api/slots?workspace=aa'].map(async url=>(await get(url)).json()));
   assert.equal(page.total,2);assert.deepEqual(page.counts,{held:2});assert.deepEqual(page.classCounts,{resume:2});assert.deepEqual(page.tasks.map(x=>x.id),['a1']);
   assert.deepEqual(detail.task.blockingRequestIds,['a2']);assert.deepEqual(slots.slots.map(t=>t.jobId),['a2','a1']);assert.equal(slots.legacy.length,2);

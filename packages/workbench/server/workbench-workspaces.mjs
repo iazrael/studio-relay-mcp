@@ -47,6 +47,7 @@ export function createWorkspaceRegistry({projectsRoot,workspacesRoot}){
   }
   const publicInfo=e=>({id:e.manifest.id,name:e.manifest.name,available:e.available,...(e.manifest.defaults?{defaults:e.manifest.defaults}:{})});
   return {
+    async available(){return [...(await discover()).byId.values()].filter(w=>w.available);},
     async list(writable){const {byId,collection}=await discover();return {workspaces:[...byId.values()].map(publicInfo).sort((a,b)=>a.id.localeCompare(b.id)),writable,canCreate:writable&&!!collection};},
     async get(id){if(!validWorkspaceId(id))fail(400,'请先选择工作区。');const {byId,rejected}=await discover();
       if(rejected.has(id))fail(409,'多个目录声明相同工作区编号。');const entry=byId.get(id);if(!entry)fail(404,'工作区不存在或尚未登记。');if(!entry.available)fail(503,'工作区未连接，请检查挂载和配置。');return entry;},

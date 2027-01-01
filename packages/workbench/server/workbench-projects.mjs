@@ -56,27 +56,27 @@ export async function createProject(req, rootReal, workspace) {
   await safeDir(rootReal);
   const release=workspace?await reserveIssue(rootReal,data.number):async()=>{};
   try{
-  try{await mkdir(path,{mode:0o700});}catch(err){if(err.code==='EEXIST')fail(409,'项目已存在，不覆盖。');throw err;}
-  const project=await safeDir(path),created=[];
-  try{
-    await mkdir(sub,{mode:0o700});created.push(sub);await safeDir(sub);
-    const dir=join(sub,'assets');await mkdir(dir,{mode:0o700});created.push(dir);
-    const style=styles[workspace?.defaults?.style??'science'];
-    const projectDoc=workspace?{shots:[],captions:[],...style,exportPreset:workspace.defaults?.exportPreset??'standard'}:{shots:[],captions:[]};
-    const production=workspace?{episode:workspace.id+'_ep'+String(data.number).padStart(2,'0'),steps:[]}:{videos:[]};
-    for(const [file,value] of [['draft.json',{shots:[],captions:[]}],['project.json',projectDoc],['production.json',production]]) {
-      await assertSameDir(path,project);await safeDir(sub);
-      const target=join(sub,file),f=await open(target,'wx',0o600);created.push(target);
-      try{await f.writeFile(JSON.stringify(value,null,2)+'\n');await f.sync();}finally{await f.close();}
+    try{await mkdir(path,{mode:0o700});}catch(err){if(err.code==='EEXIST')fail(409,'项目已存在，不覆盖。');throw err;}
+    const project=await safeDir(path),created=[];
+    try{
+      await mkdir(sub,{mode:0o700});created.push(sub);await safeDir(sub);
+      const dir=join(sub,'assets');await mkdir(dir,{mode:0o700});created.push(dir);
+      const style=styles[workspace?.defaults?.style??'science'];
+      const projectDoc=workspace?{shots:[],captions:[],...style,exportPreset:workspace.defaults?.exportPreset??'standard'}:{shots:[],captions:[]};
+      const production=workspace?{episode:workspace.id+'_ep'+String(data.number).padStart(2,'0'),steps:[]}:{videos:[]};
+      for(const [file,value] of [['draft.json',{shots:[],captions:[]}],['project.json',projectDoc],['production.json',production]]) {
+        await assertSameDir(path,project);await safeDir(sub);
+        const target=join(sub,file),f=await open(target,'wx',0o600);created.push(target);
+        try{await f.writeFile(JSON.stringify(value,null,2)+'\n');await f.sync();}finally{await f.close();}
+      }
+      return {id,name:id};
+    }catch(error){
+      // Cleanup only our files, only if the project directory still denotes our inode.
+      try{await assertSameDir(path,project);for(const p of created.reverse()){
+        const s=await lstat(p).catch(()=>null);if(s?.isDirectory())await rmdir(p);else if(s?.isFile())await unlink(p);
+      }await rmdir(path);}catch{/* preserve any unexpected external contents */}
+      throw error;
     }
-    return {id,name:id};
-  }catch(error){
-    // Cleanup only our files, only if the project directory still denotes our inode.
-    try{await assertSameDir(path,project);for(const p of created.reverse()){
-      const s=await lstat(p).catch(()=>null);if(s?.isDirectory())await rmdir(p);else if(s?.isFile())await unlink(p);
-    }await rmdir(path);}catch{/* preserve any unexpected external contents */}
-    throw error;
-  }
   }finally{await release();}
 }
 export async function importAsset(req,rootReal,projectId,filename) {

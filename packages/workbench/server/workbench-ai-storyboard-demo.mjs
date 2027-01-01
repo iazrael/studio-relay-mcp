@@ -232,7 +232,7 @@ export function createStoryboardDemo() {
   process.env.STUDIO_WORKBENCH_WRITE = '1';
   let workbench;
   try {
-    workbench = createWorkbench({ port: 0, aiDemo, projectsRoot: root, mcp: {call:async()=>{throw new McpOffline();}} });
+    workbench = createWorkbench({ singleRootFixture:true,port: 0, aiDemo, projectsRoot: root, mcp: {call:async()=>{throw new McpOffline();}} });
   } finally {
     if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = previous;
