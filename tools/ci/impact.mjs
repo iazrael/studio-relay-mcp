@@ -37,6 +37,8 @@ export function classify(paths) {
       // CLI-only tooling never loads Google browser tests; src and test
       // changes may affect the local fixture provider contract.
       if(!path.startsWith('packages/mcp/tools/')) impact.flow=true;
+      // Native video accepts media through flow-batch and its flow-job helper.
+      if(/^packages\/mcp\/tools\/flow-(?:batch|job)\.mjs$/.test(path)) impact.native=true;
       // The owner is injected through the public runtime port. Its actual
       // semantics aren't discoverable in static imports of that port.
       if(/^packages\/mcp\/src\/(?:queue|studio|tab-slots|cdp-download|png-alpha)\.mjs$/.test(path))
