@@ -32,6 +32,7 @@ async function derive({rootReal,projectId,shotId,queue,dir,snapshot,settings}){
   const project=await safeBytes(dir,'project.json',4*1024*1024);if(project?sha(project)!==snapshot.sources.project?.sha256:snapshot.sources.project!==null)throw new GenerationError('项目来源已变化，请重新核对。');
   const source=(project?JSON.parse(project):{}).shots?.filter(s=>s.id===shotId);let flow;
   if(shot.draftAdded===true){
+    if(!shot.source&&!shot.adoptedCandidate)throw new GenerationError('待准备镜头请先绑定素材并保存，再核对生成。');
     settings=validateSettings(settings);
     const allowed=availableFrames(shot);if(!allowed.includes(settings.startFrame)||settings.endFrame&&!allowed.includes(settings.endFrame))throw new GenerationError('首尾帧必须是当前保存镜头的明确图片引用。');
     flow={model:settings.model,aspect_ratio:settings.aspectRatio,start_frame:settings.startFrame,end_frame:settings.endFrame};

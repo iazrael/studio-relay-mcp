@@ -174,9 +174,11 @@ export function buildTimeline({shots=[],captions=[],voice=[],bgm=[],assets=[],mo
     return added.length?[...keep,...added].sort((x,y)=>x.start-y.start):keep;
   };
   const music=track('bgm',bgm);
-  const result={picture,unplaced,captions:a.cues??mapped,voice:role('voice',track('voice',voice)),
+  const unbound=draft?shots.filter(s=>s.draftAdded&&!s.source&&!s.adoptedCandidate?.source):[];
+  const result={picture,unplaced,unbound,captions:a.cues??mapped,voice:role('voice',track('voice',voice)),
     bgm:role('bgm',draft?music.map(x=>({...x,end:Math.min(x.end,pictureEnd)})).filter(span):music),sfx:role('sfx'),notes,pictureEnd};
-  result.exportBlock=a.clips.some(c=>!c.source)?'音频素材不存在或不可用，请重新选择。':
+  result.exportBlock=unbound.length?unbound.length+' 个待准备镜头未绑定画面，请补齐画面后导出。':
+    a.clips.some(c=>!c.source)?'音频素材不存在或不可用，请重新选择。':
     a.clips.some(c=>c.end>pictureEnd+.000001)?'音频片段超出画面，请调整片段后导出。':result.voice.some(s=>s.end>pictureEnd+.02)?'配音超出画面，请调整音轨或镜头时长后导出。':
     result.captions.some(c=>c.end>pictureEnd)?'字幕超出画面，请调整字幕起止时间后导出。':'';
   result.end=Math.max(0,...[result.picture,result.captions,result.voice,result.bgm,result.sfx].flat().map(x=>x.end));

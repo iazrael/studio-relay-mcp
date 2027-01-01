@@ -59,7 +59,7 @@ const DISK_FIELDS = ['audioHashes','candidateHashes','format', 'version', 'proje
 const IMMUTABLE_LABELS = {
   draftAdded:'新增镜头标记', source: '来源', start: '原始时间', end: '原始时间', captionTexts: '字幕', candidateIds: '候选',
 };
-const EDITABLE_OF = shot => ({adoptedCandidate:shot.adoptedCandidate ?? null,duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
+const EDITABLE_OF = shot => ({...(shot.draftAdded?{source:shot.source}:{}),adoptedCandidate:shot.adoptedCandidate ?? null,duration: shot.duration, narration: shot.narration, prompt: shot.prompt, referenceIds: shot.referenceIds});
 const WRITE_LOCKED = {writable: {enabled: false, reason: 'write_locked'}};
 const DRIFT_MESSAGE = '工程来源文件已变化，草稿转为只读冲突：请人工比较旧草稿与最新来源，刷新或重试都不会恢复保存，服务不会自动覆盖或改基线。';
 
@@ -491,6 +491,7 @@ function checkGroundShots(groundShots, doc, enforceLocks) {
     const client = clientById.get(ground.id);
     if(!client)continue;
     for (const [key, label] of Object.entries(IMMUTABLE_LABELS)) {
+      if(key==='source' && ground.draftAdded && client.draftAdded && !ground.locked && !ground.adoptedCandidate && !client.adoptedCandidate) continue;
       if (!sameJson(ground[key], client[key])) fail(400, `分镜 ${ground.id} 的${label}与服务器口径不一致，拒绝保存。`);
     }
   }
@@ -582,10 +583,12 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
     const {captions} = await readTimeline(root,projectId);
     if (Object.keys(doc.timeline.captions).some(index=>Number(index)>=captions.length)) fail(400,'字幕索引已失效，请重读时间轴。');
   }
+  const boundShots=doc.shots.filter(s=>s.draftAdded && s.source!==null);
+  const registered=boundShots.length?new Set((await scanAssets(root,projectId)).filter(a=>['image','video'].includes(a.kind)&&a.path.startsWith('制作/assets/')).map(a=>a.path.slice('制作/'.length))):new Set();
   for(const shot of doc.shots) {
     // New shots own only a safe, existing project asset, never an arbitrary host path.
-    // An ordinary source cannot be substituted after it becomes a saved shot.
-    if(shot.draftAdded && !await candidateMediaHash(join(root,projectId,DRAFT_DIR),shot.source))
+    // null is an intentional planning placeholder, not a fake media path.
+    if(shot.draftAdded && shot.source!==null && (!registered.has(shot.source)||!await candidateMediaHash(join(root,projectId,DRAFT_DIR),shot.source)))
       fail(400,'新增镜头来源缺失或路径不安全，请重新选择。');
     const c=shot.adoptedCandidate;
     if(!c) continue;

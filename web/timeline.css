@@ -133,7 +133,6 @@
   .timeline-modes { order: 2; padding-inline: 0; }
   .timeline-zoom { order: 2; margin-left: auto; }
   .timeline-bar::after { content: ''; order: 1; flex-basis: 100%; }
-  .sb-page:has(.timeline:not([hidden])) #undo { display: none; }
 }
 @media (max-width: 319px) {
   .timeline-clock { font-size: 11px; }
@@ -369,3 +368,8 @@
 .timeline-monitor-sheet [data-listen] small{margin-inline-start:auto;color:var(--green)}
 .timeline-monitor-sheet [data-listen][aria-pressed=true] small{color:var(--text-3)}
 @media(max-width:767px){.timeline-bar .timeline-mute .timeline-monitor-open{width:88px;font-size:11px;gap:4px}}
+.timeline-picture .timeline-clip--planned{border:1px dashed var(--line-strong);background:var(--raised);color:var(--text-3)}
+.timeline-preview.timeline-preview--planned{background:var(--raised);border:1px dashed var(--line-strong)}
+.timeline-preview--planned .timeline-preview-note{color:var(--text-3)}
+.timeline-preview--planned .timeline-preview-label{color:var(--text-2)}
+.timeline-render-open.btn:not(.btn--primary){background:var(--raised);border-color:var(--line-strong);color:var(--text-2)}

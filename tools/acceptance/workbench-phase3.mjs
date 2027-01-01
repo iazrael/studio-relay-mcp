@@ -54,8 +54,8 @@ async function ui(path,action,method='POST'){
  const body=await res.json();assert.ok(res.ok(),JSON.stringify(body));return {status:res.status(),body,request:res.request().postDataJSON()};
 }
 async function save(){
- const saveTrack=page.getByRole('button',{name:'保存草稿',exact:true});
- const control=await saveTrack.isVisible()?saveTrack:page.locator('#save');
+ const control=page.getByRole('button',{name:'保存草稿',exact:true});
+ assert.equal(await control.count(),1);assert.equal(await control.getAttribute('id'),'save');assert.ok(await control.isVisible());
  const result=await ui(api+'/storyboard-draft',()=>control.click(),'PUT');revision=result.body.version;return result.body.draft;
 }
 async function enterTimeline(){
