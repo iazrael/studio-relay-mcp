@@ -1,7 +1,7 @@
 // Independent local user journey. No existing projects, accounts or external generation.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,6 +97,13 @@ function verifyCutPixels(file) {
   report.cutPixels={frames:[191,192,311,312],rgb};
   const green=([r,g,b])=>g-r>75 && g-b>45;
   assert.deepEqual(rgb.map(green),[false,true,true,false],'5s adopted clip must occupy exactly frames 192–311');
+}
+function audioRms(file,start) {
+  const pcm=execFileSync(process.env.FFMPEG || 'ffmpeg',['-v','error','-ss',String(start),'-i',file,'-t','3',
+    '-map','0:a:0','-ar','16000','-ac','1','-f','s16le','pipe:1'],{timeout:30_000});
+  assert.ok(pcm.length>=92_000,'3s of PCM must be present');
+  let sum=0;for(let i=0;i<pcm.length;i+=2) sum+=(pcm.readInt16LE(i)/32768)**2;
+  return Math.sqrt(sum/(pcm.length/2));
 }
 const sha=data=>createHash('sha256').update(data).digest('hex');
 try {
@@ -198,6 +205,16 @@ try {
     const getFilm=async()=>{const r=await page.request.get(origin+receipt.mediaUrl);assert.equal(r.status(),200);return r.body();};
     const media=await getFilm(),published=join(scratch,'served.mp4');writeFileSync(published,media);
     inspectFilm(published,41,'draftFilm'); verifyCutPixels(published);
+    const speech=audioRms(published,0.2),quiet=audioRms(published,30);
+    report.draftAudio={speechRms:speech,quietRms:quiet};
+    assert.ok(speech>0.01 && quiet<0.0005,'actual audio samples must contain voice at the start and silence after the narration');
+    const srt=readFileSync(join(projects,issue,receipt.directory,'film.srt'),'utf8');
+    const cues=srt.trim().split(/\r?\n\s*\r?\n/).map(c=>c.split(/\r?\n/));
+    assert.equal(cues.length,10);
+    assert.deepEqual(cues[2].slice(1),['00:00:08,000 --> 00:00:13,000','雨巷镜头 3']);
+    assert.deepEqual(cues[3].slice(1),['00:00:13,000 --> 00:00:17,000','雨巷镜头 4']);
+    report.adoptedCaption=cues[2][1];
+
     const renders=join(dir,'renders');const versions=readdirSync(renders).sort();
     const retry=revision=>page.request.post(endpoint,{headers:{origin},data:{baseRevision:revision}});
     const stale=await retry(receipt.revision-1);assert.equal(stale.status(),409);
@@ -205,7 +222,7 @@ try {
     // Simulate a disconnected source in the disposable fixture; restore it even on failure.
     renameSync(candidate,parked);
     try {
-      const missing=await retry(receipt.revision);assert.ok(!missing.ok(),'missing input must reject export');
+      const missing=await retry(receipt.revision);assert.ok([409,422].includes(missing.status()),'missing candidate must give an actionable conflict/validation error: '+missing.status());
       report.exportFailure={stale:stale.status(),missing:missing.status()};
       assert.deepEqual(readdirSync(renders).sort(),versions,'failed export must not publish an incomplete take');
       assert.equal(sha(await getFilm()),sha(media),'previous published take must remain identical');
