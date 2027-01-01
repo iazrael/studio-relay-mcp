@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {PNG} from 'pngjs';
 import {createHash} from 'node:crypto';
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
-import {mkdtemp,mkdir,readdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readdir,readFile,writeFile,rm,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -108,4 +108,28 @@ const job=await manager.start(${JSON.stringify(id)},${JSON.stringify(options)});
   const done=await eventually(()=>manager.get(id,fresh.id),j=>['completed','failed'].includes(j.status));
   assert.equal(done.status,'completed',JSON.stringify(done));assert.equal((await manager.list(id)).length,2);
   assert.equal((await manager.get(id,renderId)).status,'interrupted');
+});
+
+test('挂载断开时不新建日志、不丢历史，复联后仅明确启动新任务',{skip,timeout:30000},async t=>{
+  const {root,id,base,options}=await fixture(t);
+  let resume;
+  const manager=createRenderJobs({root,renderTimeline:async(_root,_id,{onStage})=>{
+    await new Promise(resolve=>{resume=resolve;});await onStage('rendering');throw Error('missing drive');
+  }});
+  t.after(()=>manager.close());
+  const job=await manager.start(id,options);
+  const offline=root+'-offline';await rename(root,offline);
+  try{
+    await assert.rejects(manager.list(id),{code:'ENOENT'});
+    resume();await manager.close();
+    assert.equal(manager.busy(id),false);
+  }finally{await rename(offline,root);}
+  const reopened=createRenderJobs({root});t.after(()=>reopened.close());
+  const old=await readFile(join(base,'renders','.jobs.json'));
+  assert.equal((await reopened.get(id,job.id)).status,'interrupted');
+  assert.deepEqual(await readFile(join(base,'renders','.jobs.json')),old);
+  const next=await reopened.start(id,options);
+  await eventually(()=>reopened.get(id,next.id),j=>j.status==='completed'||j.status==='failed');
+  assert.equal((await reopened.get(id,next.id)).status,'completed');
+  assert.equal((await reopened.list(id)).length,2);
 });
