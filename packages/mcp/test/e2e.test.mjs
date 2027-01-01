@@ -1,8 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import {startHttp} from './http-fixture.mjs';
 import { mkdtemp, readFile, readdir, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,22 +11,12 @@ import { recipe, generationTimeout } from '../src/config.mjs';
 import { config as fixtureConfig } from './fixture.mjs';
 import { audioFormat } from '../src/audio.mjs';
 
-const entry=fileURLToPath(new URL('./start.mjs',import.meta.url));
 let root, client;
 const clients=[];
 async function start(home,extra={}) {
-  const mcp=new Client({name:'studio-relay-test',version:'1.0.0'},{
-    versionNegotiation:{mode:{pin:'2026-07-28'}},
-  });
-  const transport=new StdioClientTransport({
-    command:process.execPath,args:[entry],env:{...process.env,STUDIO_HOME:home,...extra},stderr:'pipe',
-  });
-  const c={
-    close:()=>mcp.close(), list:()=>mcp.listTools(),
-    tool:(name,args)=>mcp.callTool({name,arguments:args}),
-  };
+  const {client:mcp,close,url,token}=await startHttp(home,extra);
+  const c={close,url,token,list:()=>mcp.listTools(),tool:(name,args)=>mcp.callTool({name,arguments:args})};
   clients.push(c);
-  await mcp.connect(transport);
   assert.equal(mcp.getProtocolEra(),'modern');
   assert.equal(mcp.getServerVersion().name,'studio-relay-mcp');
   return c;
@@ -59,7 +47,7 @@ after(async()=>{
 
 test('MCP 枚举、两个会话隔离、同编号只点击一次',async()=>{
   const {tools}=await client.list();
-  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','studio_reconcile','list_options','browser_tabs','browser_release_draw','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download']);
+  assert.deepEqual(tools.map(t=>t.name),['flow_image','flow_video','flow_trim','discuss','draw','tts','lyria','job_status','job_retry_download','studio_reconcile','list_options','browser_tabs','browser_release_draw','browser_close','flow_preflight','flow_list_assets','flow_get_asset','flow_reconcile','flow_download','generation_prepare','generation_submit','job_list','job_detail','job_revision','job_action','artifact_stage','job_artifact_read','job_media']);
   assert.equal((await client.tool('tts',{request_id:'blank-speech',text:'  '})).isError,true);
   assert.equal((await client.tool('lyria',{request_id:'invalid-music',prompt:'test',references:['ref.png']})).isError,true);
   assert.equal((await ask(client,'a1','alpha','a-first')).structuredContent.status,'queued');
@@ -275,27 +263,15 @@ test('未校准思考控件时，显式等级不提交', {skip:process.env.TEST_
 });
 
 
-test('旧协议 initialize 被拒绝，而且 discovery 不占用工作目录', async()=>{
+test('旧协议 initialize 被拒绝，discovery 不生成历史任务或启动 Chrome', async()=>{
   const home=join(root,'modern-only');
   const c=await start(home);
   await c.list();
-  await assert.rejects(readdir(home),{code:'ENOENT'});
-  const p=spawn(process.execPath,[entry],{stdio:['pipe','pipe','ignore'],env:{...process.env,STUDIO_HOME:home}});
-  try {
-    p.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{
-      protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'legacy',version:'1'},
-    }})+'\n');
-    let text='';
-    for await (const chunk of p.stdout) {
-      text+=chunk;
-      if (text.includes('\n')) break;
-    }
-    const reply=JSON.parse(text.trim());
-    assert.equal(reply.error.code,-32022);
-  } finally {
-    p.stdin.end();
-    p.kill();
-  }
+  assert.equal((await c.tool('job_list',{})).structuredContent.total,0);
+  assert.deepEqual(await clicks(home),[]);
+  const response=await fetch(c.url,{method:'POST',headers:{Authorization:'Bearer '+c.token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'legacy',version:'1'}}})});
+  const reply=await response.json();
+  assert.equal(reply.error.code,-32022);
 });
 
 

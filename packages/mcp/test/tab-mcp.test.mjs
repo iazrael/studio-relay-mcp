@@ -5,17 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import {startHttp} from './http-fixture.mjs';
 
 test('MCP returns capacity pause with original blockers and a read-only tab inventory',{timeout:20000},async t=>{
   const home=await mkdtemp(join(tmpdir(),'studio-tab-mcp-'));
-  const client=new Client({name:'tab-admission-test',version:'1.0.0'},
-    {versionNegotiation:{mode:{pin:'2026-07-28'}}});
-  t.after(async()=>{try{await client.close();}finally{await rm(home,{recursive:true,force:true});}});
-  const entry=fileURLToPath(new URL('./start.mjs',import.meta.url));
-  await client.connect(new StdioClientTransport({command:process.execPath,args:[entry],
-    env:{...process.env,TEST_BROWSER:'0',STUDIO_HOME:home}}));
+  const {client,close}=await startHttp(home,{TEST_BROWSER:'0'});
+  t.after(async()=>{try{await close();}finally{await rm(home,{recursive:true,force:true});}});
   const call=async(name,args)=>{
     const reply=await client.callTool({name,arguments:args});
     assert.ok(!reply.isError,JSON.stringify(reply.structuredContent));

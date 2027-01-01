@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync,readFileSync,writeFileSync } from 'node:fs';
+import {execFileSync,spawnSync} from 'node:child_process';
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,4 +199,19 @@ test('图片和裁剪下载故障后均从 SQLite 取回原证据，不进入提
       inputMap.get(q.db.get(args.request_id).kind).proof);
   }
   assert.deepEqual(downloaded,['image','trim']);
+});
+
+const ff=process.env.FFMPEG || (existsSync('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')?'/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg':'ffmpeg');
+const filters=spawnSync(ff,['-hide_banner','-filters'],{encoding:'utf8'}).stdout??'';
+test('真实 MP4 补取落盘另存，指纹相同且可完整解码',{skip:!filters},async t=>{
+  const dir=await dataPath(t), original=join(dir,'original.mp4'),damaged=join(dir,'delivery.mp4');
+  execFileSync(ff,['-v','error','-f','lavfi','-i','testsrc2=s=180x320:r=24:d=1','-c:v','libx264',original]);
+  const expected=await artifactFingerprint(original,{mp4:true});
+  const data=readFileSync(original),partial=data.subarray(0,-16);
+  writeFileSync(damaged,partial);
+  assert.equal(await artifactFingerprint(damaged,{mp4:true}),null);
+  const restored=await publishArtifact(original,damaged,{mp4:true,recovery:expected});
+  assert.deepEqual(await artifactFingerprint(restored.path,{mp4:true}),expected);
+  assert.deepEqual(readFileSync(damaged),partial);
+  execFileSync(ff,['-v','error','-xerror','-i',restored.path,'-f','null','-']);
 });

@@ -1,21 +1,26 @@
 import { isSafeError } from './errors.mjs';
-import { resolve } from 'node:path';
+import { resolve,join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
-import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { listenMcp,mcpToken,mcpPort } from './http.mjs';
 import { z } from 'zod';
-import { root, readConfig, expectedModel } from './config.mjs';
+import { root, readConfig, expectedModel,resolveJobPlan } from './config.mjs';
 import { JobQueue } from './queue.mjs';
 import {id,tools,jobOutput,definitions,flowInput,studioInputs} from './schemas.mjs';
 export {flowInput,studioInputs} from './schemas.mjs';
 import { flowKinds } from './flow.mjs';
 import { listOptions } from './options.mjs';
+import { taskMeta,taskDetail,listTasks } from './task-view.mjs';
+import { performAction } from './queue-actions.mjs';
+import { createTransfers,digest,chunkSize } from './transfer.mjs';
 
 const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]});
 const errorReply=error=>{
   const message=isSafeError(error)
     ? error.message : '本地任务操作失败，请检查配置与存储。';
-  return wrap({error:message},true);
+  return wrap({error:message,...(error?.code==='RECONCILE_CHANGED'?{code:error.code}:{})},true);
 };
 const safeReply=async call=>{
   try { return wrap(await call()); }
@@ -34,7 +39,7 @@ function normalize(kind,{request_id,session,prompt,text,model,thinking_level,ref
   };
 }
 
-export function buildServer(queue,config={},closeBrowser=external=>queue().closeBrowser(external)) {
+export function buildServer(queue,config={},closeBrowser=external=>queue().closeBrowser(external),extras) {
   const server=new McpServer({name:'studio-relay-mcp',version:'0.2.0'});
   for (const [kind,[description,inputSchema]] of Object.entries(definitions)) {
     server.registerTool(kind,{description:description+' 返回任务编号，用 job_status 查看结果。',inputSchema,outputSchema:jobOutput},
@@ -96,55 +101,90 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
     description:name==='flow_reconcile'?'核对原任务跟踪标记或已确认 ID，匹配后下载，绝不生成。':'只补下载原 Flow 任务已确认的产物，不重新生成或编辑。',
     inputSchema:z.strictObject({request_id:id}),outputSchema:jobOutput,
   },({request_id})=>safeReply(()=>queue().recoverFlow(request_id,name==='flow_download')));
+  if(extras){
+    const readOnly={readOnlyHint:true,openWorldHint:false};
+    const plain=(name,description,schema,call,annotations)=>server.registerTool(name,{description,inputSchema:schema,annotations},input=>safeReply(()=>call(input)));
+    const generationInput=z.strictObject({tool:z.enum(tools),args:z.record(z.string(),z.unknown())});
+    const hash=z.string().regex(/^[a-f0-9]{64}$/);
+    const parseGeneration=({tool,args})=>{
+      const check=definitions[tool][1].safeParse(args);
+      if(!check.success)throw Error('生成请求参数无效。');
+      const parsed=flowKinds.includes(tool)?check.data:normalize(tool,check.data);
+      return {args:parsed,plan:resolveJobPlan(config,tool,parsed)};
+    };
+    const planHash=plan=>digest(JSON.stringify(plan));
+    plain('generation_prepare','只核对原任务参数和校准计划，不执行生成。',generationInput,input=>{
+      const {args,plan}=parseGeneration(input);
+      const model=flowKinds.includes(input.tool)?{id:plan.modelId,label:plan.modelId}:expectedModel({...config[input.tool],modelId:plan.modelId},input.tool);
+      return {args,plan,plan_sha256:planHash(plan),model};
+    },readOnly);
+    plain('generation_submit','按已确认计划提交生成，保持原 request_id 幂等。',generationInput.extend({plan_sha256:hash}),input=>{
+      const {args,plan}=parseGeneration(input);
+      if(planHash(plan)!==input.plan_sha256)throw Error('生成计划已改变，请重新确认。');
+      return queue().submit(input.tool,args);
+    });
+    plain('job_list','按状态、恢复类型、编号查询任务。',z.strictObject({
+      state:z.string().max(40).optional(),class:z.string().max(40).optional(),q:z.string().max(80).optional(),
+      limit:z.number().int().min(1).max(2000).optional(),offset:z.number().int().min(0).optional(),
+    }),input=>({...listTasks(queue().db.db,input),meta:taskMeta(queue())}),readOnly);
+    plain('job_detail','按原编号只读查询任务与确认凭据。',z.strictObject({request_id:id}),({request_id})=>{
+      const job=taskDetail(queue(),request_id);
+      if(job?.result?.filename&&!job.result.sha256){const v=extras.transfer.outputHash(request_id);if(v)Object.assign(job.result,v);}
+      return {job,meta:taskMeta(queue())};
+    },readOnly);
+    plain('job_revision','只读查询任务视图版本和生成服务状态。',z.strictObject({}),()=>({
+      revision:extras.revision(),available:!queue().closing&&!queue().browserClosing,
+      paused:[...queue().paused.keys()],managed:!config.chromeEndpoint,meta:taskMeta(queue()),
+    }),readOnly);
+    plain('job_action','恢复、核对或补下载原任务，重新检查可用操作。',z.strictObject({
+      request_id:id,action:z.enum(['resume','studio_reconcile','flow_reconcile','job_retry_download','flow_download']),fingerprint:hash.optional()
+    }),({request_id,action,fingerprint})=>{
+      if(fingerprint&&action!=='studio_reconcile')throw Error('核对凭据不适用。');
+      return performAction(queue(),request_id,action,fingerprint);
+    });
+    plain('artifact_stage','将经过指纹校验的本地参考图分块暂存，绝不覆盖既有文件。',z.strictObject({
+      sha256:hash,format:z.enum(['png','jpg','webp']),name:z.string().max(200).optional(),total_bytes:z.number().int().min(1).max(20*chunkSize),
+      offset:z.number().int().min(0),data:z.string().min(4).max(Math.ceil(chunkSize/3)*4),
+    }),v=>extras.transfer.stage(v));
+    plain('job_artifact_read','读取已完成原任务的经验证产物块。',z.strictObject({
+      request_id:id,sha256:hash,offset:z.number().int().min(0).max(80*chunkSize)
+    }),v=>extras.transfer.read(v),readOnly);
+    plain('job_media','按原任务和候选尺寸查已确认的产物及参考指纹。',z.strictObject({
+      request_id:id.optional(),sizes:z.array(z.number().int().min(1).max(80*chunkSize)).max(10000)
+    }),v=>extras.transfer.media(v),readOnly);
+  }
   return server;
 }
 
-export function serve(dataRoot,config,open,attachCompanion) {
-  let state;
-  let stopping=false;
-  // Discovery can spawn a temporary SDK child process. Do not acquire the
-  // workspace/browser lock or resume queued jobs during discovery.
-  const queue=()=>{
-    if (stopping) throw new Error('MCP 正在关闭。');
-    return state ??= new JobQueue(dataRoot,config,open);
-  };
-  // Only the composition root can opt in to a companion. Peeking must never create a queue.
-  const companion=attachCompanion?.({dataRoot,peek:()=>stopping ? undefined : state});
-  class LocalTransport extends StdioServerTransport {
-    async close() {
-      stopping=true;
-      try { await super.close(); } finally { await companion?.close(); await state?.close(); }
-    }
-  }
-  const handle=serveStdio(()=>buildServer(queue,config,external=>{
-    if (stopping) throw new Error('MCP 正在关闭。');
-    return state?.closeBrowser(external) ?? {status:'already_closed'};
-  }),{
-    legacy:'reject',transport:new LocalTransport(),
-    onerror:error=>console.error('MCP transport:',error.name),
-  });
-  function stop() {
-    if (stopping) return;
-    stopping=true;
-    void handle.close().catch(error=>{
-      console.error('MCP shutdown:',error.name);
-      process.exitCode=1;
-    });
-  }
-  process.once('SIGTERM',stop);
-  process.once('SIGINT',stop);
-  // A crashed client only closes the stdio pipe without sending a signal;
-  // treat EOF like SIGTERM so orphaned servers don't accumulate (25 leaked).
-  process.stdin.once('end',stop);
-  process.stdin.once('close',stop);
-  return handle;
+export async function serve(dataRoot,config,open,{port=mcpPort(),token=mcpToken()}={}) {
+  // One process owns the persistent lock and job store. Store startup recovery
+  // holds queued jobs but does not schedule them; discovery does not start Chrome.
+  const state=new JobQueue(dataRoot,config,open);
+  let reader,transfer,http,closing;
+  try{
+    reader=new DatabaseSync(join(dataRoot,'relay.sqlite'),{readOnly:true});
+    reader.exec('PRAGMA busy_timeout=2000');
+    transfer=createTransfers(state);
+    const instance=randomUUID();
+    const revision=()=>JSON.stringify([instance,reader.prepare('PRAGMA data_version').get().data_version,
+      [...state.paused.keys()],Boolean(state.worker),Boolean(state.browserClosing),state.closing]);
+    http=await listenMcp(()=>buildServer(()=>state,config,external=>state.closeBrowser(external),{revision,transfer}),{port,token});
+  }catch(error){reader?.close();transfer?.close();await state.close();throw error;}
+  const close=()=>closing??=(async()=>{
+    state.closing=true;
+    try{await http.close();}finally{reader.close();transfer.close();await state.close();}
+  })();
+  return {server:http.server,close};
 }
 
-export function start(attachCompanion) {
+export async function start(){
   let config={};
-  try { config=readConfig(); }
-  catch (error) { if (error.code!=='ENOENT') throw error; }
-  return serve(root,config,undefined,attachCompanion);
+  try{config=readConfig();}catch(error){if(error.code!=='ENOENT')throw error;}
+  const service=await serve(root,config);
+  console.log('MCP listening http://127.0.0.1:'+service.server.address().port+'/mcp');
+  const stop=()=>void service.close().catch(error=>{console.error('MCP shutdown:',error.name);process.exitCode=1;});
+  process.once('SIGINT',stop);
+  process.once('SIGTERM',stop);
+  return service;
 }
-
-if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) start();
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await start();

@@ -18,4 +18,9 @@ if (process.env.FIXTURE_OPTIONS==='1') {
   config.tts.options={voice:{type:'picker',control:'#voice',read:'#voice',search:'#voice-query'}};
   config.discuss.options={system_instructions:{type:'text',control:'#system',default:''}};
 }
-serve(process.env.STUDIO_HOME,config,process.env.TEST_BROWSER==='1'?launchFixture:launchDouble);
+const open=process.env.FIXTURE_OPEN_FAIL==='1'?async()=>{throw Error('模拟浏览器未连接。');}:process.env.TEST_BROWSER==='1'?launchFixture:launchDouble;
+const service=await serve(process.env.STUDIO_HOME,config,open);
+console.log('MCP listening http://127.0.0.1:'+service.server.address().port+'/mcp');
+const close=()=>void service.close().catch(()=>{process.exitCode=1;});
+process.once('SIGINT',close);
+process.once('SIGTERM',close);
