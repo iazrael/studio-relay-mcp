@@ -43,7 +43,7 @@ const state = {
 };
 
 const mqDesktop = matchMedia('(min-width: 1120px)');
-const mqNarrow = matchMedia('(max-width: 767px)');
+const mqNarrow = matchMedia('(max-width: 767px), (pointer: coarse) and (max-width: 1024px)');
 
 /* ── 工具 ─────────────────────────────────────────────── */
 

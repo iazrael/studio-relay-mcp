@@ -402,7 +402,7 @@ body[data-detail="open"] .detail { visibility: visible; }
    with the slot entry. Expanded diagnostics are deliberate, not default. */
 .task-meta-group{flex:none}
 .task-diagnostics summary .icon{display:none}
-@media(max-width:767px) {
+@media(max-width:767px),(pointer:coarse) and (max-width:1024px) {
   body[data-detail]{--bar-height:var(--compact-bar)}
   body[data-detail] .topbar{height:calc(var(--bar-height) + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
   body[data-detail] .layout{height:calc(100dvh - var(--bar-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
@@ -437,7 +437,7 @@ body[data-detail="open"] .detail { visibility: visible; }
   .board .segmented > button{min-height:44px;min-width:44px;padding:0 8px;font-size:12px;}
   .board .segmented__indicator{top:6px;bottom:6px}
   .board .stage{padding:var(--compact-pad)}
-  .detail{height:100dvh;inset:0;border-radius:0;border:0}
+  .detail{height:100dvh;inset:0;width:auto;border-radius:0;border:0}
   .detail__bar{min-height:calc(var(--compact-bar) + env(safe-area-inset-top));padding:env(safe-area-inset-top) var(--compact-pad) 0;gap:2px}
   .detail__scroll{padding:8px var(--compact-pad) max(12px,env(safe-area-inset-bottom))}
   .detail__close{min-width:44px;min-height:44px}
@@ -445,4 +445,11 @@ body[data-detail="open"] .detail { visibility: visible; }
 }
 @media(max-width:350px){
  .recovery .chip .icon{display:none}
+}
+
+@media(pointer:coarse) and (min-width:768px) and (max-width:1024px) and (orientation:landscape){
+  .board .toolbar{display:flex;flex-wrap:nowrap}
+  .board .field--search{flex:1;min-width:140px}
+  .board .segmented{flex:1;min-width:0}
+  .board .toolbar__count{flex:none}
 }

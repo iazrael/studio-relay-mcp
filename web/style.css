@@ -791,10 +791,17 @@ input { accent-color: var(--accent); }
   .compact-action:focus-visible{outline-offset:0}
   .compact-action[data-glyph]::before{width:18px;height:18px}
 }
-@media(max-width:767px) {
+@media(max-width:767px),(pointer:coarse) and (max-width:1024px) {
   /* Only the library shell; other workspaces opt in on their own. */
   body[data-preview]{--bar-height:var(--compact-bar)}
-  body[data-preview] .topbar{gap:var(--compact-gap)}
+  body[data-preview] .topbar{gap:var(--compact-gap);height:calc(var(--bar-height) + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
+  body[data-preview] .shell{height:calc(100dvh - var(--bar-height) - env(safe-area-inset-top) - env(safe-area-inset-bottom));min-height:0;flex-direction:column}
+  body[data-preview] .projects{flex:1;width:auto;min-height:0;border:0}
+  body[data-preview][data-view=projects] .library{display:none}
+  body[data-preview][data-view=assets] .projects{display:none}
+  body[data-preview][data-view=assets] .library{display:flex;flex:1;min-height:0}
+  body[data-preview] .library__back{display:inline-flex}
+  body[data-preview] .preview__bar{display:flex}
   body[data-preview] .topbar .compact-action{background-clip:padding-box}
   body[data-preview] #project-write-note[data-writable=false]{display:block;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;}
   body[data-preview] .project-list-bar{padding-block:0}
@@ -824,7 +831,7 @@ input { accent-color: var(--accent); }
   .library .field--version > label{font-size:12px}
   .library .field--version select{min-height:44px;min-width:44px;width:clamp(64px,20vw,90px);padding-inline:3px 14px;font-size:16px;}
   .library .stage{padding:var(--compact-pad)}
-  .preview{height:100dvh;max-height:none;inset:0;border-radius:0;border:0}
+  .preview{height:100dvh;max-height:none;inset:0;width:auto;border-radius:0;border:0}
   .preview__bar{padding:env(safe-area-inset-top) var(--compact-pad) 0;min-height:calc(var(--compact-bar) + env(safe-area-inset-top));gap:2px}
   .preview__bar-project{display:none}
   .preview__bar-name{display:block;min-width:0;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:600}
@@ -837,6 +844,20 @@ input { accent-color: var(--accent); }
   .preview .media-stage{height:clamp(300px,58dvh,620px)}
   .lightbox__bar .btn{min-width:44px;min-height:44px}
 }
-@media(max-width:767px) and (orientation:landscape){
-  .preview .media-stage{height:clamp(200px,70dvh,420px)}
+@media(max-width:767px) and (orientation:landscape),(pointer:coarse) and (max-width:1024px) and (orientation:landscape){
+  .preview .media-stage{height:clamp(200px,77dvh,420px)}
+}
+/* Landscape phones use available width instead of stacking four toolbands. */
+@media(pointer:coarse) and (min-width:768px) and (max-width:1024px) and (orientation:landscape){
+  body[data-preview][data-view=assets] .library{display:grid;grid-template-columns:minmax(300px,40%) minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr)}
+  .library__nav{grid-column:1;grid-row:1}
+  .project-overview{grid-column:2;grid-row:1;border-bottom:1px solid var(--hairline)}
+  .asset-tabs{grid-column:1;grid-row:2}
+  .library .toolbar{grid-column:2;grid-row:2;display:flex;flex-wrap:nowrap;gap:4px;min-width:0;}
+  .library .field--search{flex:1;min-width:70px}
+  .library .toolbar__count{flex:none}
+  .library .field--version select{width:64px}
+  .library .segmented{flex:none}
+  .author-status{grid-column:1/-1;grid-row:3}
+  .library .stage{grid-column:1/-1;grid-row:4;min-height:0}
 }

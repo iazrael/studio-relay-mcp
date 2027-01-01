@@ -238,3 +238,27 @@ test('320px 素材网格保留半屏，搜索、类型、版本及预览触点�
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   }finally{await page.close();}
 });
+
+test('横屏触控用宽度排工具栏，旋转后放大入口不丢失',async()=>{
+  const page=await browser.newPage({viewport:{width:852,height:393},isMobile:true,hasTouch:true});
+  try{
+    await page.goto(origin);
+    await page.getByRole('button',{name:ISSUE_A,exact:true}).tap();
+    await page.getByRole('button',{name:'pic.png'}).waitFor();
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=200);
+    assert.equal(await page.locator('.projects').isVisible(),false);
+    await page.getByRole('button',{name:'pic.png'}).tap();
+    const img=page.locator('#preview img');
+    await img.waitFor();await img.evaluate(e=>e.dataset.rotationProof='retained');
+    const zoom=page.getByRole('button',{name:'放大查看'});
+    await page.locator('#preview').evaluate(e=>Promise.all(e.getAnimations().map(a=>a.finished)));
+    const hit=await zoom.boundingBox();assert.ok(Math.round(hit.width)>=44&&Math.round(hit.height)>=44);
+    await page.touchscreen.tap(hit.x+3,hit.y+3);
+    await page.locator('#lightbox[open]').waitFor();
+    await page.locator('#lightbox-close').tap();
+    await page.setViewportSize({width:393,height:852});
+    assert.equal(await img.getAttribute('data-rotation-proof'),'retained');
+    await zoom.tap();await page.locator('#lightbox[open]').waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }finally{await page.close();}
+});
