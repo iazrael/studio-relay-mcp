@@ -159,7 +159,12 @@ try{
    await snap('desktop-three-shots');
  });
  await step('Preview the 12 second draft and decode a moving import',async()=>{
-   await openTimeline();assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'12');
+   if(!await page.locator('.timeline-clock').isVisible())await page.locator('#timeline-open').click();
+   assert.equal(await page.getByRole('button',{name:'草稿预排',exact:true}).getAttribute('aria-pressed'),'true','new authored shots default to playable draft');
+   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'12');
+   await page.getByRole('button',{name:'原稿',exact:true}).click();
+   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuemax'),'0','explicit comparison remains available for a new project');
+   await page.getByRole('button',{name:'草稿预排',exact:true}).click();
    await page.locator('.timeline-picture .timeline-clip').nth(1).click();await page.locator('.timeline-play').click();
    await page.waitForFunction(()=>[...document.querySelectorAll('video')].some(v=>!v.paused&&v.currentTime>.1&&v.videoWidth));
    await page.locator('.timeline-play').click();await page.getByRole('button',{name:'收起',exact:true}).click();
@@ -199,8 +204,9 @@ try{
    await openTimeline();
    await page.getByRole('button',{name:'导出成片',exact:true}).click();
    await page.getByLabel('输出规格',{exact:true}).selectOption('standard');
-   await page.getByRole('button',{name:'预检',exact:true}).click();
+   const requests=[];const track=req=>{if(new URL(req.url()).pathname.startsWith(apiBase+'/renders')&&req.method()==='POST')requests.push(new URL(req.url()).pathname);};page.on('request',track);
    const result=await uiResponse(apiBase+'/renders',()=>page.getByRole('button',{name:'开始本地导出',exact:true}).click());
+   page.off('request',track);assert.deepEqual(requests,[apiBase+'/renders/preflight',apiBase+'/renders'],'one explicit export intent preflights before submission');
    assert.equal(result.status,202);const job=result.body;assert.ok(job.id);assert.equal(job.preset,'standard');
    const re=await request(apiBase+'/renders',{baseRevision:revision,preset:'standard'});assert.equal(re.status,409,'while in flight only one render');
    const done=await waitRender(job.id);assert.equal(done.status,'completed',JSON.stringify(done));
@@ -239,6 +245,20 @@ try{
    assert.equal(submissions.length,1);assert.equal(submitCalls,1);await openTimeline();
    await page.getByRole('button',{name:'导出成片',exact:true}).click();
    await page.getByRole('link',{name:'打开成片',exact:true}).first().waitFor();
+   assert.equal(await page.locator('.timeline-render-history article').first().getAttribute('data-status'),'completed','success pinned above cancelled attempts');
+   assert.ok(await page.locator('.timeline-render-latest video').isVisible());
+   for(const w of [320,375,393,430]){
+     await page.setViewportSize({width:w,height:w===320?640:852});
+     const bounds=await page.evaluate(()=>{
+       const sel=document.querySelector('.timeline-render-form select').getBoundingClientRect();
+       const check=document.querySelector('.timeline-render-form button').getBoundingClientRect();
+       const start=document.querySelector('.timeline-render-form .timeline-render-primary').getBoundingClientRect();
+       const form=document.querySelector('.timeline-render-form').getBoundingClientRect();
+       return {sel:sel.y,check:check.y,start:start.y,next:sel.bottom,wide:Math.abs(start.width-form.width),touch:start.height,overflow:document.documentElement.scrollWidth>innerWidth};
+     });
+     assert.ok(Math.abs(bounds.sel-bounds.check)<1&&bounds.start>=bounds.next&&bounds.wide<1&&bounds.touch>=44&&!bounds.overflow,JSON.stringify({width:w,bounds}));
+   }
+   await page.setViewportSize({width:390,height:844});
    const listing=await get(apiBase+'/renders');assert.ok(listing.body.jobs.some(j=>j.result?.sha256===published.sha256));
    assert.equal(sha(await served(published)),sha(previous));await snap('mobile-history');
  });
