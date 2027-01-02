@@ -1,3 +1,4 @@
+import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
 import {uid,previewUrl,modalCloseButton} from './browser.mjs';
 import {createFirstFramePanel} from './storyboard-first-frame.mjs';
 // A transient input surface: all durable content still belongs to doc.shots.
@@ -125,10 +126,12 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const localAssets=()=>assets().filter(a=>!a.firstFrame||a.path===initial);
   const preview=element('div','planning-binding-preview'),grid=element('div','planning-asset-grid'),search=element('input');search.type='search';search.placeholder='筛选图片或视频';search.setAttribute('aria-label','筛选镜头素材');
   const list=element('details','planning-source-list');list.append(element('summary','','列表选择'),label);
+  const feedback=reportControls(),release=()=>preview.querySelectorAll('video').forEach(v=>{v.pause();unwatch(v);});
   const showPreview=()=>{
-    preview.querySelectorAll('video').forEach(v=>v.pause());preview.replaceChildren();const found=assets().find(a=>a.path===picker.value);
+    release();preview.replaceChildren();const found=assets().find(a=>a.path===picker.value);
+    feedback.hidden=found?.kind!=='video';
     if(found?.kind==='image'){const img=element('img');img.alt='所选画面';img.src=previewUrl(found.url);preview.append(img);}
-    else if(found?.kind==='video'){const video=element('video');video.src=previewUrl(found.url);video.controls=true;video.playsInline=true;video.preload='metadata';preview.append(video);}
+    else if(found?.kind==='video'){const video=element('video');video.src=watch(video,previewUrl(found.url),'video','source-binding');video.controls=true;video.playsInline=true;video.preload='metadata';preview.append(video);}
     else preview.append(element('span','','暂无画面'));
     for(const button of grid.children)if(button.dataset.path!==undefined)button.setAttribute('aria-pressed',String(button.dataset.path===picker.value));
   };
@@ -154,7 +157,7 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   picker.onchange=showPreview;
   const file=element('input');file.type='file';file.accept='.png,.jpg,.jpeg,.webp,.mp4,.mov,.webm';file.hidden=true;
   const importButton=action('',()=>file.click());importButton.classList.add('planning-asset-choice','planning-asset-import');importButton.setAttribute('aria-label','导入画面');importButton.append(element('span','planning-asset-type','＋'),element('span','planning-asset-name','导入画面'));
-  const local=element('div','planning-source-local');local.append(preview,search,grid,list,file);body.append(local);
+  const local=element('div','planning-source-local');local.append(preview,feedback,search,grid,list,file);body.append(local);
   let busy=false,framePanel=null,showGeneration=false;
   async function apply(found){
     if(busy||!canEdit())throw Error('当前镜头不可修改。');
@@ -202,6 +205,6 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   const mayClose=()=>!busy&&!framePanel?.isMutating()&&(!framePanel||framePanel.confirmDiscard());
   close.onclick=()=>{if(mayClose())d.close();};
   d.addEventListener('cancel',e=>{if(!mayClose())e.preventDefault();});
-  d.addEventListener('close',()=>{preview.querySelectorAll('video').forEach(v=>v.pause());framePanel?.dispose();onClose?.();},{once:true});
+  d.addEventListener('close',()=>{release();framePanel?.dispose();onClose?.();},{once:true});
   footer.append(status,commit);fill(initial);d.showModal();
 }

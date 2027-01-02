@@ -1,3 +1,4 @@
+import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
 import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
@@ -1184,7 +1185,7 @@ function renderVersions(shot) {
   $('version-summary').title=shot.adoptedCandidate?.id??'';
   const adoptedName=shot.adoptedCandidate?.id;
   $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${adoptedName.startsWith('wb-flow-')?'生成版本':adoptedName}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
-  const host=$('version-grid');host.replaceChildren();if(!box.open)return;
+  const host=$('version-grid');host.querySelectorAll('video').forEach(unwatch);host.replaceChildren();if(!box.open)return;
   const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
   for(const c of entries){
     const current=(shot.adoptedCandidate?.id ?? null)===c.id, asset=state.assets.get(`制作/${c.source}`);
@@ -1195,8 +1196,9 @@ function renderVersions(shot) {
     const media=el('div','sb-version__media');card.append(media);
     if(asset && ['image','video'].includes(asset.kind)){
       const node=el(asset.kind==='image'?'img':'video'); if(asset.kind==='video'){node.controls=true;node.playsInline=true;node.preload='metadata';}else node.alt=c.id??'原稿';
-      node.src=previewUrl(asset.url);media.append(node);
-      node.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
+      const source = previewUrl(asset.url);
+      node.src=asset.kind==='video'?watch(node,source,'video','candidate'):source;media.append(node);
+      node.onerror=()=>{unwatch(node);media.textContent='媒体无法解码';btn.disabled=!!c.id;};
     }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
     const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
     btn.dataset.glyph=current?'check':c.id?'check':'undo';btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
@@ -1289,6 +1291,8 @@ function renderEmptyDetail() {
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
+  media.querySelectorAll('video, audio').forEach(unwatch);
+  $('version-grid').querySelectorAll('video').forEach(unwatch);
   media.className = 'sb-media sb-media--missing';
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '当期没有可编辑的分镜镜头'));
   $('meta').replaceChildren();
@@ -1476,6 +1480,7 @@ const badge = ([kind, iconHref, text]) => {
 function mediaDecodeFail(media) {
   if (media.classList.contains('sb-media--missing')) return;
   media.classList.add('sb-media--missing');
+  media.querySelectorAll('video, audio').forEach(unwatch);
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '媒体无法解码：文件可能损坏或格式不受支持。'));
 }
 
@@ -1503,7 +1508,7 @@ function renderMediaReal(shot, media) {
   }
   if (asset.kind === 'video') {
     const video = document.createElement('video');
-    video.src = previewUrl(asset.url);
+    video.src = watch(video, previewUrl(asset.url), 'video', 'shot');
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
@@ -1515,7 +1520,7 @@ function renderMediaReal(shot, media) {
   const glyph = el('div', 'sb-media__glyph');
   glyph.append(icon('#i-audio'), el('span', undefined, asset.name));
   const audio = document.createElement('audio');
-  audio.src = workspaceUrl(asset.url);
+  audio.src = watch(audio, workspaceUrl(asset.url), 'audio', 'shot');
   audio.controls = true;
   audio.preload = 'metadata';
   audio.addEventListener('error', () => mediaDecodeFail(media));
@@ -1525,6 +1530,7 @@ function renderMediaReal(shot, media) {
 
 function renderMedia(shot) {
   const media = $('media');
+  media.querySelectorAll('video, audio').forEach(unwatch);
   media.textContent = '';
   media.className = 'sb-media';
   if (MODE === 'real') {
@@ -1577,6 +1583,7 @@ function renderMeta(shot) {
     ? textNode(ids.join('、'))
     : badge(['neutral', '#i-image-off', '无候选']));
   addMeta('字幕', textNode(shot.captionTexts.length ? shot.captionTexts.join('；') : '—'));
+  if (MODE === 'real') addMeta('反馈', reportControls());
 }
 
 function renderRefs() {

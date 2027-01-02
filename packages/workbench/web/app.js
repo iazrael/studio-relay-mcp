@@ -1,3 +1,4 @@
+import {watch, unwatch, mediaUrl, reportControls} from './playback-diagnostics.mjs';
 import {workspaceUrl,workspaceFetch,workspaceId,previewUrl} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
@@ -636,6 +637,7 @@ function selectAsset(id, opener) {
 
 function renderPreview() {
   const pane = $('#preview');
+  pane.querySelectorAll('video, audio').forEach(unwatch);
   pane.replaceChildren();
 
   const bar = el('div', 'preview__bar');
@@ -669,7 +671,8 @@ function renderPreview() {
         const actions = scroll.querySelector('.preview__actions') ?? bar.querySelector('.preview__actions');
         if (actions) actions.hidden = false;
         media.onloadedmetadata = time ? () => { media.currentTime = time; } : null;
-        media.src = workspaceUrl(original ? asset.url : previewUrl(asset.url));
+        const source = workspaceUrl(original ? asset.url : previewUrl(asset.url));
+        media.src = asset.kind === 'video' ? mediaUrl(source) : source;
         toggle.textContent = original ? '切回轻量预览' : '查看原画';
       };
       scroll.append(toggle);
@@ -694,6 +697,7 @@ function renderPreview() {
     meta.append(el('dt', null, '版本'), verChip);
     appendAssetTaskRows(meta, asset);
     scroll.append(meta);
+    if (asset.kind === 'video' || asset.kind === 'audio') scroll.append(reportControls());
   }
   pane.append(bar, scroll);
 }
@@ -755,7 +759,7 @@ function buildMediaStage(asset) {
     stage.append(img);
   } else if (asset.kind === 'video') {
     const video = el('video');
-    video.src = previewUrl(asset.url);
+    video.src = watch(video, previewUrl(asset.url), 'video', 'asset');
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
@@ -766,7 +770,7 @@ function buildMediaStage(asset) {
     const glyph = el('div', 'media-stage__audio-glyph');
     glyph.append(icon('audio'), el('span', null, asset.name));
     const audio = el('audio');
-    audio.src = workspaceUrl(asset.url);
+    audio.src = watch(audio, workspaceUrl(asset.url), 'audio', 'asset');
     audio.controls = true;
     audio.addEventListener('loadedmetadata', () => {
       if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;

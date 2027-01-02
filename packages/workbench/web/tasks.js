@@ -1,3 +1,4 @@
+import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
 import {workspaceUrl,workspaceFetch,previewUrl} from './browser.mjs';
 /* 制作工作台 · 任务中心（第二批）
    数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
@@ -846,6 +847,7 @@ function buildDetailMedia(media) {
   const list = el('ul', 'media-list');
   for (const item of media) list.append(buildMediaItem(item));
   wrap.append(list);
+  if (media.some(item => item.kind === 'video' || item.kind === 'audio')) wrap.append(reportControls());
   return wrap;
 }
 
@@ -876,14 +878,14 @@ function buildMediaItem(item) {
     body.append(zoom);
   } else if (item.kind === 'video') {
     const video = el('video');
-    video.src = source;
+    video.src = watch(video, source, 'video', 'task');
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
     body.append(video);
   } else if (item.kind === 'audio') {
     const audio = el('audio');
-    audio.src = workspaceUrl(item.url);
+    audio.src = watch(audio, workspaceUrl(item.url), 'audio', 'task');
     audio.controls = true;
     body.append(audio);
   } else {
@@ -910,6 +912,7 @@ function watchMediaError(body, item) {
   media.addEventListener('error', () => {
     const box = el('p', 'media-item__error');
     box.append(icon('alert'), el('span', null, '媒体无法预览，文件可能已移动或损坏。'));
+    unwatch(media);
     body.replaceChildren(box);
   });
 }
@@ -932,6 +935,7 @@ function renderDetail() {
   const diagnosticsOpen = same && pane.querySelector('.job-diagnostics')?.open;
   const restoreSummary = same && document.activeElement?.matches('.job-diagnostics > summary');
   pane.dataset.owner = state.selectedId || '';
+  pane.querySelectorAll('video, audio').forEach(unwatch);
   pane.replaceChildren();
 
   const bar = el('div', 'detail__bar');
