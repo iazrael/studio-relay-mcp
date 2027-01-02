@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import {createWorkbench} from '../../server/workbench.mjs';
+import {createWorkbench} from '../../backend/workbench.mjs';
 import {offlineMcp} from '../mcp-fixture.mjs';
 
 const root=await mkdtemp(join(tmpdir(),'wb-preview-benchmark-'));

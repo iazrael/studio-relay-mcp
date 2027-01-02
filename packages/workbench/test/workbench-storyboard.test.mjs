@@ -4,7 +4,7 @@
 // 契约见 docs/实施/制作工作台.md 第四批 4A1 与 tools/workbench-storyboard.mjs 头注。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildStoryboard } from '../server/workbench-storyboard.mjs';
+import { buildStoryboard } from '../shared/workbench-storyboard.mjs';
 
 // 第 10 期形态模拟样例：project 13 镜头（shot-01…shot-13），production 12 条视频记录
 // （V01…V13 缺 V04）。时间取整点半秒，避免二进制浮点误差。字段形态参照仓库样例：

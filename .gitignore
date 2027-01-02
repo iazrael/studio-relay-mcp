@@ -12,3 +12,5 @@ npm-debug.log*
 /workspaces
 /packages/mcp/.studio/
 /packages/mcp/studio.json
+
+/packages/workbench/frontend/dist/

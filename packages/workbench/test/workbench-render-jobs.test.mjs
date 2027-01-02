@@ -8,7 +8,7 @@ import {mkdtemp,mkdir,readdir,readFile,writeFile,rm,rename} from 'node:fs/promis
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as pause} from 'node:timers/promises';
-import {createRenderJobs} from '../server/workbench-render-jobs.mjs';
+import {createRenderJobs} from '../backend/workbench-render-jobs.mjs';
 import {fileURLToPath} from 'node:url';
 
 const sha=data=>createHash('sha256').update(data).digest('hex');
@@ -86,7 +86,7 @@ test('本机正在编码时只取消该任务，保留无关进程、旧片及�
 });
 test('服务非正常退出后读中断历史不写盘、不重试，明确启动才形成新记录',{skip,timeout:60000},async t=>{
   const {root,id,base,options}=await fixture(t);
-  const module=new URL('../server/workbench-render-jobs.mjs',import.meta.url).href;
+  const module=new URL('../backend/workbench-render-jobs.mjs',import.meta.url).href;
   const source=`import {createRenderJobs} from ${JSON.stringify(module)};
 const manager=createRenderJobs({root:${JSON.stringify(root)},renderTimeline:()=>new Promise(()=>{})});
 const job=await manager.start(${JSON.stringify(id)},${JSON.stringify(options)});console.log(job.id);setInterval(()=>{},1000);`;

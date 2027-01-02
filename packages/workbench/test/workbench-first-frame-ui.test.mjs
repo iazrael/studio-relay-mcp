@@ -19,7 +19,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
   const otherJpg=Buffer.concat([jpg,Buffer.from('another image fixture')]);
   await writeFile(join(dir,'assets/reference2.jpg'),otherJpg);
   const before=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
-  const workbench=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port:0});
+  const workbench=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port:0,legacyFixtureStatic:false,staticDir:new URL('../frontend/dist',import.meta.url).pathname});
   if(before===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=before;
   let browser,page;
   t.after(async()=>{await page?.unrouteAll({behavior:'wait'});await browser?.close();await workbench.close();await rm(base,{recursive:true,force:true});});
@@ -51,7 +51,7 @@ test('首帧绑定弹层：请求级描述、明确核对、原任务、收录�
       })};
     return {preview,reason,records:record?[{...record,current:record.revision===saved.version}]:[],referenceOptions:references,modelOptions:settings?[{id:'fixture-draw',label:'校准模型'}]:[]};
   }
-  browser=await chromium.launch();page=await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true});
+  browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});page=await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:3,isMobile:true,hasTouch:true});
   page.setDefaultTimeout(6000);
   // Provider boundary is a deterministic route fixture. The actual project
   // draft, returned image, asset index and PUT are all the real local server.

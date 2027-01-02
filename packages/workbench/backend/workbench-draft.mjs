@@ -42,9 +42,9 @@ import { readTimeline } from './workbench-timeline.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import { assertTimelineLocks } from '../web/timeline-model.mjs';
-import { buildStoryboard } from './workbench-storyboard.mjs';
-import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
+import { assertTimelineLocks } from '../shared/timeline-model.mjs';
+import { buildStoryboard } from '../shared/workbench-storyboard.mjs';
+import { WorkbenchEditError, validateDoc } from '../shared/workbench-storyboard-edit.mjs';
 
 export const DRAFT_FILE = 'workbench-draft.json';
 export const DRAFT_LOCK = 'workbench-draft.lock';

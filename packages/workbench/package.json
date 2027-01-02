@@ -8,13 +8,16 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "node server/workbench.mjs",
+    "start": "node backend/workbench.mjs",
     "test": "node test/suites.mjs unit",
     "test:browser": "node test/suites.mjs browser",
     "test:media": "node test/suites.mjs media",
     "test:native": "node test/suites.mjs native",
     "test:acceptance": "node test/suites.mjs acceptance",
-    "test:all": "node test/suites.mjs all"
+    "test:all": "node test/suites.mjs all",
+    "build": "npm run build -w @studio-relay/workbench-frontend",
+    "typecheck": "npm run typecheck -w @studio-relay/workbench-frontend",
+    "dev:frontend": "npm run dev -w @studio-relay/workbench-frontend"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "2.5.0",

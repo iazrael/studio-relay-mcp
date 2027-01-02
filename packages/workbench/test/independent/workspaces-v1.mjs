@@ -11,7 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {PNG} from 'pngjs';
 import {chromium} from 'playwright';
 import {mockMcp,config} from '../mcp-fixture.mjs';
-import {createWorkbench} from '../../server/workbench.mjs';
+import {createWorkbench} from '../../backend/workbench.mjs';
 
 const here=fileURLToPath(new URL('../../',import.meta.url)), legacy=process.argv[2];
 if(!legacy || exec('git',['-C',legacy,'rev-parse','--short=7','HEAD'],{encoding:'utf8'}).trim()!=='2e21c4c') throw Error('Pass baseline 2e21c4c checkout path');

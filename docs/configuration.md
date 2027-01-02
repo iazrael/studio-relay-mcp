@@ -103,17 +103,21 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 ### 从旧组合服务或 stdio 实例迁移
 
 1. 先核实在途任务；有未确认的任务保留原编号。关闭旧 MCP 客户端的 stdio 服务配置，并停止它曾启动的生成服务，确认该实例已经退出、旧任务库锁已释放。不要为了启动新服务直接删除锁文件或任务库，也不需搬迁原有 `.studio/` 与 `studio.json`。
-2. 在仓库根目录更新代码与依赖（`npm ci`），使用 `pm2 show studio-relay-workbench` 检查旧工作台记录。如旧记录仍指向已删除的 `tools/workbench.mjs` 或旧组合入口，确认只删除这个项目的旧记录，例如 `pm2 delete studio-relay-workbench`；若另有已确认属于本项目的旧 MCP 进程，同样先停止并删除旧记录。不要操作其他应用。
+2. 在仓库根目录更新代码与依赖（`npm ci`），运行 `npm run build -w @studio-relay/workbench` 生成前端静态应用，使用 `pm2 show studio-relay-workbench` 检查旧工作台记录。如旧记录仍指向已删除的 `tools/workbench.mjs` 或旧组合入口，确认只删除这个项目的旧记录，例如 `pm2 delete studio-relay-workbench`；若另有已确认属于本项目的旧 MCP 进程，同样先停止并删除旧记录。不要操作其他应用。
 3. 从仓库根目录重新读取新配置，而不是仅重启旧 PM2 进程：
 
    ```bash
    pm2 startOrReload ecosystem.config.cjs --update-env
    ```
 
-   核对 `pm2 show studio-relay-mcp` 与 `pm2 show studio-relay-workbench`：运行入口分别为 `packages/mcp/src/server.mjs` 和 `packages/workbench/server/workbench.mjs`。不使用 PM2 时，在两个终端分别执行 `npm start -w @studio-relay/mcp` 和 `npm start -w @studio-relay/workbench`，直接使用新入口即可。
+   核对 `pm2 show studio-relay-mcp` 与 `pm2 show studio-relay-workbench`：运行入口分别为 `packages/mcp/src/server.mjs` 和 `packages/workbench/backend/workbench.mjs`。不使用 PM2 时，在两个终端分别执行 `npm start -w @studio-relay/mcp` 和 `npm start -w @studio-relay/workbench`，直接使用新入口即可。
 4. 将所有 MCP 客户端从旧 stdio command/args 改成 Streamable HTTP：默认 URL 为 `http://127.0.0.1:6889/mcp`，请求头为 `Authorization: Bearer <本机令牌>`，协议版本 2026-07-28。工作台仍在 `http://127.0.0.1:6888/`。未设置 `STUDIO_MCP_TOKEN` 时，MCP 会创建或读取 `~/.config/studio-relay/mcp.token`；令牌文件须为当前用户所有的普通文件，权限必须为 0600，不能是符号链接。自定义环境令牌须为 32–256 个 ASCII 字母数字、下划线或连字符，且两服务与客户端完全一致。令牌不应写入公开配置、日志或网页；切勿将 MCP 端口转发公网。
 5. 先以工具发现、原任务查询或工作台的任务中心核对连接与历史状态；不需要重新生成历史任务、重置数据库或重新登录 Chrome。确认两进程正常后再按需要执行 `pm2 save`。迁移完成后，普通的 `pm2 restart` 才用于重启已经登记为新入口的服务。
 
+
+## 工作台前后端工程
+
+前端工程 `packages/workbench/frontend/` 使用 React、TypeScript 与 Vite，后端工程 `packages/workbench/backend/` 使用 Fastify。根目录 `npm ci` 后执行 `npm run build -w @studio-relay/workbench` 构建前端；启动 `npm start -w @studio-relay/workbench`，生产由同一个本地服务托管应用与 API，原端口 6888 不变。无需新服务或数据库，原工作区内容不迁移。切换工作区与切页复用 SPA，账号登录/退出仍由后端控制。单独检查前端 `npm run typecheck -w @studio-relay/workbench-frontend`，独立开发 `npm run dev -w @studio-relay/workbench-frontend`（Vite 监听并重建 dist），另起终端启动本地后端，打开 6888 端口并刷新。开发也使用真实后端提供的登录与工作区配置，不另开绕过鉴权的开发入口。
 
 ## 复验
 
@@ -166,7 +170,7 @@ pm2 restart studio-relay-workbench --update-env
 
 本机用户的 `~/.config/studio-relay/cloudcli.env` 中填写 `CLOUDCLI_API_KEY=` 右侧的值。文件权限为 600。不要把 key 放进网页、仓库、PM2 配置或命令行。使用工作台专用 key，不复用开发派工凭证。
 
-确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node packages/workbench/server/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
+确认本机 3030 端口由受信任的 CloudCLI 管理后，运行 `node packages/workbench/backend/workbench-cloudcli-check.mjs` 可核对 key、权限和模型目录。检查不派发任务。更换 key 后重启工作台，已建立的连接会缓存旧 key。
 
 开启真实 AI 后，从首页选期，点「AI 助手」，选择镜头，填写意图，查看发送内容并勾选确认，点「发送给 GLM」才会消耗模型额度。模型固定为 zcode / GLM-5.3-Flash / max。CloudCLI 以工作台仓库为工作目录，使用 bypassPermissions，可直接读写文件、执行命令。工作台的草稿只读设置仅限制工作台保存接口。只读时可比较和复制建议。
 

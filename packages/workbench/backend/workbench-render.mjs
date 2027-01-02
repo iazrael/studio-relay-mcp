@@ -8,7 +8,7 @@ import {join,basename,extname,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
+import {buildTimeline,validateTimelineEdits} from '../shared/timeline-model.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';
 import {timelineProjection} from './workbench-timeline.mjs';
 const exec=promisify(execFile);

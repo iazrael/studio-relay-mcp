@@ -8,9 +8,9 @@ import {tmpdir} from 'node:os';
 import {config} from './mcp-fixture.mjs';
 import {resolveJobPlan} from './mcp-fixture.mjs';
 import {makeRecord} from './mcp-fixture.mjs';
-import {createDraftStore} from '../server/workbench-draft.mjs';
-import {handleNarrations,narrationPin} from '../server/workbench-narration.mjs';
-import {sha} from '../server/workbench-generation-ledger.mjs';
+import {createDraftStore} from '../backend/workbench-draft.mjs';
+import {handleNarrations,narrationPin} from '../backend/workbench-narration.mjs';
+import {sha} from '../backend/workbench-generation-ledger.mjs';
 import {createWorkbench} from './workbench-fixture.mjs';
 
 async function setup(t){
@@ -78,7 +78,7 @@ test('执行未连接、锁竞争、提交结果不明及重复确认不会再�
   let submits=0;options.queue={config,submit:()=>{submits++;throw Error('ack lost');}};
   const {digest}= (await request()).body.preview, submit={action:'submit',confirmed:true,digest};
   const other=createDraftStore({projectsRoot:root,writeEnabled:true});
-  const {verifyLockOwnership}=await import('../server/workbench-draft.mjs');
+  const {verifyLockOwnership}=await import('../backend/workbench-draft.mjs');
   assert.equal(await verifyLockOwnership(other,root,projectId),true);
   assert.equal((await request('POST',submit)).status,403);assert.equal(submits,0);
   await other.releaseAll();assert.equal((await request('POST',submit)).status,409);assert.equal(submits,1);

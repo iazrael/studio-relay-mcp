@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, chmod, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkCloudCLI, workbenchSettings } from '../server/workbench-cloudcli-check.mjs';
+import { checkCloudCLI, workbenchSettings } from '../backend/workbench-cloudcli-check.mjs';
 
 test('只查询本机能力，工具权限或模型不明均停用，不回显上游内容', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'relay-config-'));
@@ -39,7 +39,7 @@ test('只查询本机能力，工具权限或模型不明均停用，不回显�
 test('命令行在空 HOME 明确停用并返回非零状态', async t => {
   const home = await mkdtemp(join(tmpdir(), 'relay-check-home-'));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const file = fileURLToPath(new URL('../server/workbench-cloudcli-check.mjs', import.meta.url));
+  const file = fileURLToPath(new URL('../backend/workbench-cloudcli-check.mjs', import.meta.url));
   const cli = spawnSync(process.execPath, [file], {env: {HOME: home}, encoding:'utf8'});
   assert.equal(cli.status, 1);
   assert.match(cli.stderr, /GLM-5.3-Flash 仍停用。无法读取/);

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
-const WEB_DIR = join(REPO_ROOT, 'web');
+const WEB_DIR = join(REPO_ROOT, 'test/fixtures/legacy-web');
 
 const PNG_1PX = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',

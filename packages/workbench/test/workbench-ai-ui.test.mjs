@@ -4,14 +4,14 @@ import { chromium } from 'playwright';
 import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import { createDemo } from '../server/workbench-ai-demo.mjs';
+import { createDemo } from '../backend/workbench-ai-demo.mjs';
 
 async function openDemo(t,options){
   const demo=createDemo(options);await demo.start();
   let browser;
   // Browser routes must be released/closed before waiting for server shutdown.
   t.after(async()=>{try{await browser?.close();}finally{await demo.close();}});
-  browser=await chromium.launch();
+  browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
   const page=await browser.newPage();page.setDefaultTimeout(15000);
   return {demo,page,origin:`http://127.0.0.1:${demo.server.address().port}`};
 }
@@ -130,7 +130,7 @@ test('模拟异常：拒绝、中止、过期、额度暂停和断线后手动�
 });
 
 test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t => {
-  const { createWorkbench } = await import('../server/workbench.mjs');
+  const { createWorkbench } = await import('../backend/workbench.mjs');
   const collection=await mkdtemp(join(tmpdir(),'studio-no-ai-')),root=join(collection,'test');t.after(()=>rm(collection,{recursive:true,force:true}));await mkdir(root);
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'test',name:'测试'}));
   await writeFile(join(root,'AGENTS.md'),'# 测试');
@@ -139,7 +139,7 @@ test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t =>
   t.after(async()=>{try{await browser?.close();}finally{await normal.close();await demo?.close();}});
   const base = `http://127.0.0.1:${normal.server.address().port}`;
   assert.equal((await fetch(base + '/api/ai/capabilities?workspace=test')).status, 404);
-  browser=await chromium.launch();
+  browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   let posts=0;page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/api/ai/'))posts++;});
   await page.goto(base+'/ai.html?workspace=test&project='+encodeURIComponent('第01期-项目'));
@@ -148,7 +148,7 @@ test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t =>
   assert.ok(await page.locator('#intent').isDisabled());
   assert.ok(await page.locator('#send').isDisabled());
   assert.doesNotMatch(await page.locator('#status').textContent(),/额度暂停/);
-  assert.equal(new URL(await page.getByRole('link',{name:'返回素材库'}).getAttribute('href'),base).searchParams.get('project'),'第01期-项目');
+  assert.equal(new URL(await page.getByRole('link',{name:'素材库',exact:true}).getAttribute('href'),base).searchParams.get('project'),'第01期-项目');
   assert.equal(posts,0);
   for(const [width,height] of [[393,852],[320,640],[852,393],[1440,900]]){
     await page.setViewportSize({width,height});

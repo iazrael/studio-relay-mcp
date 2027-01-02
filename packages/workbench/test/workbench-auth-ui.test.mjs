@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createRegisteredWorkbench as createWorkbench} from './workbench-fixture.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 
 test('iPhone 15 Pro 与桌面：真实登录、深链接、共用工作区、独立退出',async t=>{
@@ -15,7 +15,7 @@ test('iPhone 15 Pro 与桌面：真实登录、深链接、共用工作区、独
   await writeFile(join(root,'AGENTS.md'),'# 科普');
   const old=process.env.STUDIO_WORKBENCH_USERS;process.env.STUDIO_WORKBENCH_USERS=JSON.stringify({alice:'test-password-A',bob:'test-password-B'});
   let app,browser;
-  try{app=createWorkbench({workspacesRoot:collection,port:0,mcp:offlineMcp});}
+  try{app=createWorkbench({workspacesRoot:collection,port:0,mcp:offlineMcp,legacyFixtureStatic:false,staticDir:new URL('../frontend/dist',import.meta.url).pathname});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_USERS;else process.env.STUDIO_WORKBENCH_USERS=old;}
   t.after(async()=>{await browser?.close();await app?.close();await rm(collection,{recursive:true,force:true});});
   await app.start();const base='http://127.0.0.1:'+app.server.address().port;

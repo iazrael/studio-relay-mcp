@@ -20,7 +20,7 @@ module.exports = {
   }, {
     ...common,
     name: 'studio-relay-workbench',
-    args: ['./packages/workbench/server/workbench.mjs'],
+    args: ['./packages/workbench/backend/workbench.mjs'],
     env: { STUDIO_WORKBENCH_PORT: '6888', STUDIO_MCP_URL: 'http://127.0.0.1:6889/mcp' },
   }],
 };

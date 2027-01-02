@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readProjectReadiness} from '../server/workbench-readiness.mjs';
-import {sha} from '../server/workbench-generation-ledger.mjs';
+import {readProjectReadiness} from '../backend/workbench-readiness.mjs';
+import {sha} from '../backend/workbench-generation-ledger.mjs';
 
 async function fixture(t){
   const tmp=await mkdtemp(join(tmpdir(),'wb-readiness-'));
@@ -65,7 +65,7 @@ test('当前校样必须核对渲染清单、全部输入实际指纹及输出�
   const raw=JSON.stringify({shots:f.snapshot.draft.shots});
   await f.save('project.json',raw);await f.save('draft.json',raw);
   f.snapshot.sources={project:{bytes:Buffer.byteLength(raw),sha256:sha(raw)},draft:{bytes:Buffer.byteLength(raw),sha256:sha(raw)},production:null};
-  const {prepareRender}=await import('../server/workbench-render.mjs');
+  const {prepareRender}=await import('../backend/workbench-render.mjs');
   const prep=await prepareRender(f.rootReal,f.projectId,{revision:2,doc:f.snapshot.draft,sources:f.snapshot.sources});
   await mkdir(join(f.dir,'renders','current'),{recursive:true});
   const film=await f.save('renders/current/film.mp4','render bytes');

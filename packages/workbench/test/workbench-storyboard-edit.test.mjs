@@ -6,7 +6,7 @@ import {
   WorkbenchEditError, EDITABLE_FIELDS,
   validateDoc, createSession, applyCommand,
   shotFingerprint, shotsFingerprint, sameFingerprint, diffShots,
-} from '../server/workbench-storyboard-edit.mjs';
+} from '../shared/workbench-storyboard-edit.mjs';
 
 const shot = overrides => ({
   id: 'shot-1', source: 'assets/a.mp4', start: 0, end: 5, duration: 5,

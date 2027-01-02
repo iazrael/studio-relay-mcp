@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {snapshotOf, buildContext, validateSuggestions} from '../server/workbench-ai-context.mjs';
+import {snapshotOf, buildContext, validateSuggestions} from '../backend/workbench-ai-context.mjs';
 
 const shot = () => ({projectId:'p1',shotId:'original',prompt:'奶牛',narration:'旁白',locked:false,referenceVersions:['v1'],constraints:['保留造型']});
 const setup = () => {

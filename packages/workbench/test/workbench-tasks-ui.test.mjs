@@ -1,4 +1,4 @@
-// 任务中心 UI（web/tasks.html + tasks.js）的 Playwright 验证：
+// 任务中心 UI（fixtures/legacy-web/tasks.html + tasks.js）的 Playwright 验证：
 // 1. 超过列表上限（截断）后，状态筛选与编号搜索仍能直达旧任务（服务端筛选）；
 // 2. 详情浮层关闭：正常关闭回焦点、快速重开不被旧关闭回调误关、reduced motion 立即关闭。
 // 用临时任务库（>2000 条）与本服务的静态页面，不触碰生产数据。
@@ -13,7 +13,7 @@ import {createWorkbench} from './workbench-fixture.mjs';
 import { seedTaskWire } from './workbench-tasks.test.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
-const WEB_DIR = join(REPO_ROOT, 'web');
+const WEB_DIR = join(REPO_ROOT, 'test/fixtures/legacy-web');
 
 let base;
 let workbench;

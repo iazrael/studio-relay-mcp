@@ -1,4 +1,4 @@
-// 分镜编辑原型页（web/storyboard.html）的浏览器验证（第四批 4B1，返工第 2 轮）。
+// 分镜编辑原型页（fixtures/legacy-web/storyboard.html）的浏览器验证（第四批 4B1，返工第 2 轮）。
 // 用 127.0.0.1 随机端口的白名单静态服务只提供本页、入口模块、共用样式与分镜模块；
 // 页面数据全部为内存模拟样例，不读写真实 projects/.studio，不发起任何生成或外部请求。
 // 覆盖：正常路径、锁与撤回屏障、未知时长、输入保护（确认放弃/取消/失败）、
@@ -22,24 +22,25 @@ const MIME = {
 };
 // 白名单：只有分镜页自身与它引用的模块/共用样式，其余路径一律 404。
 const FILES = {
-  '/playback-diagnostics.mjs': 'web/playback-diagnostics.mjs',
-  '/browser.mjs': 'web/browser.mjs',
-  '/workspace-entry.mjs': 'web/workspace-entry.mjs',
-  '/storyboard.html': 'web/storyboard.html',
-  '/storyboard.css': 'web/storyboard.css',
-  '/style.css': 'web/style.css',
-  '/storyboard.js': 'web/storyboard.js',
-  '/storyboard-generation.js': 'web/storyboard-generation.js',
-  '/storyboard-generation.css': 'web/storyboard-generation.css',
-  '/storyboard-planning.mjs': 'web/storyboard-planning.mjs',
-  '/storyboard-first-frame.mjs': 'web/storyboard-first-frame.mjs',
-  '/storyboard-readiness.mjs': 'web/storyboard-readiness.mjs',
-  '/storyboard-readiness.css': 'web/storyboard-readiness.css',
-  '/storyboard-review.mjs': 'web/storyboard-review.mjs',
-  '/storyboard-review.css': 'web/storyboard-review.css',
-  '/tools/workbench-storyboard.mjs': 'server/workbench-storyboard.mjs',
-  '/web/timeline-model.mjs': 'web/timeline-model.mjs',
-  '/tools/workbench-storyboard-edit.mjs': 'server/workbench-storyboard-edit.mjs',
+  '/playback-diagnostics.mjs': 'test/fixtures/legacy-web/playback-diagnostics.mjs',
+  '/browser.mjs': 'test/fixtures/legacy-web/browser.mjs',
+  '/workspace-entry.mjs': 'test/fixtures/legacy-web/workspace-entry.mjs',
+  '/storyboard.html': 'test/fixtures/legacy-web/storyboard.html',
+  '/storyboard.css': 'test/fixtures/legacy-web/storyboard.css',
+  '/style.css': 'test/fixtures/legacy-web/style.css',
+  '/storyboard.js': 'test/fixtures/legacy-web/storyboard.js',
+  '/storyboard-generation.js': 'test/fixtures/legacy-web/storyboard-generation.js',
+  '/storyboard-generation.css': 'test/fixtures/legacy-web/storyboard-generation.css',
+  '/storyboard-planning.mjs': 'test/fixtures/legacy-web/storyboard-planning.mjs',
+  '/storyboard-first-frame.mjs': 'test/fixtures/legacy-web/storyboard-first-frame.mjs',
+  '/storyboard-readiness.mjs': 'test/fixtures/legacy-web/storyboard-readiness.mjs',
+  '/storyboard-readiness.css': 'test/fixtures/legacy-web/storyboard-readiness.css',
+  '/storyboard-review.mjs': 'test/fixtures/legacy-web/storyboard-review.mjs',
+  '/storyboard-review.css': 'test/fixtures/legacy-web/storyboard-review.css',
+  '/tools/workbench-storyboard.mjs': 'shared/workbench-storyboard.mjs',
+  '/web/timeline-model.mjs': 'shared/timeline-model.mjs',
+  '/tools/timeline-model.mjs': 'shared/timeline-model.mjs',
+  '/tools/workbench-storyboard-edit.mjs': 'shared/workbench-storyboard-edit.mjs',
 };
 
 function startWhitelistServer() {

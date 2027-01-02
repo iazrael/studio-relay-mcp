@@ -5,8 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 
 test('手机进度以真实镜头按钮导航；落盘版本与未保存内容不混报',async t=>{
-  const module=await readFile(new URL('../web/storyboard-readiness.mjs',import.meta.url));
-  const css=await readFile(new URL('../web/storyboard-readiness.css',import.meta.url));
+  const module=await readFile(new URL('./fixtures/legacy-web/storyboard-readiness.mjs',import.meta.url));
+  const css=await readFile(new URL('./fixtures/legacy-web/storyboard-readiness.css',import.meta.url));
   const data={revision:2,shots:[{shotId:'s1',state:'prepare',issues:[{label:'待准备'}]},{shotId:'s2',state:'reconcile',issues:[{label:'原任务未知'}]},{shotId:'s3',state:'adopted'}],counts:{prepare:1,reconcile:1,adopted:1},proof:{state:'historical',revision:1},delivery:{state:'none'},render:{state:'ready'}};
   let requests=0;
   const server=createServer((req,res)=>{
@@ -46,8 +46,8 @@ test('旧 production 明确关联但无原始SHA的真实图片候选可审；�
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const {PNG}=await import('pngjs');
-  const {readProjectReviews}=await import('../server/workbench-reviews.mjs');
-  const {readProjectReadiness}=await import('../server/workbench-readiness.mjs');
+  const {readProjectReviews}=await import('../backend/workbench-reviews.mjs');
+  const {readProjectReadiness}=await import('../backend/workbench-readiness.mjs');
   const rootReal=await realpath(await mkdtemp(join(tmpdir(),'readiness-old-candidate-')));
   t.after(()=>rm(rootReal,{recursive:true,force:true}));
   const projectId='第01期-旧候选',dir=join(rootReal,projectId,'制作');

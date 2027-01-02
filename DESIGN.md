@@ -8,7 +8,7 @@
 
 ## 色彩
 
-以 web/style.css 的 :root 为准。--bg #f3f7fc 为画布，--surface #ffffff 为工作面，--well #edf3fa 为输入和预览底，--raised #f7faff 为次按钮。--hairline #dce5f0 分隔，--line-strong #b9c9de 为结构边，--control #798da7 为表单边。--text #172e50 为标题，--text-2 #415775 为正文，--text-3 #536783 为次要内容。
+以 packages/workbench/frontend/src/styles/style.css 的 :root 为准。--bg #f3f7fc 为画布，--surface #ffffff 为工作面，--well #edf3fa 为输入和预览底，--raised #f7faff 为次按钮。--hairline #dce5f0 分隔，--line-strong #b9c9de 为结构边，--control #798da7 为表单边。--text #172e50 为标题，--text-2 #415775 为正文，--text-3 #536783 为次要内容。
 --accent #175bd5 用于主操作、焦点与进行中，--accent-ink 白色，--accent-fill #e6efff。--orange #a94605 搭配 --orange-fill #fff0df 表示视频和待核对。--yellow #785300 搭配 --yellow-fill #fff4bf 表示暂停和待处理。--green #08714e 搭配 --green-fill #def8eb 表示已完成、已选偏好和音频。--danger #b6243b 搭配 --danger-fill #ffeaee 表示失败或风险。图案用亮橙 #ff8426、黄色 #ffc844、绿色 #24b783、蓝色 #3477ed。状态必须带可读文案，媒体内容不调色。
 
 ## 排版与交互

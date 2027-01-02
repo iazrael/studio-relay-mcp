@@ -7,7 +7,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const suites={
  unit:['workbench-task-recovery','workbench-playback-http','workbench-auth','workbench-render-journal-read','workbench-workspaces','workbench-workspace-migration','workbench-actions', 'workbench-ai-context', 'workbench-ai-storyboard', 'workbench-ai', 'workbench-cloudcli-check', 'workbench-cloudcli', 'workbench-draft-concurrency', 'workbench-draft', 'workbench-planning', 'workbench-readiness', 'workbench-events', 'workbench-export-http', 'workbench-render-edits', 'workbench-shot-generation-memory', 'workbench-shot-review', 'workbench-storyboard-edit', 'workbench-storyboard-integration', 'workbench-storyboard', 'workbench-tasks', 'workbench-timeline', 'workbench', 'production', 'flow-job'],
  browser:[
- 'workbench-auth-ui','workbench-next-steps-ui','workbench-workspaces-ui','workbench-authoring-ui','workbench-actions-ui','workbench-task-recovery','workbench-actions','workbench-ai-ui','workbench-cloudcli',
+ 'workbench-auth-ui','workbench-spa-navigation','workbench-spa-tasks','workbench-next-steps-ui','workbench-workspaces-ui','workbench-authoring-ui','workbench-actions-ui','workbench-task-recovery','workbench-actions','workbench-ai-ui','workbench-cloudcli',
  'workbench-first-frame-ui','workbench-modal-close-ui','workbench-planning-ui','workbench-readiness-ui','workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-review-records','workbench-storyboard-ai-e2e',
  'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery','workbench-unified-playback-ui',

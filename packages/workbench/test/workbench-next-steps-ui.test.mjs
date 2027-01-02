@@ -11,8 +11,8 @@ import {startNextStepsFixture} from './independent/next-steps-fixture.mjs';
 test('production next actions guide first-use, missing picture recovery, and exact task links',async t=>{
   const oldWrite=process.env.STUDIO_WORKBENCH_WRITE;
   t.after(()=>{if(oldWrite===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=oldWrite;});
-  const f=await startNextStepsFixture();t.after(()=>f.close());
-  const browser=await chromium.launch({headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||(!existsSync(chromium.executablePath())?'chrome':undefined)});
+  const f=await startNextStepsFixture({spa:true});t.after(()=>f.close());
+  const browser=await chromium.launch(process.env.TEST_CHROMIUM?{headless:true,executablePath:process.env.TEST_CHROMIUM}:{headless:true,channel:process.env.WORKBENCH_CHROME_CHANNEL||(!existsSync(chromium.executablePath())?'chrome':undefined)});
   t.after(()=>browser.close());
   const ctx=await browser.newContext({viewport:{width:393,height:852},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const external=[];await ctx.route('**/*',r=>{if(new URL(r.request().url()).origin===f.origin)return r.continue();external.push(r.request().url());return r.abort();});
@@ -48,7 +48,7 @@ test('production next actions guide first-use, missing picture recovery, and exa
   await page.goto(storyboard(f.partial,missing,'#generation'));await page.reload();
   await page.locator('#shot-generation[open]').waitFor();
   await page.getByRole('button',{name:'先绑定画面',exact:true}).waitFor();await snap('04-generation-deeplink');
-  const nav=await page.locator('.sb-page > .topbar').boundingBox();assert.ok(nav.y>=-1&&nav.y+nav.height<=page.viewportSize().height,'deep link must not scroll the navigation off-screen');
+  const nav=await page.locator('.editor-surface > .topbar').boundingBox();assert.ok(nav.y>=-1&&nav.y+nav.height<=page.viewportSize().height,'deep link must not scroll the navigation off-screen');
   await page.getByRole('button',{name:'先绑定画面',exact:true}).click();await bind.waitFor();await bind.locator('.modal-close').click();
   assert.match(await page.locator('#detail-title').textContent(),/镜头 2/);
   await page.goto(storyboard(f.partial,missing,'#first-frame'));await page.reload();

@@ -3,7 +3,7 @@
 import {createHash} from 'node:crypto';
 import {readFile,realpath,mkdir,writeFile,lstat} from 'node:fs/promises';
 import {join,basename,extname} from 'node:path';
-import {McpOffline} from '../server/mcp-client.mjs';
+import {McpOffline} from '../backend/mcp-client.mjs';
 export const offlineMcp={call:async()=>{throw new McpOffline();}};
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const object=v=>typeof v==='string'?JSON.parse(v):v;

@@ -1,0 +1,97 @@
+.sb-review{margin:12px 0;border:1px solid var(--hairline,#dce5f0);border-radius:12px;overflow:hidden}
+.sb-review>summary{padding:13px;min-height:44px;cursor:pointer;font-weight:650}
+.sb-review__body{padding:12px;display:grid;gap:12px;min-width:0}
+.sb-review__pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sb-review__card{min-width:0;display:grid;gap:6px}
+.sb-review__card label{display:flex;align-items:center;gap:4px;font-weight:700;min-width:0}
+.sb-review select,.sb-review textarea{box-sizing:border-box;max-width:100%;min-width:0;padding:8px;border:1px solid var(--line-strong,#b9c9de);border-radius:7px;background:var(--surface,#fff);color:var(--text,#172e50);font:inherit}
+.sb-review__card select{flex:1;width:0}
+.sb-review__media{aspect-ratio:3/4;min-height:0;display:grid;place-items:center;background:#101722;border-radius:8px;overflow:hidden}
+.sb-review__media img,.sb-review__media video{width:100%;height:100%;min-width:0;min-height:0;object-fit:contain}
+.sb-review__card small{font-weight:650}
+.sb-review__card small.approved{color:var(--green,#08714e)}.sb-review__card small.changes{color:var(--orange,#a94605)}
+.sb-review__controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px}
+.sb-review__controls input{flex:1;min-width:55px}
+.sb-review__controls output{white-space:nowrap;font-variant-numeric:tabular-nums}
+.sb-review__form{display:grid;gap:8px}
+.sb-review__form textarea{resize:vertical;width:100%}
+.sb-review__form label{display:flex;align-items:center;gap:5px}
+.sb-review__actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.sb-review__actions button{min-height:42px}
+.sb-review__actions button:first-child:not(:disabled){color:var(--green,#08714e);border-color:var(--green,#08714e)}
+.sb-review__message{margin:0;overflow-wrap:anywhere;font-size:12px}
+.sb-review__message:empty{display:none}
+.sb-review__history summary{cursor:pointer;font-size:13px}
+.sb-review__entry{display:grid;gap:3px;padding:7px 0;margin:0;border-bottom:1px solid var(--hairline,#dce5f0);overflow-wrap:anywhere}
+.sb-review__entry small{opacity:.75}
+.sb-review__switch{display:none}
+@media(max-width:600px),(max-height:500px) and (orientation:landscape){
+  .sb-review__switch{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .sb-review__switch button[aria-pressed=true]{border-color:var(--green,#08714e);color:var(--green,#08714e);background:var(--green-fill,#def8eb)}
+  .sb-review__pair{grid-template-columns:minmax(0,1fr)}
+  .sb-review__pair[data-visible-side=A] [data-side=B],.sb-review__pair[data-visible-side=B] [data-side=A]{display:none}
+  /* Keep monitor and transport in the same viewport, and A/B transport at a stable position. */
+  .sb-review__media{height:min(42dvh,400px);aspect-ratio:auto;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+}
+.sb-review__pair[data-review-side=A] [data-side=A] .sb-review__media,
+.sb-review__pair[data-review-side=B] [data-side=B] .sb-review__media{outline:2px solid var(--green,#08714e);outline-offset:-2px}
+.sb-review__form>label:has(select){display:grid;grid-template-columns:auto minmax(0,1fr);font-weight:650}
+.sb-review select,.sb-review__switch button,.sb-review__actions button,.sb-review__controls button{min-height:44px}
+.sb-review__form>label{min-height:44px}
+.sb-review__form input[type=checkbox]{width:20px;height:20px}
+/* Compact phones have a much smaller workspace after the editor chrome.
+   Keep A/B, its monitor, and transport visible together without shrinking targets. */
+@media(max-width:360px),(max-width:600px) and (max-height:680px){
+  .sb-review>summary{padding:10px}
+  .sb-review__body{padding:8px;gap:8px}
+  .sb-review__card{gap:4px}
+  .sb-review__media{height:min(28dvh,200px)}
+}
+
+/* On a phone, side switch and current candidate picker share one row.
+   The selected monitor still owns the whole available content width. */
+@media(max-width:600px),(max-height:500px) and (orientation:landscape){
+ .sb-review__body:has(.sb-review__switch){grid-template-columns:92px minmax(0,1fr);gap:8px}
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair{display:contents}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card{display:contents}
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair[data-visible-side=A] [data-side=B],
+ .sb-review__body:has(.sb-review__switch) .sb-review__pair[data-visible-side=B] [data-side=A]{display:none}
+ .sb-review__body:has(.sb-review__switch) .sb-review__switch{grid-row:1;grid-column:1;gap:4px}
+ .sb-review__body:has(.sb-review__switch) .sb-review__switch button{min-width:44px;padding-inline:0}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card label{grid-row:1;grid-column:2}
+ .sb-review__body:has(.sb-review__switch) .sb-review__media{grid-row:2;grid-column:1/-1}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card small{grid-row:3;grid-column:1/-1}
+ .sb-review__body:has(.sb-review__switch)>.sb-review__controls,
+ .sb-review__body:has(.sb-review__switch)>.sb-review__form,
+ .sb-review__body:has(.sb-review__switch)>.sb-review__history{grid-column:1/-1}
+}
+@media(max-width:360px),(max-width:600px) and (max-height:680px){
+ .sb-review__media{height:200px}
+}
+@media(max-width:767px),(max-height:500px) and (orientation:landscape){.sb-review__controls input[type=range]{min-height:44px}}
+.sb-review__target{font-weight:650;color:var(--text-2)}
+@media(max-width:600px),(max-height:500px) and (orientation:landscape){
+ .sb-review__form>label:has(.sb-review__target){display:flex;gap:8px;min-height:24px;font-size:12px;color:var(--text-3)}
+}
+
+/* A rotated phone stays single-monitor, with a shared A/B transport on the
+   left and review controls on the right. History remains in the scroll flow. */
+@media(max-height:500px) and (orientation:landscape){
+ .sb-review{margin:0}
+ .sb-review>summary{padding:8px 12px}
+ .sb-review__body:has(.sb-review__switch){grid-template-columns:92px minmax(0,1fr) minmax(0,1fr);gap:4px;padding:4px}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card label{grid-column:2;grid-row:1}
+ .sb-review__body:has(.sb-review__switch) .sb-review__media{grid-row:2;grid-column:1/3;height:clamp(110px,calc(100dvh - 260px),220px)}
+ .sb-review__body:has(.sb-review__switch) .sb-review__card small{grid-row:2;grid-column:1/3;align-self:start;justify-self:start;z-index:1;background:var(--surface);padding:3px 7px;border-radius:5px;margin:4px}
+ .sb-review__body:has(.sb-review__switch)>.sb-review__controls{grid-row:3;grid-column:1/3}
+ .sb-review__body:has(.sb-review__switch)>.sb-review__form{grid-row:1/4;grid-column:3;align-self:start;gap:5px}
+ .sb-review__body:has(.sb-review__switch)>.sb-review__history{grid-column:1/-1;grid-row:4}
+ .sb-review__form textarea{min-height:54px}
+}
+
+/* Clean, writable reviews commit via their own action, not the draft form.
+   Keep the shared save whenever editing is pending or reread/recovery is needed. */
+@media(max-width:600px),(max-height:500px) and (orientation:landscape){
+ body.sb-page[data-view=detail]:not(:has(.timeline:not([hidden]))):has(#shot-review:not([hidden]) .sb-review[open] .sb-review__actions button:enabled)
+   .sb-statusbar #save:not(.btn--primary):not([aria-busy=true]){display:none}
+}

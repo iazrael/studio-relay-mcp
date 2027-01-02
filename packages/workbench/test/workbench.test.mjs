@@ -1,3 +1,4 @@
+import {createWorkbench as productionWorkbench} from '../backend/workbench.mjs';
 // 工作台素材服务（tools/workbench.mjs）的临时目录验证：项目与素材列表、编号播放、
 // 单段 Range/416、Host 与跨域限制、断盘 503、静态白名单。契约见 docs/实施/制作工作台.md 第一批 A。
 import { test } from 'node:test';
@@ -7,7 +8,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {decodeAssetId, parseRange} from '../server/workbench.mjs';
+import {decodeAssetId, parseRange} from '../backend/workbench.mjs';
 import {createWorkbench} from './workbench-fixture.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -71,12 +72,12 @@ const rawRequest = (originPort, path, { method = 'GET', headers = {} } = {}) => 
 
 const assetsUrl = (origin, id) => `${origin}/api/projects/${encodeURIComponent(id)}/assets`;
 
-test('默认契约：127.0.0.1:6888，端口可用 STUDIO_WORKBENCH_PORT 覆盖，根指向 workspaces/ 与 web/', () => {
-  const workbench = createWorkbench({});
+test('默认契约：127.0.0.1:6888，端口可用 STUDIO_WORKBENCH_PORT 覆盖，根指向 workspaces/ 与 frontend/dist', () => {
+  const workbench = productionWorkbench({});
   assert.equal(workbench.host, '127.0.0.1');
   assert.equal(workbench.port, 6888);
   assert.equal(workbench.root, join(PACKAGE_ROOT, '../..', 'workspaces'));
-  assert.equal(workbench.webDir, join(PACKAGE_ROOT, 'web'));
+  assert.equal(workbench.webDir, join(PACKAGE_ROOT, 'frontend/dist'));
   const prev = process.env.STUDIO_WORKBENCH_PORT;
   try {
     process.env.STUDIO_WORKBENCH_PORT = '7000';
@@ -365,7 +366,7 @@ test('局域网入口只接受同源请求，本机入口仍独立校验 Host', 
 });
 
 test('Tailscale 只接受绑定的同账号 iOS 设备，地址或设备变化即拒绝', async () => {
-  const {tailnetPair,allowTailnet} = await import('../server/workbench-tailnet.mjs');
+  const {tailnetPair,allowTailnet} = await import('../backend/workbench-tailnet.mjs');
   const phone = {ID:'phone',OS:'iOS',UserID:1,TailscaleIPs:['100.64.0.2']};
   const status = {BackendState:'Running',Self:{UserID:1,TailscaleIPs:['100.64.0.1']},Peer:{phone}};
   const pair = {...tailnetPair(status, 'phone'),deviceId:'phone'};
@@ -387,13 +388,13 @@ test('独立 Tailscale 入口验证设备、同源、只读与远程页面标记
   let listener, peer=remote;
   const listen=Server.prototype.listen;
   // Route only the synthetic interface to a second ephemeral loopback listener.
-  t.mock.method(Server.prototype,'listen',function(port,address,callback){
-    if(address!==local)return listen.call(this,port,address,callback);
+  t.mock.method(Server.prototype,'listen',function(options,...args){
+    if(options?.host!==local)return listen.call(this,options,...args);
     listener=this;
     this.prependListener('connection',socket=>Object.defineProperties(socket,{
       localAddress:{value:local},remoteAddress:{value:peer},
     }));
-    return listen.call(this,0,'127.0.0.1',callback);
+    return listen.call(this,{...options,port:0,host:'127.0.0.1'},...args);
   });
   const saved=process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE='0';
@@ -419,4 +420,39 @@ test('独立 Tailscale 入口验证设备、同源、只读与远程页面标记
   assert.match(denied.data,/只读/);
   peer='100.64.0.3';
   assert.equal((await get()).status,403);
+});
+
+test('生产 SPA：已知路由共用应用入口；API/媒体/未知页面不回退；只公开构建静态资源',async t=>{
+  const base=await mkdtemp(join(tmpdir(),'wb-spa-http-'));
+  t.after(()=>rm(base,{recursive:true,force:true}));
+  const dist=join(base,'dist');
+  await mkdir(join(dist,'assets'),{recursive:true});
+  await mkdir(join(base,'workspaces'),{recursive:true});
+  await writeFile(join(dist,'index.html'),'<!doctype html><html lang="zh-CN"><head></head><body><div id="root"></div><script type="module" src="/assets/main-123.js"></script></body></html>');
+  await writeFile(join(dist,'assets/main-123.js'),'console.log(1)');
+  await writeFile(join(base,'private.txt'),'not public');
+  await symlink(join(base,'private.txt'),join(dist,'assets/private.js'));
+  const app=productionWorkbench({port:0,workspacesRoot:join(base,'workspaces'),staticDir:dist,mcp:{call:async()=>{throw Error('fixture');}}});
+  await app.start();t.after(()=>app.close());
+  const origin='http://127.0.0.1:'+app.server.address().port;
+  for(const path of ['/','/index.html','/storyboard.html','/tasks.html','/ai.html','/projects','/editor','/tasks','/ai']){
+    const response=await fetch(origin+path);
+    assert.equal(response.status,200,path);
+    assert.match(await response.text(),/workspace-registry.*workbench-build|workbench-build.*workspace-registry/);
+    assert.equal(response.headers.get('cache-control'),'no-cache');
+  }
+  const asset=await fetch(origin+'/assets/main-123.js');
+  assert.equal(asset.status,200);
+  assert.match(asset.headers.get('content-type'),/javascript/);
+  assert.match(asset.headers.get('cache-control'),/immutable/);
+  assert.equal(await asset.text(),'console.log(1)');
+  for(const path of ['/random','/assets/missing.js','/app.js','/assets/private.js','/tools/workbench-storyboard.mjs','/api/unknown?workspace=missing','/media/unknown?workspace=missing']){
+    const response=await fetch(origin+path);
+    assert.notEqual(response.status,200,path);
+    assert.match(response.headers.get('content-type'),/application\/json/);
+  }
+  const head=await fetch(origin+'/editor',{method:'HEAD'});
+  assert.equal(head.status,200);assert.equal(await head.text(),'');
+  const method=await fetch(origin+'/editor',{method:'POST'});
+  assert.equal(method.status,405);assert.equal(method.headers.get('allow'),'GET, HEAD');
 });
