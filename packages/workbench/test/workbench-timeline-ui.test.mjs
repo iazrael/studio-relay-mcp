@@ -4,6 +4,8 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import {PNG} from 'pngjs';
+
 import {createWorkbench} from './workbench-fixture.mjs';
 import {projectWrite} from './playback-test-fixture.mjs';
 
