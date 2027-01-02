@@ -131,10 +131,10 @@ test('模拟异常：拒绝、中止、过期、额度暂停和断线后手动�
 
 test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t => {
   const { createWorkbench } = await import('../server/workbench.mjs');
-  const root=await mkdtemp(join(tmpdir(),'studio-no-ai-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const collection=await mkdtemp(join(tmpdir(),'studio-no-ai-')),root=join(collection,'test');t.after(()=>rm(collection,{recursive:true,force:true}));await mkdir(root);
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'test',name:'测试'}));
   await writeFile(join(root,'AGENTS.md'),'# 测试');
-  const normal=createWorkbench({port:0,projectsRoot:root});await normal.start();
+  const normal=createWorkbench({port:0,workspacesRoot:collection});await normal.start();
   let browser,demo;
   t.after(async()=>{try{await browser?.close();}finally{await normal.close();await demo?.close();}});
   const base = `http://127.0.0.1:${normal.server.address().port}`;
