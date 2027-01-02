@@ -18,7 +18,8 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   await writeFile(join(dir,'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir,'project.json'), JSON.stringify(project));
   await writeFile(join(dir,'assets','voice.wav'), audio);
-  await writeFile(join(dir,'assets','a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64'));
+  const still=new PNG({width:64,height:64});still.data.fill(255);
+  await writeFile(join(dir,'assets','a.png'),PNG.sync.write(still));
   const duplicateDir = join(projects, '第11期-重号', '制作');
   await mkdir(duplicateDir, {recursive:true});
   const duplicateDraft = JSON.stringify({shots:[{id:'same',start:0,end:4},{id:'same',start:4,end:8}],captions:[]});
