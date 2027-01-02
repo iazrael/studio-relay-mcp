@@ -4,6 +4,7 @@
 // 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
 import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
 import {safeBytes} from './workbench-generation-ledger.mjs';
@@ -357,7 +358,7 @@ async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha) 
       console.error('预览生成失败', err.code ?? err.name);
       return sendError(res, 503, '无法生成预览，请重试或查看原件。');
     }
-    res.setHeader('Cache-Control','private, no-cache');
+    if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','private, no-cache');
     res.setHeader('ETag','"'+key+'"');
     if (req.headers['if-none-match'] === '"'+key+'"') {
       res.writeHead(304);
@@ -738,7 +739,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -751,6 +752,7 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, reg
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
   }
+  if(auth&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workbench-auth" content="enabled">'));
   if(registry&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workspace-registry" content="v1">'));
   if (remote && name.endsWith('.html')) {
     data = Buffer.from(data.toString().replace('<head>', '<head><meta name="light-preview" content="enabled">'));
@@ -777,6 +779,7 @@ async function handle(req, res, ctx) {
   if (req.headers.origin !== undefined && req.headers.origin !== 'http://' + host) return sendError(res, 403, '禁止跨域读取。');
   const url = new URL(req.url, 'http://localhost');
   const { pathname } = url;
+  if(ctx.auth && await ctx.auth.handle(req,res,url)!==false)return;
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
@@ -861,8 +864,9 @@ async function handle(req, res, ctx) {
       return sendJson(res, 200, await readTimeline(rootReal, id.value));
     }
     if (segments.length === 2 && segments[1] === 'events') {
+      if(ctx.auth && !ctx.auth.trackEvent(req,res))return sendError(res,401,'请重新登录。');
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
+        'Cache-Control': ctx.auth ? 'no-store, no-transform' : 'no-cache, no-transform', Connection: 'keep-alive' });
       ctx.eventStreams.add(res);
       res.write(': connected\n\n');
       let version,lastRevision,lastCheck=0,reading=false;
@@ -948,7 +952,7 @@ async function handle(req, res, ctx) {
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth);
 }
 
 export function createWorkbench(options = {}) {
@@ -979,7 +983,7 @@ export function createWorkbench(options = {}) {
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
-    requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
+    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
   const contexts=new Map();
   function scoped(entry){
     const {root,manifest}=entry;
@@ -1063,6 +1067,7 @@ export function createWorkbench(options = {}) {
       // 草稿写结束 → 4) 停止监听并等在途请求 → 5) 最后释放草稿写锁。
       closing ??= (async () => {
         ctx.closing = true;
+        ctx.auth?.close();
         for (const stream of ctx.eventStreams) stream.end();
         // Mark closing before stopping admission, then wait all handlers (including disconnected clients)
         // so no render start/import/generation can race manager shutdown or release draft ownership.

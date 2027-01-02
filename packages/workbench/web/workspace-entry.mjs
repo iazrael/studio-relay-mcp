@@ -1,5 +1,12 @@
 import {modalCloseButton,workspaceId,workspaceUrl} from './browser.mjs';
 
+function logout(){
+  if(!document.querySelector('meta[name="workbench-auth"]'))return null;
+  const form=document.createElement('form');form.method='post';form.action='/auth/logout';
+  const b=document.createElement('button');b.type='submit';b.className='btn btn--ghost';b.textContent='退出登录';
+  form.append(b);return form;
+}
+
 const page=document.querySelector('script[data-page]').dataset.page;
 const pages={app:()=>import('./app.js'),tasks:()=>import('./tasks.js'),
   ai:()=>import('./ai.js'),storyboard:()=>import('./storyboard.js')};
@@ -71,6 +78,7 @@ function picker(data,initial=false) {
     };
     dialog.append(create,form);
   }
+  const exit=logout();if(exit)dialog.append(exit);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);dialog.showModal();
 }
@@ -81,6 +89,7 @@ function gate(title,message,data=null) {
   card.append(heading,status);
   if(data){const b=button(data.workspaces.length?'选择工作区':'管理工作区',()=>picker(data,!workspaceId),'btn btn--primary');card.append(b);}
   card.append(button('重新读取',()=>location.reload(),'btn btn--ghost'));
+  const exit=logout();if(exit)card.append(exit);
   section.append(card);document.body.append(section);
 }
 

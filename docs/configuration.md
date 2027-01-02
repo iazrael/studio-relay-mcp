@@ -128,6 +128,21 @@ npm run test:integration                             # 双进程协议验收
 
 工作台进程的 `STUDIO_WORKBENCH_PROJECTS_ROOT` 指向既有科普区，`STUDIO_WORKBENCH_WORKSPACES_ROOT` 指向其他工作区的集合目录。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
 
+## 工作台账号登录（可选）
+
+在 **工作台服务器进程** 的启动环境中设置一个 JSON 对象（示例密码请替换为独立强密码）：
+
+```sh
+export STUDIO_WORKBENCH_USERS='{"alice":"replace-with-strong-password-A","bob":"replace-with-strong-password-B"}'
+pm2 restart studio-relay-workbench --update-env
+# 不使用 PM2 时：npm start -w @studio-relay/workbench
+```
+
+- 一个账号一个密码，支持多个账号；没有注册、角色、工作区级授权或用户数据库。所有登录用户共享已配置的工作区，读写限制继续遵循 `STUDIO_WORKBENCH_WRITE`。未设置变量保持现有本机/局域网/Tailnet访问约束；空值、非法 JSON 或弱于 8 字符的密码拒绝启动。
+- 首次访问先登录，成功后返回原页面。会话通过 HttpOnly Cookie 保持，最长 7 天，重启工作台或退出登录失效；其他浏览器的会话不受退出影响。首页工作区选择面板中可退出。更改账号密码后重启即可，不影响项目文件或 MCP。
+- 密码只在服务端环境中配置，不写入项目、源码、网页或日志；保护环境配置和 PM2 进程清单。环境变量不是加密存储。不要在共享终端历史或仓库中留下真实密码。
+- 登录不改变网络白名单。当前服务使用 HTTP，仅在可信本机/局域网或已有 Tailscale 加密通道内使用；不要把它直接转发到公网或不可信 Wi-Fi。公网 HTTPS 部署不在本功能范围内。
+
 ## 本机工作台与 PM2
 
 在仓库根目录运行 `pm2 startOrReload ecosystem.config.cjs --update-env`，启动或重新加载两个独立服务。旧版本先按上文迁移。打开工作台 <http://127.0.0.1:6888/>。MCP 只监听本机 `http://127.0.0.1:6889/mcp`；工作台通过 `STUDIO_MCP_URL` 连接。未设置环境令牌时，MCP 首次启动创建（或读取已有）权限 600 的 `~/.config/studio-relay/mcp.token`，工作台只读此文件。也可安全地在两个服务进程环境中设置相同 `STUDIO_MCP_TOKEN`。不公开 MCP 端口或令牌；工作台的 LAN 选项不改变 MCP 监听范围。
@@ -141,7 +156,7 @@ npm run test:integration                             # 双进程协议验收
 按需在文件里设置下列字段，保留原有密钥。修改后运行 `pm2 restart studio-relay-workbench`。
 
 - `STUDIO_WORKBENCH_WRITE=1` 开启草稿写入，设为 `0` 关闭。
-- `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>` 额外监听本机指定的私网 IPv4，留空关闭。仅在可信局域网启用，同网段设备无需登录即可使用已开放的功能，HTTP 不加密。
+- `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>` 额外监听本机指定的私网 IPv4，留空关闭。仅在可信局域网启用。未配置下述账号时，同网段设备无需登录；HTTP 不加密。
 - `STUDIO_WORKBENCH_CLOUDCLI=1` 开启真实 AI 建议，设为 `0` 关闭。
 
 ### CloudCLI 接入检查
