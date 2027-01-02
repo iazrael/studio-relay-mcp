@@ -56,10 +56,10 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const end = view ? view.end : 0;
     refs.playBtn.disabled = assetStatus !== 'ready' || end <= 0 || Boolean(view?.unbound?.length);
     refs.playBtn.title = assetStatus === 'loading' ? '正在读取素材' : assetStatus === 'error' ? '素材列表读取失败，请重读页面' : '';
-    const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
+    const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? (blocked.startsWith('连续预览已就绪')?'继续播放':'重试') : '播放';
     refs.playBtn.firstChild.textContent = label;
     refs.playBtn.setAttribute('aria-label',label);
-    refs.playBtn.dataset.glyph = playing ? 'pause' : label==='播放' ? 'play' : 'refresh';
+    refs.playBtn.dataset.glyph = playing ? 'pause' : ['播放','继续播放'].includes(label) ? 'play' : 'refresh';
   }
   const noteLine = m => {
     const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
@@ -389,7 +389,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
 
     root.append(bar);
     const alertText = error
-      || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
+      || (blocked ? (blocked.startsWith('连续预览已就绪')?blocked:`播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试`) : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
       || (mode === 'draft' && m.unbound?.length ? m.unbound.length+' 个待准备镜头未绑定画面。补齐后预览及导出。' : '')
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
@@ -1100,10 +1100,15 @@ function createContinuousPlayer({preview,onBlocked}){
     if(view){diag.releaseObservedMedia(view.root);observer?.disconnect();view.root.remove();view=null;}
     observer=null;captionKey='';playPending=false;attempted=false;
   }
+  function cancelRemote(job){
+    if(job?.id&&!['ready','failed','cancelled'].includes(job.serverStatus)&&!job.cancelRequested){
+      job.cancelRequested=true;void preview.cancel(job.id).catch(()=>{});
+    }
+  }
   function stopPreparation(){
     clearTimeout(delay);delay=0;
     const old=state;state=null;
-    if(old?.controller){old.controller.abort();if(old.id&&!['ready','failed','cancelled'].includes(old.status))void preview.cancel(old.id).catch(()=>{});}
+    if(old?.controller){old.controller.abort();cancelRemote(old);}
   }
   function fail(code,notice='连续预览准备失败，请点击重试'){
     const safeCode=codes.has(code)?code:'PREVIEW_FAILED';
@@ -1211,7 +1216,7 @@ function createContinuousPlayer({preview,onBlocked}){
   }
   async function prepare(payload,seq){
     if(!preview)return;
-    const job={status:'queued',controller:new AbortController(),started:performance.now(),id:null};state=job;delay=0;
+    const job={status:'queued',serverStatus:null,controller:new AbortController(),started:performance.now(),id:null};state=job;delay=0;
     const live=()=>state===job&&seq===requestSeq&&!job.controller.signal.aborted;
     try{
       let r=await preview.request(payload,job.controller.signal);
@@ -1219,7 +1224,7 @@ function createContinuousPlayer({preview,onBlocked}){
       const start=performance.now();
       while(live()){
         if(!r||!(/^[a-f0-9]{64}$/.test(r.id??'')))throw Error('PREVIEW_INVALID');
-        job.id=r.id;job.status=r.status;
+        job.id=r.id;job.status=r.status;job.serverStatus=r.status;
         if(r.status==='ready'){
           if(!validMediaUrl(r.mediaUrl))throw Error('PREVIEW_INVALID');
           job.mediaUrl=r.mediaUrl;job.duration=r.duration;job.warnings=Array.isArray(r.warnings)?r.warnings.filter(w=>['missing-picture','missing-voice','missing-bgm','missing-sfx'].includes(w)):[];
@@ -1234,7 +1239,7 @@ function createContinuousPlayer({preview,onBlocked}){
         if(!live())return;r=await preview.status(job.id,job.controller.signal);
       }
     }catch(e){
-      if(!live())return;job.status='failed';
+      if(!live())return;cancelRemote(job);job.status='failed';
       const code=e?.body?.code??e?.body?.error?.code??e.message;
       if(desired)fail(code);
     }

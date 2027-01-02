@@ -257,8 +257,8 @@ function diagnosticSummary(s) {
     ['准备耗时',durationLabel(prepared?.durationMs)],
     ['起播耗时',durationLabel(run?.firstPlayingMs)],
     ['首帧观测',durationLabel(run?.firstObservedVideoFrameMs)],
-    ['累计缓冲',run?durationLabel(run.freezeMs+pending):'—'],
-    ['缓冲次数',run?String(run.freezes+Number(pending>0)):'—'],
+    ['累计等待（含准备）',run?durationLabel(run.freezeMs+pending):'—'],
+    ['等待次数',run?String(run.freezes+Number(pending>0)):'—'],
     ['视频丢帧',frame?.frames!=null&&frame?.dropped!=null?frame.dropped+' / '+frame.frames:'—'],
     ['播放头',clock(shot?.head)],
     ['画面实际 / 期望',clock(frame?.current)+' / '+clock(frame?.expectedTime)],
@@ -266,6 +266,7 @@ function diagnosticSummary(s) {
     ['最近异常',label],
     ['版本',s.build??'未提供'],
     ['日志格式','v'+s.schema],
+    ['本轮切镜',run?String(events.filter(e=>e.type==='timeline.segment'&&e.shot>0).length):'—'],
     ['诊断编号',s.pb?.slice(0,8)??'—'],
   ];
 }

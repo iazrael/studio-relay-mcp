@@ -61,6 +61,13 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   assert.equal(await page.locator('.timeline-preview video').count(),1);
   assert.equal(jobs.length,2);
   assert.equal(jobs[1].mute.bgm,true);
+  const mixHandle=await video.elementHandle();
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.currentTime>3.25);
+  assert.equal(await mixHandle.evaluate(v=>v===document.querySelector('.timeline-preview--continuous video')),true,'过空档切到图片镜头仍是一条流');
+  assert.match(await page.locator('.timeline-preview-caption').innerText(),/跨段字幕/);
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.currentTime>6.25,{},{timeout:12000});
+  assert.match(await page.locator('.timeline-preview-label').innerText(),/画面已结束，配音继续/);
+  assert.equal(await mixHandle.evaluate(v=>v===document.querySelector('.timeline-preview--continuous video')),true,'片尾配音超出画面仍由单流继续');
   await play.click();
   const settings=page.locator('.timeline-settings-toggle');
   if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
@@ -71,10 +78,26 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   const trace=JSON.parse(await readFile(await (await dl).path(),'utf8'));
   assert.ok(trace.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&Number.isFinite(e.video?.current)));
   assert.ok(trace.events.some(e=>e.type==='preview.ready'));
+  const sample=trace.events.findLast(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&e.video);
+  t.diagnostic(JSON.stringify({attempts:trace.attempts,preparation:trace.events.filter(e=>e.type==='preview.ready').map(e=>({ms:e.durationMs,cached:e.cached})),
+    last:{head:sample?.head,mediaTime:sample?.video?.current,frames:sample?.video?.frames,dropped:sample?.video?.dropped}}));
+  if(process.env.PREVIEW_REPORT_JSON)await writeFile(process.env.PREVIEW_REPORT_JSON,JSON.stringify(trace,null,2));
   if(process.env.PREVIEW_REPORT_SCREENSHOT)await page.screenshot({path:process.env.PREVIEW_REPORT_SCREENSHOT});
   await page.getByRole('button',{name:'草稿预排',exact:true}).click();
   await play.click();await video.waitFor({timeout:30000});await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.readyState>=2,{},{timeout:30000});
   assert.ok(jobs.some(j=>j.mode==='draft'&&j.doc?.shots?.length===2),'草稿通过内存文档构建预览，不需要先保存');
+  // Losing a status response after accepted preparation must release the
+  // known server owner rather than strand the single queue on the old mix.
+  await page.route(u=>/\/timeline-preview\/[a-f0-9]{64}$/.test(u.pathname),route=>{
+    if(route.request().method()==='GET')return route.fulfill({status:503,json:{error:{code:'PREVIEW_UNAVAILABLE',message:'模拟状态读取中断'}}});
+    return route.continue();
+  });
+  if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
+  const cancelled=page.waitForRequest(r=>r.method()==='DELETE'&&/\/timeline-preview\/[a-f0-9]{64}$/.test(new URL(r.url()).pathname));
+  await page.getByRole('button',{name:'静音配音轨',exact:true}).click();
+  await cancelled;
+  await page.getByRole('button',{name:'重试',exact:true}).waitFor({timeout:10000});
+  assert.equal(await page.locator('.timeline-preview--continuous video').count(),0);
   assert.deepEqual(unexpected,[]);
   assert.equal(await readFile(join(base,'project.json'),'utf8'),original);assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
   assert.deepEqual((await readdir(base)).sort(),['assets','draft.json','project.json']);
