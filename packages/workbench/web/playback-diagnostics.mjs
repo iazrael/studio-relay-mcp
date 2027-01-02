@@ -80,8 +80,12 @@ function track(n,role,surface,clientAssetTag,{manualAttempt=false}={}) {
   let timer=0, waitingSince=null, lastType=null;
   const stop=()=>{clearInterval(timer);timer=0;};
   s.stop=stop;
-  const beginSamples=()=>{if(!isNative||timer)return;timer=setInterval(()=>{
-    if(!n.isConnected){unwatch(n);return;}safe(()=>note('media.sample',{...base,...sample(n,s)}));
+  const beginSamples=()=>{if(!isNative||timer)return;
+    // Audio audition can intentionally play a detached new Audio(); its owner
+    // calls unwatch. Only infer disposal for formerly attached elements.
+    const wasInDocument=n.isConnected;
+    timer=setInterval(()=>{
+    if(wasInDocument&&!n.isConnected){unwatch(n);return;}safe(()=>note('media.sample',{...base,...sample(n,s)}));
   },1000);};
   const endWait=reason=>{if(waitingSince!==null){note('media.wait.end',{...base,durationMs:ms()-waitingSince,reason});waitingSince=null;}};
   for(const type of ['loadstart','loadedmetadata','canplay','play','playing','pause','waiting','stalled','seeking','seeked','ended','error','volumechange','ratechange']){
@@ -128,6 +132,9 @@ export function observePromise(n,promise,kind='play') {
     Promise.resolve(promise).then(()=>{if(s)s.pending=false;note(kind+'.accepted',{...d,run:observedRun});},
       e=>{if(s)s.pending=false;note(kind+'.rejected',{...d,run:observedRun,error:errorName(e)});});
   });return promise;
+}
+export function watchAudioContext(ctx) {
+  safe(()=>{note('audio.context',{state:ctx.state});ctx.addEventListener?.('statechange',()=>note('audio.context',{state:ctx.state}));});
 }
 export function mediaSample(n) {return safe(()=>{const s=nodes.get(n);return s?{element:s.id,role:s.role,clientAssetTag:s.clientAssetTag,...sample(n,s)}:null;})??null;}
 export const SAMPLE_LIMIT=CAPTURE_SLOTS;

@@ -632,7 +632,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   root.addEventListener('keydown', e => {
     if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings,.timeline-editor')){setSettingsOpen(false,true);return;}
     if (e.key !== ' ' && e.key !== 'Spacebar') return;
-    if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a, summary')) return;
     e.preventDefault();
     togglePlay();
   });
@@ -704,7 +704,7 @@ function createPlayer({onBlocked} = {}) {
     if(![...m.voice,...m.bgm,...(m.sfx??[])].some(c=>c.id))return;
     const Ctx=window.AudioContext??window.webkitAudioContext;
     if(Ctx){
-      if(!audioContext){audioContext=new Ctx();const ctx=audioContext;ctx.addEventListener('statechange',()=>diag.note('audio.context',{state:ctx.state}));}
+      if(!audioContext){audioContext=new Ctx();diag.watchAudioContext(audioContext);}
       diag.observePromise(null,audioContext.resume(),'audio.resume').catch(()=>block('音频输出未获许可，请点击重试'));
     }else diag.note('audio.context.unavailable');
   }
@@ -1022,7 +1022,7 @@ function createPlayer({onBlocked} = {}) {
     updateAudio(model, head, playing,active);
     if (ticket !== gen) return;
     if(playing)diag.timelineSample(()=>({
-      head,shot:segIndex+1,mode,pictureState:decodeBroken?'decode_error':missingSeg?'missing':beyond?'postroll':expectedPicture,
+      head,shot:segIndex+1,mode,assetStatus,pictureState:decodeBroken?'decode_error':missingSeg?'missing':beyond?'postroll':expectedPicture,
       waiting:stalled,pendingAudio:pendingSound,pendingPicture:Boolean(pendingPicture),maxFrameGapMs:diag.frameGap(),
       video:media?.kind==='video'?diag.mediaSample(media.el):null,context:audioContext?.state??null,
       activeSlots:active.length,audio:active.slice(0,diag.SAMPLE_LIMIT).map(({id,role,item})=>{
