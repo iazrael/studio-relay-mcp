@@ -242,9 +242,14 @@ export function Projects() {
   const key = "workbench:spa:project:" + scope.id + ":" + project;
   const [filter, setFilter] = useState(false),
     [create, setCreate] = useState(false),
-    [busy, setBusy] = useState(false),
+    [busy, setBusyState] = useState(false),
     [error, setError] = useState(""),
     [importStatus, setImportStatus] = useState("");
+  const pendingWrite = useRef(false);
+  const setBusy = (value: boolean) => {
+    pendingWrite.current = value;
+    setBusyState(value);
+  };
   const [context, setContext] = useState(() => {
     const defaults = {
       q: "",
@@ -300,7 +305,7 @@ export function Projects() {
   );
   const versions = [...new Set(all.map((a) => version(a.path)))];
   const file = useRef<HTMLInputElement>(null);
-  useGuard(() => (busy ? "正在导入或创建，请等待操作结束。" : null));
+  useGuard(() => (pendingWrite.current ? "正在导入或创建，请等待操作结束。" : null));
   const ready = readiness.data,
     shots = ready?.shots ?? [],
     next = ["reconcile", "unknown", "prepare", "generate", "review", "pending"]
@@ -404,7 +409,7 @@ export function Projects() {
                   onChange={async (e) => {
                     const files = Array.from(e.target.files || []);
                     e.target.value = "";
-                    if (!files.length || busy) return;
+                    if (!files.length || pendingWrite.current) return;
                     setBusy(true);
                     try {
                       for (const f of files) {
@@ -772,7 +777,7 @@ export function Projects() {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (busy) return;
+              if (pendingWrite.current) return;
               setBusy(true);
               setError("");
               const f = new FormData(e.currentTarget);
@@ -788,6 +793,8 @@ export function Projects() {
                   queryKey: [scope.id, "projects"],
                 });
                 setCreate(false);
+                // The completed write no longer blocks its own navigation.
+                setBusy(false);
                 goProject(res.project?.id ?? res.id);
               } catch (e) {
                 setError(String(e));

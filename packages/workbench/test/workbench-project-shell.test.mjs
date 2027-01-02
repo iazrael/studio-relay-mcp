@@ -29,7 +29,7 @@ test('项目上下文、成片、筛选后的预览与手机空工程引导', as
   await writeFile(join(production, 'renders/v1/样片.mp4'), 'not a video');
   const { mcp } = await seedTaskWire(join(projects,'isolated-db'));
   const app = createWorkbench({ projectsRoot: projects, mcp,
-    staticDir: join(root,'web'), port: 0, host: '127.0.0.1' });
+    port: 0, host: '127.0.0.1' });
   await app.start();
   t.after(() => app.close());
   const origin = 'http://127.0.0.1:' + app.server.address().port;

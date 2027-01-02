@@ -39,3 +39,22 @@ test('built SPA retains one document and project across real links, back and for
   assert.equal(f.submissions.length,0);
   t.diagnostic(JSON.stringify({actions,documentRequests:docs.length-1,totalIncludingInitial:docs.length,bootUnchanged:true}));
 });
+
+
+test('new project opens without a document reload after successful write',async t=>{
+  const f=await startNextStepsFixture({spa:true});
+  let browser;t.after(async()=>{await browser?.close();await f.close();});
+  browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
+  const page=await browser.newPage({viewport:{width:393,height:852}}),docs=[];
+  page.on('request',r=>{if(r.isNavigationRequest()&&r.frame()===page.mainFrame())docs.push(r.url());});
+  await page.goto(f.origin+'/');
+  await page.locator('#create-project').click();
+  await page.locator('#project-number').fill('99');
+  await page.locator('#project-name').fill('导航验证');
+  const response=page.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname==='/api/projects');
+  await page.locator('#project-create-dialog').getByRole('button',{name:'创建项目',exact:true}).click();
+  const created=await response;assert.equal(created.status(),201);
+  await page.locator('#current-project').filter({hasText:'第99期-导航验证'}).waitFor({timeout:5000});
+  assert.equal(new URL(page.url()).searchParams.get('project'),'第99期-导航验证');
+  assert.equal(docs.length,1);
+});

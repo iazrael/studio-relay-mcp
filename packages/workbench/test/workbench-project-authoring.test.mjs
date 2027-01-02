@@ -15,7 +15,7 @@ const author=async(t,enabled=true)=>{
   const projects=join(dir,'projects'); await mkdir(projects);
   const old=process.env.STUDIO_WORKBENCH_WRITE;
   if(enabled)process.env.STUDIO_WORKBENCH_WRITE='1';else delete process.env.STUDIO_WORKBENCH_WRITE;
-  const app=createWorkbench({projectsRoot:projects,staticDir:join(root,'web'),port:0,host:'127.0.0.1'});
+  const app=createWorkbench({projectsRoot:projects,port:0,host:'127.0.0.1'});
   if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;
   await app.start();t.after(()=>app.close());return {dir,projects,origin:'http://127.0.0.1:'+app.server.address().port};
 };
