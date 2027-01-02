@@ -1,4 +1,4 @@
-import {watch, unwatch, reportControls, indexUrl, observePromise, releaseObservedMedia as releaseMedia} from './playback-diagnostics.mjs';
+import {watch, unwatch, reportControls, indexUrl, previewRequestUrl, observePromise, releaseObservedMedia as releaseMedia} from './playback-diagnostics.mjs';
 import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, thumbUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
@@ -158,6 +158,14 @@ if (MODE === 'sim') {
     timeline = createTimeline($('timeline'), {project:{
       import:async file=>{if(file.size>100*1024*1024)throw Error('文件超过 100 MiB');const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});await loadAssets(timelineDataEpoch);return out;},
       refresh:()=>loadAssets(timelineDataEpoch), canExport:()=>canExportNow(),
+      preview:{
+        payload:(mode,mute)=>({mode,baseRevision:state.disk.revision,sources:state.previewSources??state.disk.sources??null,
+          ...(mode==='draft'?{doc:state.session.doc}:{}),mute:{...mute,video:true}}),
+        request:(body,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview'),
+          {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal}),
+        status:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{signal}),
+        cancel:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{method:'DELETE',headers:{'Content-Type':'application/json'},signal}),
+      },
       narrations:body=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/narrations`,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined),
     },onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
       if (!canExportNow()) throw new Error('请先保存当前修改，再导出。');
@@ -449,6 +457,7 @@ function applyDraftResponse(body) {
   state.originalDoc = session.doc;
   state.selectedKey = session.doc.shots.length ? rowKeyOf(session.doc.shots[0], 0) : null;
   state.formRevision = session.revision;
+  state.previewSources=body.sources??null;
   if (body.draft) {
     state.disk = { revision: body.version, doc: body.draft, sources: null };
   } else if (body.version === 0) {

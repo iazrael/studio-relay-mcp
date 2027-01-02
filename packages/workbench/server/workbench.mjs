@@ -5,6 +5,7 @@
 // workspaces/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
 import {createPlaybackTraces,playbackId,errorClass} from './playback-trace.mjs';
+import {createTimelinePreviews,previewError} from './workbench-timeline-preview.mjs';
 import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
 import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
@@ -610,6 +611,65 @@ async function handleRenders(req,res,ctx,segments) {
     } catch(err){return renderError(res,err);}
   });
 }
+async function handleTimelinePreview(req,res,ctx,segments,url,trace){
+  const create=segments.length===4,mediaRequest=segments.length===6&&segments[5]==='media',item=segments.length===5;
+  if(!create&&!mediaRequest&&!item)return sendError(res,404,'未知路径。');
+  const allow=create?'POST':mediaRequest?'GET, HEAD':'GET, DELETE';
+  if(!allow.split(', ').includes(req.method))return methodError(res,allow);
+  res.setHeader('Cache-Control','private, no-store');
+  const pb=playbackId(url.searchParams);
+  if(!pb)return sendError(res,400,'播放诊断编号无效。');
+  const known=await knownProjectFor(res,ctx,segments[2]);if(!known)return;
+  const {root,projectId}=known,scope=JSON.stringify([ctx.manifest?.id??'',root,projectId]);
+  const owner=JSON.stringify([res.playbackOwner??'',pb]),manager=ctx.timelinePreviews;
+  const publicJob=j=>({id:j.id,status:j.status,stage:j.stage,duration:j.prepared.duration,warnings:j.prepared.warnings,
+    ...(j.error?{error:j.error}:{}),...(j.status==='ready'?{mediaUrl:'/api/projects/'+encodeURIComponent(projectId)+'/timeline-preview/'+j.id+'/media?workspace='+encodeURIComponent(ctx.manifest?.id??'')+'&pb='+pb}:{})});
+  const bad=(status,code,message)=>sendJson(res,status,{error:{code,message}});
+  try{
+    if(create){
+      if(!validActionHeaders(req,res))return;
+      const input=await readActionJson(req,res,256*1024);if(input===undefined)return;
+      if(!jsonObject(input)||Object.keys(input).some(k=>!['mode','baseRevision','sources','doc','mute'].includes(k))||
+        !['original','draft'].includes(input.mode)||!jsonObject(input.mute)||Object.keys(input.mute).some(k=>!['voice','bgm','sfx','video'].includes(k))||
+        ['voice','bgm','sfx'].some(k=>typeof input.mute[k]!=='boolean')||('video' in input.mute&&input.mute.video!==true)||
+        (input.mode==='draft'&&(!Number.isSafeInteger(input.baseRevision)||input.baseRevision<0||!jsonObject(input.doc)))||
+        (input.mode==='original'&&input.doc!==undefined))
+        return bad(400,'PREVIEW_INVALID','预览参数无效。');
+      const job=await manager.start(scope,owner,root,projectId,input,trace);
+      if(res.destroyed){manager.cancel(scope,owner,job.id);return;}
+      trace?.('timeline-preview',{status:job.status,stage:job.stage});
+      return sendJson(res,job.status==='ready'?200:202,publicJob(job));
+    }
+    const id=segments[4];
+    if(!/^[a-f0-9]{64}$/.test(id))return bad(400,'PREVIEW_INVALID','预览编号无效。');
+    if(req.method==='DELETE'){
+      if(!validActionHeaders(req,res))return;
+      const j=manager.cancel(scope,owner,id);
+      return j?sendJson(res,200,{id,status:'cancelled'}):bad(404,'PREVIEW_MISSING','预览不存在或已过期。');
+    }
+    const job=manager.get(scope,owner,id);
+    if(!job)return bad(404,'PREVIEW_MISSING','预览不存在或已过期。');
+    if(item)return sendJson(res,200,publicJob(job));
+    if(job.status!=='ready'||!job.file)return bad(409,'PREVIEW_BUSY','预览尚未生成完成。');
+    const range=parseRange(req.headers.range,job.file.size);
+    if(range?.invalid){res.setHeader('Content-Range',`bytes */${job.file.size}`);return sendError(res,416,'请求的字节范围超出文件大小。');}
+    const length=range?range.end-range.start+1:job.file.size;
+    res.writeHead(range?206:200,{'Content-Type':'video/mp4','Accept-Ranges':'bytes','Content-Length':String(length),
+      ...(range?{'Content-Range':`bytes ${range.start}-${range.end}/${job.file.size}`}:{})});
+    if(req.method==='HEAD')return res.end();
+    job.readers++;
+    const stream=createReadStream(job.file.abs,range?{start:range.start,end:range.end}:{});
+    stream.once('error',err=>{trace?.('read-error',{code:errorClass(err)});res.destroy();});
+    stream.once('close',()=>{job.readers--;});
+    if(res.destroyed)stream.destroy();else {res.once('close',()=>stream.destroy());stream.pipe(res);}
+  }catch(err){
+    if(res.headersSent){res.destroy();return;}
+    const error=previewError(err);
+    trace?.('timeline-preview-error',{code:error.code});
+    const status={PREVIEW_INVALID:422,PREVIEW_LIMIT:422,PREVIEW_CONFLICT:409,PREVIEW_BUSY:429,PREVIEW_UNAVAILABLE:503}[error.code]??500;
+    return sendJson(res,status,{error});
+  }
+}
 async function handleGeneration(req,res,ctx,segments,url){
   res.setHeader('Cache-Control','no-store');
   if(!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
@@ -749,7 +809,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth, buildLabel) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -761,6 +821,10 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, reg
   try { data = await readFile(join(base, name)); }
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
+  }
+  if(name.endsWith('.html')){
+    data=Buffer.from(data.toString().replace('<head>','<head><meta name="workbench-build" content="'+buildLabel+'">'));
+    if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','no-cache');
   }
   if(auth&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workbench-auth" content="enabled">'));
   if(registry&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workspace-registry" content="v1">'));
@@ -805,11 +869,13 @@ async function handle(req, res, ctx) {
   }
   const reportRoute=pathname==='/api/playback-diagnostics';
   const mediaRoute=segments[0]==='media'&&segments.length===2;
+  const unifiedRoute=segments[0]==='api'&&segments[1]==='projects'&&segments[3]==='timeline-preview';
   const indexRoute=segments[0]==='api'&&segments.length===4&&segments[1]==='projects'&&segments[3]==='assets';
-  const pb=(reportRoute||mediaRoute||indexRoute)&&url.searchParams.has('pb')?playbackId(url.searchParams):null;
-  const track=!!pb&&(mediaRoute||indexRoute)&&(req.method==='GET'||(mediaRoute&&isHead));
+  const pb=(reportRoute||mediaRoute||indexRoute||unifiedRoute)&&url.searchParams.has('pb')?playbackId(url.searchParams):null;
+  const unifiedTrace=unifiedRoute&&(req.method==='POST'||segments.length===6&&segments[5]==='media');
+  const track=!!pb&&(mediaRoute||indexRoute||unifiedTrace)&&(req.method==='GET'||((mediaRoute||unifiedTrace)&&isHead)||(unifiedTrace&&req.method==='POST'));
   // Preserve unrelated application diagnostics, but never log reversible media paths or pb.
-  res.playbackRoute=reportRoute||mediaRoute||track;
+  res.playbackRoute=reportRoute||mediaRoute||unifiedRoute||track;
   const scopeStart=track?performance.now():0;
   let available=true;
   if(ctx.registry&&['api','media'].includes(segments[0])){
@@ -832,8 +898,8 @@ async function handle(req, res, ctx) {
   if(track){
     const mode=url.searchParams.get('preview');
     trace=ctx.playback.trace(req,res,{workspace:ctx.manifest?.id??'',owner:res.playbackOwner??'',pb,
-      clientAssetTag:url.searchParams.get('pa'),asset:mediaRoute?segments[1]:null,
-      resource:indexRoute?'asset-index':mode===null?'original':['thumb','proxy'].includes(mode)?mode:'unknown',start:scopeStart});
+      clientAssetTag:url.searchParams.get('pa'),asset:mediaRoute?segments[1]:unifiedRoute?segments[4]:null,
+      resource:unifiedRoute?'timeline-preview':indexRoute?'asset-index':mode===null?'original':['thumb','proxy'].includes(mode)?mode:'unknown',start:scopeStart});
     res.playbackTrace=trace;
     trace('workspace-resolved',{available});
     if(!available)return sendError(res,503,'工作区未连接，请检查挂载和配置。');
@@ -869,6 +935,7 @@ async function handle(req, res, ctx) {
       } finally { ctx.busy.delete(id.value); }
     }
     if (segments[1] === 'projects') {
+      if(unifiedRoute)return handleTimelinePreview(req,res,ctx,segments,url,trace);
       if (segments.length === 4 && segments[3] === 'reviews') return handleReviewsRoute(req,res,ctx,segments,url);
       if (segments.length === 4 && segments[3] === 'readiness') return handleReadiness(req,res,ctx,segments,url);
       if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
@@ -1002,7 +1069,7 @@ async function handle(req, res, ctx) {
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth, ctx.playback.buildLabel);
 }
 
 export function createWorkbench(options = {}) {
@@ -1038,7 +1105,7 @@ export function createWorkbench(options = {}) {
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
-    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
+    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),timelinePreviews:createTimelinePreviews({renderTimeoutMs:options.timelinePreviewTimeoutMs}),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
   const contexts=new Map();
   function scoped(entry){
     const {root,manifest}=entry;
@@ -1130,6 +1197,7 @@ export function createWorkbench(options = {}) {
         // Mark closing before stopping admission, then wait all handlers (including disconnected clients)
         // so no render start/import/generation can race manager shutdown or release draft ownership.
         await Promise.allSettled(ctx.requests);
+        await ctx.timelinePreviews.close();
         for(const c of contexts.values()){await c.renderJobs?.close();await c.previews.close();}
         await ctx.mcp.close?.();
         for(const c of contexts.values())await c.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));

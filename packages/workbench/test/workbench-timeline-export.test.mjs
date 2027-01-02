@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { PNG } from 'pngjs';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {projectWrite} from './playback-test-fixture.mjs';
 
 // videokit.py 同款选择逻辑：优先 ffmpeg-full（带 libass），可用 FFMPEG 环境变量覆盖。
 const FFMPEG_FULL = '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg';
@@ -185,7 +186,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   const writes = [];
   page.on('request', req => {
-    if (!['GET', 'HEAD'].includes(req.method())) writes.push(req.method());
+    if (projectWrite(req)) writes.push(req.method());
     if (!req.url().startsWith(origin)) writes.push('外部请求');
   });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
@@ -194,8 +195,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   if (await page.locator('#timeline').isHidden()) await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();
   await page.locator('.timeline-voice .timeline-clip').waitFor();
-  const assetId = name => Buffer.from(`${issue}/制作/assets/${name}`, 'utf8').toString('base64url');
-  const voiceId = assetId('voice.wav'), bgmId = assetId('bgm.wav');
+
 
   const headOf = () => page.evaluate(() => {
     const match = /^(\d+):(\d+)\.(\d)$/.exec(document.querySelector('.timeline-clock b')?.textContent ?? '');
@@ -203,13 +203,15 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   });
   // 首次出现目标标签时的时间码（轮询 40ms + 时间码 0.1s 量化，即为切点测量误差来源）。
   const crossing = async pattern => {
-    await page.waitForFunction(pat => (document.querySelector('.timeline-preview-label')?.textContent ?? '').includes(pat), pattern, {timeout: 12000, polling: 40});
+    await page.waitForFunction(pat => (document.querySelector('.timeline-preview-label')?.textContent ?? '').includes(pat), pattern, {timeout: 30000, polling: 40});
     return headOf();
   };
-  const audioState = key => page.evaluate(id => {
-    const el = [...document.querySelectorAll('.timeline-preview audio')].find(a => typeof a.src === 'string' && a.src.includes(id));
-    return el ? {paused: el.paused, muted: el.muted} : null;
-  }, key);
+  const transport = page.locator('.timeline-preview--continuous video');
+  const actualFile = async (name, src) => {
+    const response = await page.request.get(src);
+    assert.equal(response.status(),200);
+    const path = join(tmp,name); await writeFile(path,await response.body()); return path;
+  };
 
   await page.locator('.timeline-play').click();
   const cut1 = await crossing('s2 4–8');
@@ -221,7 +223,8 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   }, null, {timeout: 8000, polling: 40});
   const captionGone = await headOf();
   const cut2 = await crossing('s3 8–10');
-  const midBoth = await Promise.all([audioState(voiceId), audioState(bgmId)]);
+  const activeSrc=await transport.evaluate(v=>v.currentSrc);
+  assert.equal(await transport.evaluate(v=>v.paused||v.muted),false);
 
   await page.waitForFunction(([lo, hi]) => {
     const match = /^(\d+):(\d+)\.(\d)$/.exec(document.querySelector('.timeline-clock b')?.textContent ?? '');
@@ -229,25 +232,31 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
     const head = Number(match[1]) * 60 + Number(match[2]) + Number(match[3]) / 10;
     return head >= lo && head < hi;
   }, [9.1, 9.95], {timeout: 6000, polling: 60});
-  const tailVoice = await audioState(voiceId);
-  const tailBgm = await audioState(bgmId);
+  assert.equal(await transport.evaluate(v=>v.paused||v.muted),false);
+  assert.equal(await transport.evaluate(v=>v.currentSrc),activeSrc);
+  const mixed=await actualFile('browser-preview.mp4',activeSrc);
 
   assert.ok(cut1 >= 3.9 && cut1 < 4.35, `浏览器 s1→s2 切点应约 4s，实测 ${cut1}`);
   assert.ok(cut2 >= 7.9 && cut2 < 8.35, `浏览器 s2→s3 切点应约 8s，实测 ${cut2}`);
   assert.ok(captionGone >= 6.95 && captionGone < 7.35, `浏览器字幕应约 7s 消失，实测 ${captionGone}`);
-  assert.equal(midBoth[0]?.muted, false, '浏览器配音未静音');
-  assert.equal(midBoth[1]?.muted, false, '浏览器配乐未静音');
-  assert.equal(tailVoice?.paused, false, '浏览器第 9 秒配音应仍在播');
-  assert.equal(tailBgm?.paused, true, '浏览器第 9 秒配乐应已停');
+  assert.ok(bandDb(mixed,440,5,6)>-40,'同一浏览器播放流的中段有旁白');
+  assert.ok(bandDb(mixed,880,5,6)>-40,'同一浏览器播放流的中段有配乐');
+  assert.ok(bandDb(mixed,440,9.1,9.8)>-40,'尾段实际旁白仍在');
+  assert.ok(bandDb(mixed,880,9.1,9.8)<-40,'尾段实际配乐已停止');
   console.log(`[5B 误差记录] 成片已核对 4/8 秒切点及前一帧，浏览器时间码精度为 0.1 秒，实测 s1→s2=${cut1.toFixed(2)}s（偏差 ${(cut1 - 4).toFixed(2)}s）、s2→s3=${cut2.toFixed(2)}s（偏差 ${(cut2 - 8).toFixed(2)}s）、字幕隐去=${captionGone.toFixed(2)}s（偏差 ${(captionGone - 7).toFixed(2)}s）；成片频带响度 440Hz：mid ${voiceMid.toFixed(1)}dB / tail ${voiceTail.toFixed(1)}dB，880Hz：mid ${bgmMid.toFixed(1)}dB / tail ${bgmTail.toFixed(1)}dB`);
   console.log('[5B 未覆盖项] 未做人耳真实听音与真实扬声器验证；Safari 音频策略、真实设备弱网缓冲下的音画同步未测；成片字幕按白像素出现/消失自动判定，未逐字比对排版。');
 
   // ── 6 · 浏览器静音不落盘：导出物与工程一字不变 ──
+  await page.waitForFunction(()=>document.querySelector('.timeline-play')?.textContent.includes('重播'),null,{timeout:10000});
+  if(await page.locator('.timeline-settings-toggle').isVisible()&&await page.locator('.timeline-settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.timeline-settings-toggle').click();
   await page.locator('[data-focus="mute-voice"]').click();
   await page.locator('[data-focus="mute-bgm"]').click();
-  await page.waitForTimeout(400);
-  assert.equal((await audioState(voiceId))?.muted, true, '浏览器配音应被静音');
-  assert.equal((await audioState(bgmId))?.muted, true, '浏览器配乐应被静音');
+  await page.locator('.timeline-ruler').press('Home');
+  await page.locator('.timeline-play').click();
+  await page.waitForFunction(old=>{const v=document.querySelector('.timeline-preview--continuous video');return v?.currentSrc&&v.currentSrc!==old&&!v.paused;},activeSrc,{timeout:30000});
+  const muted=await actualFile('browser-muted.mp4',await transport.evaluate(v=>v.currentSrc));
+  assert.ok(bandDb(muted,440,5,6)<-45&&bandDb(muted,880,5,6)<-45,'实际流中两轨均静音');
+  await page.locator('.timeline-play').click();
   assert.deepEqual(writes, [], '浏览器侧全程不得产生写请求');
   for (const [name, bytes] of snapshots) {
     assert.deepEqual(await readFile(join(dir, name)), bytes, `${name} 不得被改写`);

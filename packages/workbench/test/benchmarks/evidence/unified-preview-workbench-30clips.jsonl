@@ -1,0 +1,2 @@
+{"sourceGenerateMs":10754,"clips":30,"sourceBytes":92078464,"dimensions":{"2160x3840":6,"1080x1920":24},"duration":45}
+{"coldMs":4315,"postMs":156,"cacheMs":151,"outputBytes":4476835,"maxRssKiB":null,"maxChildren":null,"streams":[{"codec_name":"h264","width":360,"height":640,"duration":"45.000000","nb_frames":"1080"},{"codec_name":"aac","duration":"45.000000","nb_frames":"2111"}],"warnings":[]}

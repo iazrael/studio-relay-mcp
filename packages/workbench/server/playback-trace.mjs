@@ -99,5 +99,5 @@ export function createPlaybackTraces({now=Date.now,config=limits}={}){
     res.once('error',err=>record('response-error',{code:errorClass(err)}));
     return record;
   }
-  return {trace,read,close(){clearInterval(sweep);for(const k of sessions.keys())discard(k);}};
+  return {trace,read,buildLabel:build.commit?.slice(0,12)??(/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]{1,32})?$/.test(build.version??'')?'v'+build.version:'unknown'),close(){clearInterval(sweep);for(const k of sessions.keys())discard(k);}};
 }

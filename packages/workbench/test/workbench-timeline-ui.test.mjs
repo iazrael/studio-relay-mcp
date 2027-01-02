@@ -4,7 +4,10 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import {PNG} from 'pngjs';
+
 import {createWorkbench} from './workbench-fixture.mjs';
+import {projectWrite} from './playback-test-fixture.mjs';
 
 test('真实工作台只读时间轴：跨镜、切换保护、手机返回', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-test-'));
@@ -17,7 +20,8 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   await writeFile(join(dir,'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir,'project.json'), JSON.stringify(project));
   await writeFile(join(dir,'assets','voice.wav'), audio);
-  await writeFile(join(dir,'assets','a.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64'));
+  const still=new PNG({width:64,height:64});still.data.fill(255);
+  await writeFile(join(dir,'assets','a.png'),PNG.sync.write(still));
   const duplicateDir = join(projects, '第11期-重号', '制作');
   await mkdir(duplicateDir, {recursive:true});
   const duplicateDraft = JSON.stringify({shots:[{id:'same',start:0,end:4},{id:'same',start:4,end:8}],captions:[]});
@@ -32,7 +36,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({viewport:{width:1440,height:900}});
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  const writes = []; page.on('request', req => { if (!['GET','HEAD'].includes(req.method())) writes.push(req.method()); if (!req.url().startsWith(origin)) writes.push('外部请求'); });
+  const writes = []; page.on('request', req => { if (projectWrite(req)) writes.push(req.method()); if (!req.url().startsWith(origin)) writes.push('外部请求'); });
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`);
   await page.locator('#shot-list button').first().waitFor();
   await showTimeline(page);

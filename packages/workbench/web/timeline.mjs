@@ -34,8 +34,8 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
   const mute = {voice:false,bgm:false,sfx:false};
-  // 播放状态：anchor 记录起始游标与单调时钟起点，每帧用实际经过时间换算，不累加步长。
-  let playing = false, anchorHead = 0, anchorTime = 0, raf = 0, blocked = '';
+  // 播放游标由连续媒体 currentTime 推动；rAF 仅刷新界面。
+  let playing = false, raf = 0, blocked = '';
   let follow = true, progScroll = 0, dragPointer = null, dragStart = 0;
   let view = null, refs = null;
   const node = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -44,7 +44,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   const model = () => buildTimeline({shots: mode === 'original' ? source.filter(s=>!s.draftAdded).map((s, i) => ({...s, key: s.id && source.filter(x => x.id === s.id).length === 1 ? current.find(x => x.id === s.id)?.key : current[i]?.key})) : current.map(s=>({...s,displayId:displayShot(s)})), captions:projection.captions, voice, bgm, mode,assets,edits:editHost.edits??{},timing:projection.timing});
 
   // ── 时钟与播放控件 ──────────────────────────────────────
-  const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
+  const currentHead = () => playing ? player.clock(head) : head;
   let lastReadiness;
   function readiness(m) {
     return assetStatus!=='ready'?'assets_'+assetStatus:!(m?.end>0)?'empty':m?.unbound?.length?'unbound':'ready';
@@ -56,10 +56,10 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const end = view ? view.end : 0;
     refs.playBtn.disabled = assetStatus !== 'ready' || end <= 0 || Boolean(view?.unbound?.length);
     refs.playBtn.title = assetStatus === 'loading' ? '正在读取素材' : assetStatus === 'error' ? '素材列表读取失败，请重读页面' : '';
-    const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
+    const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? (blocked.startsWith('连续预览已就绪')?'继续播放':'重试') : '播放';
     refs.playBtn.firstChild.textContent = label;
     refs.playBtn.setAttribute('aria-label',label);
-    refs.playBtn.dataset.glyph = playing ? 'pause' : label==='播放' ? 'play' : 'refresh';
+    refs.playBtn.dataset.glyph = playing ? 'pause' : ['播放','继续播放'].includes(label) ? 'play' : 'refresh';
   }
   const noteLine = m => {
     const caption = m.captions.filter(c => c.start <= head && head < c.end).map(c => c.text).join('；');
@@ -88,17 +88,13 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   const setMuted = (key, value) => {
     diag.note('track.mute',{role:key,muted:value,head});
     mute[key] = value;
-    player.setMuted(key, value); // 立即作用到正在发声的音轨，不等下一帧
+    player.setMuted(key,value); // 旧混音立即停声，以同时间码准备新混音
     render();
   };
   function tick(now) {
     if (!playing) return;
     diag.tickFrame(now);
-    if (player.waiting()) {
-      anchorHead = head;
-      anchorTime = now;
-    }
-    const t = anchorHead + Math.max(0, now - anchorTime) / 1000;
+    const t = player.clock(head);
     if (!view || t >= view.end) {
       head = view ? view.end : head;
       diag.note('timeline.ended',{head});
@@ -117,9 +113,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     diag.attempt('timeline',head);diag.resetFrames();
     diag.note('timeline.tracks',{voice:m.voice.length,bgm:m.bgm.length,sfx:m.sfx?.length??0,pictures:m.picture.length,
       mode,voiceMetadata:audioStatus.voice?'unavailable':'ready',bgmMetadata:audioStatus.bgm?'unavailable':'ready'});
-    player.startAudio(m);
-    anchorHead = head;
-    anchorTime = performance.now();
+    player.begin();
     playing = true;
     follow = true; // 重新播放恢复滚动跟随
     cancelAnimationFrame(raf);
@@ -129,7 +123,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     raf = requestAnimationFrame(tick);
   }
   function pause() {
-    if (playing) { diag.note('intent.pause',{head});head = Math.min(currentHead(), view ? view.end : head); playing = false; }
+    if (playing) {head = Math.min(currentHead(), view ? view.end : head);diag.note('intent.pause',{head}); playing = false; }
     cancelAnimationFrame(raf);
     paintButton();
     paintHead();
@@ -213,7 +207,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   const prevBtn = document.getElementById('prev-shot'), nextBtn = document.getElementById('next-shot');
   const marker = node('span', 'timeline-marker', '▶ ');
   marker.setAttribute('aria-label', '预览镜头');
-  const player = createPlayer({onBlocked: message => {
+  const player = createContinuousPlayer({preview:project?.preview,onBlocked: message => {
     pause();
     blocked = message;
     render();
@@ -395,7 +389,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
 
     root.append(bar);
     const alertText = error
-      || (blocked ? `播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试` : '')
+      || (blocked ? (blocked.startsWith('连续预览已就绪')?blocked:`播放受阻${blocked === '播放受阻，点击重试' ? '' : '：' + blocked}，点击重试`) : '')
       || (m.end <= 0 ? `没有可播放的片段${m.unplaced.length ? `：待定位 ${m.unplaced.map(s => s.id || '缺编号').join('、')}` : ''}` : '')
       || (mode === 'draft' && m.unbound?.length ? m.unbound.length+' 个待准备镜头未绑定画面。补齐后预览及导出。' : '')
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
@@ -1083,4 +1077,256 @@ function createPlayer({onBlocked} = {}) {
   }
 
   return {sync, reset, startAudio,setMuted, waiting: () => stalled};
+}
+
+// One transport video owns both clocks. The old per-shot viewer is retained
+// only for paused scrub/metadata inspection; it never runs the editing clock.
+function createContinuousPlayer({preview,onBlocked}){
+  const still=createPlayer({onBlocked});
+  const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
+  const messages={
+    PREVIEW_INVALID:'当前预览数据无效，请检查素材和剪辑设置',
+    PREVIEW_CONFLICT:'工程来源已变更，请重读页面再试',
+    PREVIEW_BUSY:'预览队列繁忙，请稍后重试',
+    PREVIEW_UNAVAILABLE:'连续预览服务暂不可用，请稍后重试',
+    PREVIEW_FAILED:'连续预览准备失败，请点击重试',
+    PREVIEW_CANCELLED:'连续预览已取消，可重新播放',
+    PREVIEW_MISSING:'连续预览已失效，请点击重试',
+    PREVIEW_LIMIT:'连续预览超出当前处理限制，请缩短片段或检查素材',
+    PREVIEW_TIMEOUT:'连续预览准备超时，请点击重试',
+  };
+  const warnings={
+    'missing-picture':'部分画面缺失','missing-voice':'部分配音缺失','missing-bgm':'部分配乐缺失','missing-sfx':'部分音效缺失',
+    'decode-picture':'部分画面无法解码','decode-voice':'部分配音无法解码','decode-bgm':'部分配乐无法解码','decode-sfx':'部分音效无法解码',
+  };
+  function readyNote(job,cached=false){
+    diag.note('preview.ready',{durationMs:cached?0:job.prepareMs,cached,warnings:job.warnings??[]});
+    for(const code of job.warnings??[])diag.note('preview.warning',{warning:code});
+  }
+  let state=null,view=null,modelSeen=null,modeSeen=null,assetsSeen=null,key='',body=null,muteSeen='',desired=false,lastArgs=null;
+  let cancelBarrier=Promise.resolve();
+  let delay=0,observer=null,captionKey='',pendingSeek=null,seekTimer=0,loadTimer=0,waitingAt=null,playPending=false,attempted=false,freshStart=false,selectedSegment=-2,requestSeq=0;
+  function waitEnd(reason){
+    if(waitingAt===null)return;
+    diag.note('timeline.wait.end',{reason,durationMs:Math.round(performance.now()-waitingAt)});waitingAt=null;
+  }
+  function waitBegin(head){
+    if(waitingAt!==null)return;
+    waitingAt=performance.now();diag.note('timeline.wait.begin',{head,picture:true,audio:true});
+  }
+  function disposeView(){
+    waitEnd('reset');clearTimeout(seekTimer);clearTimeout(loadTimer);pendingSeek=null;
+    if(view){diag.releaseObservedMedia(view.root);observer?.disconnect();view.root.remove();view=null;}
+    observer=null;captionKey='';playPending=false;attempted=false;
+  }
+  function cancelRemote(job){
+    if(job?.id&&!['ready','failed','cancelled'].includes(job.serverStatus)&&!job.cancelRequested){
+      job.cancelRequested=true;
+      // An A→B→A edit can address the same deterministic cache id. Ensure
+      // previous DELETE is dispatched and settled before registering new A.
+      // Timeout/abort keeps preview usable on a disconnected server.
+      cancelBarrier=cancelBarrier.then(async()=>{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1800);
+        try{await preview.cancel(job.id,controller.signal);}catch{}finally{clearTimeout(timer);}
+      });
+    }
+  }
+  function stopPreparation(){
+    clearTimeout(delay);delay=0;
+    const old=state;state=null;
+    if(old?.controller){old.controller.abort();cancelRemote(old);}
+  }
+  function fail(code,notice){
+    const safeCode=Object.hasOwn(messages,code)?code:'PREVIEW_FAILED';
+    if(state)state.status='failed';
+    diag.note('preview.error',{error:safeCode});waitEnd('blocked');
+    desired=false;view?.video?.pause();
+    onBlocked(notice??messages[safeCode]);
+  }
+  function reset(){
+    requestSeq++;stopPreparation();disposeView();still.reset();key='';body=null;modelSeen=null;assetsSeen=null;desired=false;
+    selectedSegment=-2;
+  }
+  function begin(){
+    desired=true;selectedSegment=-2;attempted=false;freshStart=true;
+    if(state?.status==='failed'){stopPreparation();disposeView();}
+    diag.note('preview.backend',{backend:'unified-mp4'});
+    if(state?.status==='ready')readyNote(state,true);
+  }
+  function setMuted(){
+    // The old mix must become silent immediately, never wait for the next job.
+    view?.video?.pause();
+  }
+  function alignCaption(){
+    if(!view?.video)return;
+    const f=view.video.getBoundingClientRect(),p=view.root.getBoundingClientRect(),h=Math.min(f.height,f.width*16/9),w=h*9/16;
+    const {size,y}=view;
+    if(size)view.caption.style.fontSize=h*size/1920+'px';else view.caption.style.removeProperty('font-size');
+    const inset=Math.max(0,(f.width-w)/2)+(size?w*80/1080:0);
+    view.caption.style.left=Math.max(4,f.left-p.left+inset+4)+'px';
+    view.caption.style.right=Math.max(4,p.right-f.right+inset+4)+'px';
+    view.caption.style.bottom=Math.max(0,p.bottom-f.top-(f.height-h)/2-h+(Number.isFinite(y)?h*(1-y/1920):10))+'px';
+  }
+  function renderFrame(a){
+    if(!view)return;
+    const {model,head,mode,playing}=a;
+    const index=model.picture.findIndex(s=>s.start<=head&&head<s.end),seg=model.picture[index];
+    if(index!==selectedSegment){selectedSegment=index;diag.note('timeline.segment',{shot:index+1,start:seg?.start??null,end:seg?.end??null,head,mode});}
+    const beyond=!seg&&model.picture.length>0&&head>=model.pictureEnd;
+    const tag=mode==='original'?'原稿':'草稿预排';
+    const preparing=!view.video||pendingSeek!==null;
+    const label=tag+' · '+(preparing?'正在准备':playing?'正在播放':'已暂停')+(seg?' '+(seg.displayId||seg.id||'')+' '+shortTime(seg.start)+'–'+shortTime(seg.end)+' 秒':beyond?' · 画面已结束，'+(model.voice.some(v=>head<v.end)?'配音继续':model.bgm.some(v=>head<v.end)?'配乐继续':'字幕继续'):'');
+    if(view.label.textContent!==label)view.label.textContent=label;
+    const caps=model.captions.filter(c=>c.start<=head&&head<c.end),cue=caps[0];
+    const content=caps.map(c=>c.text).join('；');
+    const k=JSON.stringify([content,cue?.style,cue?.y??seg?.subtitle_y]);
+    if(k!==captionKey){captionKey=k;view.caption.textContent=content;view.caption.hidden=!content;view.size=cue?.style?.size;view.y=cue?.y??seg?.subtitle_y;
+      if(view.size){view.caption.dataset.authored='true';view.caption.style.color=CUE_COLORS[cue.style.color]??'white';}
+      else{delete view.caption.dataset.authored;view.caption.style.removeProperty('color');}alignCaption();}
+    const loading=playing&&(preparing||view.video?.readyState<HTMLMediaElement.HAVE_FUTURE_DATA);
+    view.root.classList.toggle('timeline-preview--loading',Boolean(loading));
+    const notice=state?.warnings?.map(w=>warnings[w]).join('；');
+    const note=preparing?(state?.status==='queued'?'连续预览排队中…':'正在准备连续音视频…'):loading?'加载中…':!seg&&!beyond?'此处无画面':notice??'';
+    if(view.note.textContent!==note){view.note.textContent=note;view.note.hidden=!note;}
+  }
+  function makeView(){
+    if(view)return;
+    still.reset();
+    const monitor=document.querySelector('.sb-monitor');
+    if(!monitor)return;
+    const root=node('div','timeline-preview timeline-preview--continuous'),label=node('p','timeline-preview-label'),caption=node('p','timeline-preview-caption'),note=node('p','timeline-preview-note');
+    root.setAttribute('role','group');root.setAttribute('aria-label','时间轴连续音视频');
+    label.setAttribute('aria-live','polite');note.setAttribute('aria-live','polite');caption.hidden=true;note.hidden=true;
+    root.append(label,caption,note);monitor.insertBefore(root,monitor.querySelector('.sb-media'));
+    view={root,label,caption,note,video:null,size:null,y:null};
+    observer=new ResizeObserver(alignCaption);observer.observe(root);
+  }
+  function validMediaUrl(value){
+    try{const u=new URL(value,location.href);return u.origin===location.origin&&/^\/api\/projects\/[^/]+\/timeline-preview\/[a-f0-9]{64}\/media$/.test(u.pathname);}catch{return false;}
+  }
+  function startNode(v){
+    if(!desired||state?.status!=='ready'||view?.video!==v||playPending||attempted||!v.paused||pendingSeek!==null||v.seeking)return;
+    if(v.readyState<1)return;
+    playPending=true;attempted=true;
+    const seq=requestSeq;
+    diag.observePromise(v,v.play()).then(()=>{if(seq===requestSeq&&view?.video===v){playPending=false;if(!desired)v.pause();}},
+      err=>{if(seq!==requestSeq||view?.video!==v)return;playPending=false;
+        if(desired&&err?.name!=='AbortError'){diag.note('preview.error',{error:err?.name==='NotAllowedError'?'NotAllowedError':'PREVIEW_FAILED'});
+          desired=false;onBlocked('连续预览已就绪，请点击继续播放');}
+      });
+  }
+  function settleSeek(v){
+    if(pendingSeek===null)return true;
+    if(v.seeking||Math.abs(v.currentTime-pendingSeek)>.08)return false;
+    pendingSeek=null;clearTimeout(seekTimer);return true;
+  }
+  function position(v,head){
+    if(!Number.isFinite(head)||v.readyState<1)return;
+    const target=Math.max(0,Math.min(head,Number.isFinite(v.duration)?v.duration:head));
+    // Native media may accept an equal/clamped seek without emitting seeked.
+    // Keep only the latest desired target, and settle using observed time as
+    // well as seek events. Never enter pending on a no-op assignment.
+    if(!v.seeking&&Math.abs(v.currentTime-target)<=.04){
+      pendingSeek=null;clearTimeout(seekTimer);return;
+    }
+    if(pendingSeek!==null&&Math.abs(pendingSeek-target)<.04){settleSeek(v);return;}
+    pendingSeek=target;clearTimeout(seekTimer);diag.seekRequest(v,target,'position');
+    v.currentTime=target;
+    if(settleSeek(v))return;
+    seekTimer=setTimeout(()=>{
+      if(view?.video===v&&!settleSeek(v))fail('PREVIEW_TIMEOUT','定位超时，请点击重试');
+    },10000);
+  }
+  function attach(){
+    if(!desired||state?.status!=='ready'||!view||view.video)return;
+    const v=node('video');v.playsInline=true;v.preload='auto';
+    view.video=v;attempted=false;freshStart=false;pendingSeek=lastArgs.head;loadTimer=setTimeout(()=>{if(view?.video===v&&v.readyState<1&&desired)fail('PREVIEW_FAILED','视频加载超时，请点击重试');},12000);
+    const alive=()=>view?.video===v;
+    v.addEventListener('loadedmetadata',()=>{if(!alive())return;clearTimeout(loadTimer);const target=pendingSeek??lastArgs.head;pendingSeek=null;position(v,target);alignCaption();startNode(v);});
+    v.addEventListener('seeked',()=>{
+      if(!alive()||v.seeking)return;
+      if(!settleSeek(v))return;
+      if(!desired){position(v,lastArgs.head);renderFrame(lastArgs);return;}
+      startNode(v);
+    });
+    v.addEventListener('playing',()=>{if(alive()&&desired)waitEnd('ready');});
+    v.addEventListener('waiting',()=>{if(alive()&&desired)waitBegin(lastArgs.head);});
+    v.addEventListener('error',()=>{if(alive())fail('PREVIEW_FAILED','连续预览无法解码，请点击重试');});
+    v.src=diag.watch(v,workspaceUrl(state.mediaUrl),'mixed','timeline');
+    view.root.insertBefore(v,view.caption);observer?.observe(v);
+  }
+  async function prepare(payload,seq){
+    if(!preview)return;
+    const job={status:'queued',serverStatus:null,controller:new AbortController(),started:performance.now(),id:null};state=job;delay=0;
+    const live=()=>state===job&&seq===requestSeq&&!job.controller.signal.aborted;
+    try{
+      await cancelBarrier;if(!live())return;
+      let r=await preview.request(payload,job.controller.signal);
+      if(!live())return;
+      const start=performance.now();
+      while(live()){
+        if(!r||!(/^[a-f0-9]{64}$/.test(r.id??'')))throw Error('PREVIEW_INVALID');
+        job.id=r.id;job.status=r.status;job.serverStatus=r.status;
+        if(r.status==='ready'){
+          if(!validMediaUrl(r.mediaUrl))throw Error('PREVIEW_INVALID');
+          job.mediaUrl=r.mediaUrl;job.duration=r.duration;job.warnings=Array.isArray(r.warnings)?r.warnings.filter(w=>Object.hasOwn(warnings,w)):[];
+          job.prepareMs=Math.round(performance.now()-job.started);
+          if(desired){readyNote(job);attach();}
+          return;
+        }
+        if(['failed','cancelled'].includes(r.status))throw Error(r.error?.code??'PREVIEW_FAILED');
+        if(!['queued','running'].includes(r.status))throw Error('PREVIEW_FAILED');
+        if(performance.now()-start>180000)throw Error('PREVIEW_TIMEOUT');
+        // abortable request loop; no more than one status request in flight.
+        await new Promise(resolve=>{const id=setTimeout(done,500);function done(){clearTimeout(id);job.controller.signal.removeEventListener('abort',done);resolve();}job.controller.signal.addEventListener('abort',done,{once:true});});
+        if(!live())return;r=await preview.status(job.id,job.controller.signal);
+      }
+    }catch(e){
+      if(!live())return;cancelRemote(job);job.status='failed';
+      const code=e?.body?.code??e?.body?.error?.code??e.message;
+      if(desired)fail(code);
+    }
+  }
+  function sync(a){
+    lastArgs=a;
+    const {model,mode,mute,head,playing,assets,assetStatus}=a,mutekey=['voice','bgm','sfx'].map(k=>Number(Boolean(mute?.[k]))).join('');
+    if(modelSeen!==model||modeSeen!==mode||muteSeen!==mutekey||assetsSeen!==assets){
+      modelSeen=model;modeSeen=mode;muteSeen=mutekey;assetsSeen=assets;
+      const data=preview?.payload(mode,mute);
+      // Index may be reloaded by SSE with equivalent content. Reprepare only
+      // when the selected sources/size or actual draft payload changed.
+      const paths=new Set([...model.picture.map(s=>s.source),...['voice','bgm','sfx'].flatMap(role=>(model[role]??[]).map(s=>s.source))].filter(Boolean).map(path=>'制作/'+path));
+      const urls=new Set(['voice','bgm','sfx'].flatMap(role=>(model[role]??[]).map(s=>s.url)).filter(Boolean));
+      const assetKey=assets instanceof Map?[...assets.values()].filter(a=>paths.has(a.path)||urls.has(a.url)).map(a=>[a.id,a.bytes,a.mtime??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))):[];
+      const next=JSON.stringify([data,assetKey]);
+      if(next!==key){requestSeq++;stopPreparation();disposeView();key=next;body=data;}
+    }
+    desired=playing;
+    const valid=preview&&body&&assetStatus==='ready'&&model.end>0&&!model.unbound?.length;
+    if(valid&&!state&&!delay)delay=setTimeout(()=>prepare(body,requestSeq),playing?0:250);
+    if(playing&&delay){clearTimeout(delay);delay=0;void prepare(body,requestSeq);}
+    if(playing&&!valid){onBlocked('连续预览暂不可用，请重读页面后重试');return;}
+    if(playing||view){
+      makeView();
+      if(playing&&state?.status==='failed'){fail('PREVIEW_FAILED');return;}
+      if(state?.status==='ready'&&!view.video&&playing)attach();
+      if(view.video){
+        const v=view.video;
+        if(!playing){v.pause();waitEnd('paused');if(v.readyState>=1)position(v,head);}
+        else if(v.readyState>=1&&settleSeek(v)){if(freshStart){freshStart=false;position(v,head);}startNode(v);}
+      }
+      if(playing&&(!view.video||view.video.readyState<HTMLMediaElement.HAVE_FUTURE_DATA))waitBegin(head);
+      // A paused pending or failed preparation uses the existing instant scrub.
+      if(!playing&&!view.video){disposeView();still.sync({...a,playing:false});return;}
+      renderFrame(a);
+      if(playing)diag.timelineSample(()=>({mode,head,shot:selectedSegment+1,assetStatus,pictureState:'continuous',
+        backend:'unified-mp4',waiting:waitingAt!==null,maxFrameGapMs:diag.frameGap(),video:view?.video?diag.mediaSample(view.video,head,true):null,
+        mix:{voice:!mute.voice,bgm:!mute.bgm,sfx:!mute.sfx}}));
+    }else still.sync({...a,playing:false});
+  }
+  return {sync,reset,begin,setMuted,clock:head=>{
+    const v=view?.video;
+    if(!desired||!v||v.readyState<1||!settleSeek(v)||v.seeking)return head;
+    return v.ended?lastArgs.model.end:v.currentTime;
+  }};
 }

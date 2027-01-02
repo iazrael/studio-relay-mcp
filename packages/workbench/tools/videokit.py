@@ -61,8 +61,10 @@ def run(*args, cwd=None):
     return subprocess.run(args, cwd=cwd, text=True, stdout=subprocess.PIPE, check=True).stdout
 
 
-def probe(path):
-    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', *local_input(path)))
+def probe(path, *, capture_error=False):
+    args = ['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', *local_input(path)]
+    raw = subprocess.run(args, text=True, capture_output=True, check=True).stdout if capture_error else run(*args)
+    info = json.loads(raw)
     v = next((s for s in info['streams'] if s['codec_type'] == 'video' and not s['disposition']['attached_pic']), {})
     audio = next((s for s in info['streams'] if s['codec_type'] == 'audio'), {})
     fmt_dur = float(info['format']['duration']) if 'duration' in info.get('format', {}) else None
@@ -853,6 +855,126 @@ STYLES = {
 }
 
 
+def render_playback(file, out, asset_root):
+    """Ephemeral monitor proxy. Video/audio alone use the timeline frame clock;
+    subtitles remain an editable browser overlay. No export-only effects."""
+    p = json.loads(file.read_text(encoding='utf8'))
+    directory = asset_root.resolve(strict=True)
+    def asset(name):
+        path = (directory/name).resolve(strict=True)
+        require(path.is_relative_to(directory) and path.is_file(), '素材超出工程目录')
+        return path
+    width, height, fps = 360, 640, 24
+    frames = p['frames']
+    require(p['fps'] == fps and 1 <= frames <= 900*fps, '预览时长无效')
+    duration = frames/fps
+    import concurrent.futures
+    import shutil
+    segment_dir = out/'segments'
+    segment_dir.mkdir()
+    # Bounded per-cut decoders: never keep 30x 1080p/4K inputs resident
+    # in the final mixer. Encode one low-resolution clip, then stream-copy.
+    warnings = set()
+    def render_segment(item):
+        i, shot = item
+        path = segment_dir/f'{i:04d}.mp4'
+        count = shot['end'] - shot['start']
+        require(count > 0, '预览片段无可播放帧')
+        command = [FF, '-nostdin', '-v', 'error', '-n', '-filter_threads', '2']
+        if shot.get('blank'):
+            command += ['-f','lavfi','-i',f'color=c=black:s={width}x{height}:r={fps}']
+            prefix = 'null'
+        else:
+            src = asset(shot['source'])
+            info = probe(src, capture_error=True)
+            require(info['width'] and info['height'] and info['width']*info['height']<=60_000_000, '预览素材尺寸过大')
+            command += ['-threads','2',*local_input(src)]
+            info_video = info['video']
+            if is_image(src):
+                prefix = f'setpts=PTS-STARTPTS,fps={fps},tpad=stop_mode=clone:stop_duration={count/fps}'
+            else:
+                require(info_video and info_video > 0, '视频无法解码')
+                whole = shot['whole']
+                a = max(0, shot.get('source_in', 0))
+                b = min(info_video, shot.get('source_out', info_video))
+                require(a < b, '视频取段超界')
+                authored = any(k in shot for k in ('source_in','source_out','hold_end'))
+                rate = (b-a)/max(.2,whole-shot.get('hold_end',0)) if authored else 1
+                rate = rate if .25 <= rate <= 4 else 1
+                # Respect the selected source window on tail holds and postroll.
+                b = min(b, a + shot['endOffset']*rate)
+                require(a < b, '预览取段无效')
+                source_fps = float(Fraction(info['fps'])) if info['fps'] and info['fps']!='0/0' else 24
+                lo = min(a + shot['offset']*rate, max(a, b-max(.05,1/max(source_fps,.01))))
+                hi = min(b, lo + count/fps*rate)
+                require(lo < hi, '预览取段无效')
+                prefix = (f'trim=start={lo}:end={hi},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
+                          f'fps={fps},tpad=stop_mode=clone:stop_duration={count/fps}')
+        vf = prefix+f',trim=end_frame={count},scale={width}:{height}:force_original_aspect_ratio=decrease:' \
+                    f'force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p'
+        subprocess.run([*command, '-xerror', '-an', '-vf', vf, '-frames:v',str(count),'-c:v','libx264','-preset','ultrafast',
+            '-threads','2','-crf','25','-maxrate','1000k','-bufsize','2000k','-g',str(fps*2),
+            '-pix_fmt','yuv420p','-video_track_timescale','24000','-fs',str(128*1024*1024),path],
+            text=True,capture_output=True,check=True)
+        return path
+    def tolerant_segment(item):
+        try:
+            return render_segment(item)
+        except subprocess.CalledProcessError as e:
+            invalid_media = e.returncode==1 and re.search(
+                r'invalid data found when processing input|moov atom not found|error while decoding stream|invalid png signature|invalid nal unit|end of file',
+                e.stderr or '', re.I)
+            if not invalid_media or re.search(r'no space left|permission denied|cannot allocate memory|input/output error', e.stderr or '', re.I) or item[1].get('blank'):
+                raise
+            warnings.add('decode-picture')
+            (segment_dir/f'{item[0]:04d}.mp4').unlink(missing_ok=True)
+            return render_segment((item[0],dict(item[1],blank=True)))
+    try:
+        # Process at most two clips at a time; stop submitting new clips on
+        # the first error. All subprocesses inherit the owned job process group.
+        segment_files=[]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            for start in range(0,len(p['shots']),2):
+                batch=list(enumerate(p['shots'][start:start+2],start))
+                segment_files.extend(pool.map(tolerant_segment,batch))
+                require(sum(path.stat().st_size for path in segment_files)<=128*1024*1024, '预览文件超过上限')
+        manifest=out/'segments.txt'
+        manifest.write_text(''.join(f"file 'segments/{path.name}'\nduration {(shot['end']-shot['start'])/fps:.9f}\n" for path,shot in zip(segment_files,p['shots'])),encoding='ascii')
+        cmd=[FF,'-nostdin','-v','error','-n','-filter_complex_threads','2','-f','concat','-safe','1',
+             '-protocol_whitelist','file,pipe','-i',manifest]
+        filters,index=[],1
+        filters.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[silence]')
+        labels = '[silence]'
+        for i, clip in enumerate(p['audio']):
+            src = asset(clip['source'])
+            cmd += ['-threads','2',*local_input(src)]
+            length = clip['sourceOut']-clip['sourceIn']
+            chain = [f'[{index}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
+                     f'atrim=start_sample={round(clip["sourceIn"]*48000)}:end_sample={round(clip["sourceOut"]*48000)}',
+                     'asetpts=PTS-STARTPTS', f'volume={clip["gainDb"]}dB']
+            if clip['fadeIn']:
+                chain.append(f'afade=t=in:ss=0:ns={max(1,round(clip["fadeIn"]*48000))}')
+            if clip['fadeOut']:
+                chain.append(f'afade=t=out:ss={round((length-clip["fadeOut"])*48000)}:ns={max(1,round(clip["fadeOut"]*48000))}')
+            if clip['start']:
+                chain.append(f'adelay={round(clip["start"]*48000)}S:all=1')
+            filters.append(','.join(chain)+f'[a{i}]')
+            labels += f'[a{i}]'
+            index += 1
+        filters.append(labels+f'amix=inputs={labels.count("[")}:normalize=0,alimiter=limit=0.98:level=0:latency=1,atrim=end={duration},asetpts=PTS-STARTPTS[a]')
+        run(*cmd,'-filter_complex',';'.join(filters),'-map','0:v:0','-map','[a]',
+            '-c:v','copy','-c:a','aac','-b:a','96k','-fs',str(128*1024*1024),'-movflags','+faststart','film.mp4',cwd=out)
+    finally:
+        shutil.rmtree(segment_dir, ignore_errors=True)
+        (out/'segments.txt').unlink(missing_ok=True)
+    save(out/'warnings.json',sorted(warnings))
+    info = probe(out/'film.mp4')
+    require(info['width']==width and info['height']==height and info['frames']==frames
+            and info['video'] and info['audio'] and abs(info['video']-info['audio'])<=.1
+            and abs(info['video']-duration)<=.1, '预览音视频时长或规格错误')
+    return info
+
+
 def moving_watermark(label, opacity, bottom, duration, seed):
     rng = random.Random(seed)
     margin = max(220, len(label)*27)
@@ -1085,10 +1207,10 @@ def empty_project(path, style=None):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest='command', required=True)
-    for name in ('init', 'align', 'probe', 'render', 'validate'):
+    for name in ('init', 'align', 'probe', 'render', 'validate', 'playback'):
         sub = commands.add_parser(name)
         sub.add_argument('path', type=Path)
-        if name in ('validate', 'render', 'align'):
+        if name in ('validate', 'render', 'align','playback'):
             sub.add_argument('output', type=Path)
         if name == 'probe':
             sub.add_argument('--target-seconds', type=float)
@@ -1098,6 +1220,8 @@ def main():
             sub.add_argument('--preset', choices=PRESETS)
             sub.add_argument('--asset-root', type=Path, help='只从此目录读取已保存快照中的相对素材路径')
             sub.add_argument('--interpolate', action='store_true')
+        if name == 'playback':
+            sub.add_argument('--asset-root', type=Path, required=True)
         if name == 'align':
             sub.add_argument('--words', type=Path, required=True)
             sub.add_argument('--voice', type=Path, required=True)
@@ -1135,6 +1259,7 @@ def main():
         args.output.mkdir(parents=True)
         try:
             info = (validate(args.path, args.output) if args.command == 'validate' else
+                    render_playback(args.path, args.output, args.asset_root) if args.command == 'playback' else
                     render(args.path, args.output, args.preset, args.interpolate, args.asset_root))
         except Exception:
             # An empty folder would only block the retry under the same name.

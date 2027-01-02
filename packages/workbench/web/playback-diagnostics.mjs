@@ -28,7 +28,7 @@ export function note(type,data={}) {
   safe(()=>{
     counts[type]=(counts[type]??0)+1;
     const event={ms:ms(),run,type,...data};ring[written++ % CAPACITY]=event;
-    if(['timeline.blocked','media.error','metadata.error','metadata.unindexed','play.rejected','audio.resume.rejected'].includes(type)){
+    if(['timeline.blocked','media.error','metadata.error','metadata.unindexed','play.rejected','audio.resume.rejected','preview.error'].includes(type)){
       incidents.push(event);if(incidents.length>12)incidents.shift();
     }
     const a=attempts.find(a=>a.id===event.run);if(!a)return;
@@ -50,7 +50,7 @@ export function note(type,data={}) {
 export function attempt(surface,head) { run++;attempts.push({id:run,surface,startMs:ms(),firstPlayingMs:null,firstObservedVideoFrameMs:null,freezes:0,freezeMs:0,rejections:0,outcome:null});if(attempts.length>8)attempts.shift();note('intent.play',{surface,head:number(head)}); }
 export function mediaUrl(value) {
   return safe(()=>{const u=new URL(value,location.href);
-    if(!pb||u.origin!==location.origin||!/^\/media\/[A-Za-z\d_-]+$/.test(u.pathname))return value;
+    if(!pb||u.origin!==location.origin||!/^\/(?:media\/[A-Za-z\d_-]+|api\/projects\/[^/]+\/timeline-preview\/[a-f0-9]{64}\/media)$/.test(u.pathname))return value;
     u.searchParams.set('pb',pb);u.searchParams.set('pa',assetTag(u.pathname));return u.pathname+u.search+u.hash;
   }) ?? value;
 }
@@ -59,6 +59,13 @@ export function mediaUrl(value) {
 export function indexUrl(value) {
   return safe(()=>{const u=new URL(value,location.href);
     if(!pb||u.origin!==location.origin||!/^\/api\/projects\/[^/]+\/assets$/.test(u.pathname))return value;
+    u.searchParams.set('pb',pb);return u.pathname+u.search+u.hash;
+  }) ?? value;
+}
+// Preview commands keep workspace ownership and session correlation separate.
+export function previewRequestUrl(value) {
+  return safe(()=>{const u=new URL(value,location.href);
+    if(!pb||u.origin!==location.origin||!/^\/api\/projects\/[^/]+\/timeline-preview(?:\/[a-f0-9]{64})?$/.test(u.pathname))return value;
     u.searchParams.set('pb',pb);return u.pathname+u.search+u.hash;
   }) ?? value;
 }
@@ -213,7 +220,7 @@ if(globalThis.document&&globalThis.window)for(const type of ['visibilitychange',
 
 export function snapshot() {
   const events=[];for(let i=Math.max(0,written-CAPACITY);i<written;i++)events.push(ring[i%CAPACITY]);
-  return {schema:1,pb,startedAt,capturedAt:new Date().toISOString(),browser:major,
+  return {schema:1,pb,startedAt,capturedAt:new Date().toISOString(),browser:major,build:globalThis.document?.querySelector('meta[name=workbench-build]')?.content??null,
     symptom:symptom?{...symptom}:null,attempts:attempts.map(a=>({...a,...(a.mediaOutcomes?{mediaOutcomes:a.mediaOutcomes.map(x=>({...x}))}:{})})),incidents:incidents.slice(),support:{videoQuality:typeof HTMLVideoElement.prototype.getVideoPlaybackQuality==='function',videoFrameCallback:typeof HTMLVideoElement.prototype.requestVideoFrameCallback==='function',longTasks:hasLongTasks},
     ringCapacity:CAPACITY,droppedEvents:Math.max(0,written-CAPACITY),counts:{...counts},longTasks:hasLongTasks?{count:longTaskCount,last:lastLongTask}:null,events};
 }
@@ -225,8 +232,60 @@ async function report() {
   } catch { data.server={available:false}; } finally {clearTimeout(timer);}
   return JSON.stringify(data,null,2);
 }
+// Compact, screenshot-friendly view of the same bounded flight recorder.
+// Unknown measurements remain unknown rather than being shown as zero.
+const durationLabel=ms=>Number.isFinite(ms)?(ms/1000).toFixed(2)+' s':'—';
+const latest=(events,test)=>events.findLast(test);
+const stateLabel={original:'原稿',draft:'草稿预排',timeline:'时间轴',asset:'素材',review:'候选对比',storyboard:'单镜',playing:'播放中',paused:'已暂停',ready:'就绪',queued:'排队中',running:'准备中',failed:'失败','timeline.blocked':'播放受阻','timeline.ended':'已结束','intent.pause':'已暂停'};
+function diagnosticSummary(s) {
+  const run=s.attempts.at(-1),events=run?s.events.filter(e=>e.run===run.id):[];
+  const shot=latest(events,e=>e.type==='timeline.sample');
+  const frame=shot?.video??latest(events,e=>e.type==='media.sample'&&Number.isFinite(e.frames));
+  const track=shot?.audio?.find(a=>a.role==='voice')?.actual??shot?.audio?.[0]?.actual;
+  const backend=latest(events,e=>e.type==='preview.backend');
+  const prepared=latest(events,e=>e.type==='preview.ready');
+  const mode=shot?.mode??latest(events,e=>e.type==='timeline.tracks')?.mode;
+  const now=latest(events,e=>e.type==='timeline.wait.begin'||e.type==='timeline.wait.end');
+  const pending=now?.type==='timeline.wait.begin'?(performance.now()-origin-now.ms):0;
+  const err=latest(s.incidents,e=>!run||e.run===run.id);
+  const warning=latest(events,e=>e.type==='preview.warning');
+  const label=err?.error??({play_failed:'浏览器拒播',buffer_timeout:'缓冲超时',audio_permission:'音频权限'}[err?.reason])??(err?.code!=null?'错误码 '+err.code:err?'媒体错误':'—');
+  const clock=v=>Number.isFinite(v)?v.toFixed(2)+' s':'—';
+  return [
+    ['状态',stateLabel[run?.outcome]??stateLabel[run?.surface]??'未播放'],
+    ['预览引擎',({'unified-mp4':'连续视频 · MP4',legacy:'旧预览（暂停浏览）'}[backend?.backend]??'—')],
+    ['模式',stateLabel[mode]??'—'],
+    ['准备耗时',durationLabel(prepared?.durationMs)],
+    ['起播耗时',durationLabel(run?.firstPlayingMs)],
+    ['首帧观测',durationLabel(run?.firstObservedVideoFrameMs)],
+    ['累计等待（含准备）',run?durationLabel(run.freezeMs+pending):'—'],
+    ['等待次数',run?String(run.freezes+Number(pending>0)):'—'],
+    ['视频丢帧',frame?.frames!=null&&frame?.dropped!=null?frame.dropped+' / '+frame.frames:'—'],
+    ['采样播放头',clock(shot?.head)],
+    ['画面实际 / 期望',clock(frame?.current)+' / '+clock(frame?.expectedTime)],
+    ['配音实际 / 期望',backend?.backend==='unified-mp4'?'单流，不单测':clock(track?.current)+' / '+clock(track?.expectedTime)],
+    ['最近异常',label],
+    ['素材降级',warning?.warning??'—'],
+    ['版本',s.build??'未提供'],
+    ['日志格式','v'+s.schema],
+    ['本轮切镜',run?String(Math.max(0,events.filter(e=>e.type==='timeline.segment'&&e.shot>0).length-1)):'—'],
+    ['距末次采样',shot?durationLabel(performance.now()-origin-shot.ms):'—'],
+    ['诊断编号',s.pb?.slice(0,8)??'—'],
+  ];
+}
+function summaryPanel(d) {
+  const grid=document.createElement('dl');grid.className='playback-summary';grid.setAttribute('aria-label','播放诊断关键数据');
+  function render(){
+    const data=diagnosticSummary(snapshot());
+    if(!grid.childNodes.length)for(const [label] of data){const cell=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;cell.append(dt,dd);grid.append(cell);}
+    [...grid.children].forEach((cell,i)=>{const v=data[i][1];if(cell.lastElementChild.textContent!==v)cell.lastElementChild.textContent=v;});
+  }
+  let timer=0;const stop=()=>{clearInterval(timer);timer=0;};
+  d.addEventListener('toggle',()=>{stop();if(d.open){render();timer=setInterval(()=>{if(!d.isConnected||!d.open){stop();return;}render();},1000);}});
+  render();return grid;
+}
 export function reportControls() {
-  const d=document.createElement('details'),label=document.createElement('summary');label.textContent='播放诊断';d.className='playback-report';d.append(label);
+  const d=document.createElement('details'),label=document.createElement('summary');label.textContent='播放诊断';d.className='playback-report';d.append(label,summaryPanel(d));
   const select=document.createElement('select');select.setAttribute('aria-label','问题现象（可选）');
   for(const [value,title] of [['','问题现象（可选）'],['silent','没有声音'],['audio_late','声音晚了'],['video_stutter','画面卡顿'],['other','其他']])select.add(new Option(title,value));
   select.value=symptom?.type??'';d.addEventListener('toggle',()=>{if(d.open)select.value=symptom?.type??'';});

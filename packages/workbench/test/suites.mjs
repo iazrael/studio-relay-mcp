@@ -10,10 +10,10 @@ const suites={
  'workbench-auth-ui','workbench-workspaces-ui','workbench-authoring-ui','workbench-actions-ui','workbench-actions','workbench-ai-ui','workbench-cloudcli',
  'workbench-first-frame-ui','workbench-modal-close-ui','workbench-planning-ui','workbench-readiness-ui','workbench-render-ui','workbench-project-shell','workbench-project-authoring','workbench-shot-generation','workbench-shot-review','workbench-review-records','workbench-storyboard-ai-e2e',
  'workbench-storyboard-e2e','workbench-storyboard-ui','workbench-tasks-ui',
- 'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
+ 'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery','workbench-unified-playback-ui',
  'workbench-timeline-ui','workbench-ui',
 ],
- media:['workbench-first-frame','workbench-preview','workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'],
+ media:['workbench-timeline-preview-http','workbench-first-frame','workbench-preview','workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'],
  native:['video'],
 };
 const files=new Map();
