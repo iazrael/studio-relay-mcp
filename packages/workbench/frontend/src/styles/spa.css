@@ -1,0 +1,9 @@
+#root{height:100%;min-height:0;display:flex;flex-direction:column}
+.spa-topbar{flex-shrink:0}
+.spa-topbar .topbar__actions{display:flex;flex-wrap:nowrap;gap:4px;overflow-x:auto;min-width:0}
+.spa-topbar a[aria-current=page]{background:var(--surface-raised,#e8e8e8);font-weight:600}
+.spa-topbar .topbar__title{min-width:0;flex:1}
+.spa-topbar .workspace-switch{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spa-content{min-height:0;flex:1;overflow:auto}
+@media(max-width:767px){.spa-topbar .topbar__actions a{font-size:12px;padding-inline:6px;min-height:44px;white-space:nowrap}.spa-topbar .topbar__actions{max-width:70%}}
+.editor-surface{display:contents}
