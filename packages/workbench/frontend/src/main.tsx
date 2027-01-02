@@ -239,7 +239,8 @@ function App() {
     return () => window.removeEventListener("beforeunload", fn);
   }, []);
   const select = (dest: string, preserve: boolean) => {
-    storage(localStorage, "workbench:last-workspace", dest);
+    // Remember only a successfully committed workspace route (effect below).
+    // A busy/dirty navigation blocker may reject this selection.
     const next = scopeFor(dest);
     setPicker(false);
     qc.invalidateQueries({ queryKey: ["workspace-registry"] });
