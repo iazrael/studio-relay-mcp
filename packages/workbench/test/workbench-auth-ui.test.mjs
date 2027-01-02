@@ -8,16 +8,16 @@ import {createWorkbench} from '../server/workbench.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 
 test('iPhone 15 Pro 与桌面：真实登录、深链接、共用工作区、独立退出',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'wb-auth-ui-'));
+  const collection=await mkdtemp(join(tmpdir(),'wb-auth-ui-'));const root=join(collection,'science');
   const project='第01期-样片';
   await mkdir(join(root,project,'制作/assets'),{recursive:true});
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'science',name:'科普'}));
   await writeFile(join(root,'AGENTS.md'),'# 科普');
   const old=process.env.STUDIO_WORKBENCH_USERS;process.env.STUDIO_WORKBENCH_USERS=JSON.stringify({alice:'test-password-A',bob:'test-password-B'});
   let app,browser;
-  try{app=createWorkbench({projectsRoot:root,port:0,mcp:offlineMcp});}
+  try{app=createWorkbench({projectsRoot:'',workspacesRoot:collection,port:0,mcp:offlineMcp});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_USERS;else process.env.STUDIO_WORKBENCH_USERS=old;}
-  t.after(async()=>{await browser?.close();await app?.close();await rm(root,{recursive:true,force:true});});
+  t.after(async()=>{await browser?.close();await app?.close();await rm(collection,{recursive:true,force:true});});
   await app.start();const base='http://127.0.0.1:'+app.server.address().port;
   browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
   const contexts=await Promise.all([{width:393,height:852},{width:1440,height:900}].map(viewport=>browser.newContext({viewport})));

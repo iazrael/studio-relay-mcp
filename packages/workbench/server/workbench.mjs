@@ -2,7 +2,7 @@
 // 契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets、
 // GET|HEAD /media/:id（单段 Range），错误一律非 2xx + {error:中文}。
 // 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
-// projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
+// workspace 是工作区集合的受信根，允许外接盘软链接；各主题内部符号链接跳过。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
 import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
@@ -138,7 +138,7 @@ export function parseRange(header, size) {
   return { start, end };
 }
 
-// 受信根解析：projects/ 本身允许是外接盘链接，链接悬空即断盘。
+// 受信工作区根允许外接盘链接，链接悬空即断盘。
 async function openRoot(root) {
   try { return await realpath(root); }
   catch (err) {
@@ -956,7 +956,11 @@ async function handle(req, res, ctx) {
 }
 
 export function createWorkbench(options = {}) {
-  const root = resolve(options.projectsRoot ?? process.env.STUDIO_WORKBENCH_PROJECTS_ROOT ?? join(REPO_ROOT, 'projects'));
+  const explicitRoot = options.projectsRoot ?? process.env.STUDIO_WORKBENCH_PROJECTS_ROOT;
+  const defaultCollection = join(REPO_ROOT,'workspace');
+  const collection = options.workspacesRoot ?? process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT ?? (explicitRoot?null:defaultCollection);
+  const workspacesRoot = collection?resolve(collection):null;
+  const root = resolve(explicitRoot || workspacesRoot || defaultCollection);
   const webDir = resolve(options.staticDir ?? join(PACKAGE_ROOT, 'web'));
   const host = options.host ?? '127.0.0.1';
   // 端口由进程环境（PM2 通过 env 提供 STUDIO_WORKBENCH_PORT）决定，非法值回退 6888。
@@ -1022,7 +1026,7 @@ export function createWorkbench(options = {}) {
   }
   if(options.singleRootFixture)ctx.fixture=scoped({root});
   else{
-    ctx.registry=createWorkspaceRegistry({projectsRoot:root,workspacesRoot:options.workspacesRoot??process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT});
+    ctx.registry=createWorkspaceRegistry({projectsRoot:explicitRoot?root:null,workspacesRoot});
     ctx.scope=scoped;
   }
   let closing = null;

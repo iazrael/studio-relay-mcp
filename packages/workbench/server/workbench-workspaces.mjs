@@ -29,7 +29,7 @@ export function createWorkspaceRegistry({projectsRoot,workspacesRoot}){
   // Preserve a previously seen workspace as offline if its removable volume goes away.
   const known=new Map();
   async function discover(){
-    const paths=new Set([projectsRoot]);let collection;
+    const paths=new Set(projectsRoot?[projectsRoot]:[]);let collection;
     if(workspacesRoot)try{
       collection=await realpath(workspacesRoot);
       for(const e of await readdir(collection,{withFileTypes:true}))if(e.isDirectory()&&!e.name.startsWith('.'))paths.add(join(collection,e.name));

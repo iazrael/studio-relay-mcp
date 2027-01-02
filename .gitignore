@@ -8,5 +8,7 @@ __pycache__/
 .DS_Store
 npm-debug.log*
 
-projects/packages/mcp/.studio/
+/projects
+/workspace
+/packages/mcp/.studio/
 /packages/mcp/studio.json

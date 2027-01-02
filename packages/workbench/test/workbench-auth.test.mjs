@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createWorkbench} from '../server/workbench.mjs';
@@ -9,13 +9,14 @@ const users=JSON.stringify({alice:'test-password-A',bob:'test-password-B'});
 const project='第01期-样片';
 const media=Buffer.from(project+'/制作/assets/a.mp4').toString('base64url');
 async function fixture(t,raw=users){
-  const root=await mkdtemp(join(tmpdir(),'wb-auth-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const parent=await mkdtemp(join(tmpdir(),'wb-auth-'));const collection=join(parent,'workspace'),disk=join(parent,'disk'),root=join(disk,'science');t.after(()=>rm(parent,{recursive:true,force:true}));
   await mkdir(join(root,project,'制作/assets'),{recursive:true});
+  await symlink(disk,collection,'dir');
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'science',name:'科普'}));
   await writeFile(join(root,'AGENTS.md'),'# 科普');
   await writeFile(join(root,project,'制作/assets/a.mp4'),'0123456789abcdef');
   const old=process.env.STUDIO_WORKBENCH_USERS,oldWrite=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_USERS=raw;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let app;try{app=createWorkbench({projectsRoot:root,port:0,mcp:offlineMcp});}
+  let app;try{app=createWorkbench({projectsRoot:'',workspacesRoot:collection,port:0,mcp:offlineMcp});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_USERS;else process.env.STUDIO_WORKBENCH_USERS=old;
     if(oldWrite===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=oldWrite;}
   await app.start();
@@ -58,7 +59,7 @@ test('共享工作台：所有业务入口必须登录，两个独立会话均�
   const b=await login('bob','test-password-B','//example.com');assert.equal(b.status,303);assert.equal(b.headers.get('location'),'/');
   const other=b.headers.get('set-cookie').split(';')[0];assert.notEqual(other,cookie);
   for(const c of [cookie,other]){
-    const list=await (await req('/api/workspaces',{headers:{cookie:c}})).json();assert.equal(list.workspaces[0].id,'science');
+    const list=await (await req('/api/workspaces',{headers:{cookie:c}})).json();assert.deepEqual(list.workspaces.map(w=>w.id),['science']);
     const r=await req('/media/'+media+'?workspace=science',{headers:{cookie:c,range:'bytes=2-4'}});
     assert.equal(r.status,206);assert.equal(await r.text(),'234');assert.equal(r.headers.get('cache-control'),'no-store');
   }
