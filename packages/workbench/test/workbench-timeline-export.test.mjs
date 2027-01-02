@@ -195,7 +195,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
   if (await page.locator('#timeline').isHidden()) await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();
   await page.locator('.timeline-voice .timeline-clip').waitFor();
-  
+
 
   const headOf = () => page.evaluate(() => {
     const match = /^(\d+):(\d+)\.(\d)$/.exec(document.querySelector('.timeline-clock b')?.textContent ?? '');
