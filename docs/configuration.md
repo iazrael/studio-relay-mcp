@@ -117,7 +117,7 @@ MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已�
 
 ## 工作台前后端工程
 
-前端工程 `packages/workbench/frontend/` 使用 React、TypeScript 与 Vite，后端工程 `packages/workbench/backend/` 使用 Fastify。根目录 `npm ci` 后执行 `npm run build -w @studio-relay/workbench` 构建前端；启动 `npm start -w @studio-relay/workbench`，生产由同一个本地服务托管应用与 API，原端口 6888 不变。无需新服务或数据库，原工作区内容不迁移。切换工作区与切页复用 SPA，账号登录/退出仍由后端控制。单独检查前端 `npm run typecheck -w @studio-relay/workbench-frontend`，独立开发 `npm run dev -w @studio-relay/workbench-frontend` 并启动本地后端。
+前端工程 `packages/workbench/frontend/` 使用 React、TypeScript 与 Vite，后端工程 `packages/workbench/backend/` 使用 Fastify。根目录 `npm ci` 后执行 `npm run build -w @studio-relay/workbench` 构建前端；启动 `npm start -w @studio-relay/workbench`，生产由同一个本地服务托管应用与 API，原端口 6888 不变。无需新服务或数据库，原工作区内容不迁移。切换工作区与切页复用 SPA，账号登录/退出仍由后端控制。单独检查前端 `npm run typecheck -w @studio-relay/workbench-frontend`，独立开发 `npm run dev -w @studio-relay/workbench-frontend`（Vite 监听并重建 dist），另起终端启动本地后端，打开 6888 端口并刷新。开发也使用真实后端提供的登录与工作区配置，不另开绕过鉴权的开发入口。
 
 ## 复验
 

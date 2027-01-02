@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
@@ -21,9 +22,9 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   const original=JSON.stringify(data);
   await writeFile(join(base,'project.json'),original);await writeFile(join(base,'draft.json'),original);
   let wb,browser;t.after(async()=>{await browser?.close();await wb?.close();await rm(tmp,{recursive:true,force:true});});
-  wb=createWorkbench({projectsRoot:join(tmp,'projects'),port:0});
+  wb=createWorkbench({projectsRoot:join(tmp,'projects'),port:0,legacyFixtureStatic:false,staticDir:fileURLToPath(new URL('../frontend/dist',import.meta.url))});
   await wb.start();
-  browser=await chromium.launch();
+  browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
   const page=await browser.newPage({viewport:{width:393,height:852}}),origin='http://127.0.0.1:'+wb.server.address().port;
   const jobs=[],unexpected=[];
   page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/timeline-preview?'))jobs.push(r.postDataJSON());else if(!['GET','HEAD','DELETE'].includes(r.method()))unexpected.push(r.url());});
@@ -49,8 +50,8 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   await page.locator('.timeline-ruler').focus();await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowLeft');
   const sought=await head();assert.ok(sought>=paused+.8);
   await play.click();await page.waitForFunction(n=>document.querySelector('.timeline-preview--continuous video')?.currentTime>n+.12,sought,{timeout:6000}).catch(async e=>{
-    const debug=await page.evaluate(async()=>({v:[...document.querySelectorAll('.timeline-preview video')].map(v=>({time:v.currentTime,ready:v.readyState,paused:v.paused,seeking:v.seeking,ended:v.ended})),label:document.querySelector('.timeline-preview-label')?.textContent,trace:(await import('/playback-diagnostics.mjs')).snapshot()}));
-    t.diagnostic('seek failure '+JSON.stringify({sought,v:debug.v,label:debug.label,events:debug.trace.events.slice(-12)}));throw e;
+    const debug=await page.evaluate(async()=>({v:[...document.querySelectorAll('.timeline-preview video')].map(v=>({time:v.currentTime,ready:v.readyState,paused:v.paused,seeking:v.seeking,ended:v.ended})),label:document.querySelector('.timeline-preview-label')?.textContent}));
+    t.diagnostic('seek failure '+JSON.stringify({sought,v:debug.v,label:debug.label}));throw e;
   });
   assert.equal(await firstNode.evaluate(x=>x===document.querySelector('.timeline-preview--continuous video')),true,'暂停和定位复用一条媒体流');
   assert.equal(jobs.length,1,'同一时间轴连续播放、暂停、定位只提交一个生成任务');
@@ -106,7 +107,11 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   await page.getByRole('button',{name:'重试',exact:true}).waitFor({timeout:10000});
   assert.equal(await page.locator('.timeline-preview--continuous video').count(),0);
   assert.match(await page.locator('.timeline-note--alert').innerText(),/预览服务暂不可用/);
-  const failedTrace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
+  const failedReport=page.locator('.timeline-settings .playback-report');
+  if(!await failedReport.evaluate(n=>n.open))await failedReport.locator('summary').click();
+  const failedDownload=page.waitForEvent('download');await failedReport.getByRole('button',{name:'下载诊断'}).click();
+  const failedTrace=JSON.parse(await readFile(await (await failedDownload).path(),'utf8'));
   assert.ok(failedTrace.incidents.some(e=>e.type==='preview.error'&&e.error==='PREVIEW_UNAVAILABLE'));
   // Same content cache id can be re-registered immediately; wait for the
   // old DELETE before POST, or its delayed cancellation may cancel the new run.
