@@ -21,7 +21,7 @@ const wrap=(data,isError=false)=>({isError,structuredContent:data,content:[{type
 const errorReply=error=>{
   const message=isSafeError(error)
     ? error.message : '本地任务操作失败，请检查配置与存储。';
-  return wrap({error:message,...(['RECONCILE_CHANGED','ARTIFACT_MISSING'].includes(error?.code)?{code:error.code}:{})},true);
+  return wrap({error:message,...(['RECONCILE_CHANGED','ARTIFACT_MISSING','RETRY_NOT_READY','RETRY_PLAN_CHANGED'].includes(error?.code)?{code:error.code}:{})},true);
 };
 const safeReply=async call=>{
   try { return wrap(await call()); }
@@ -138,7 +138,7 @@ export function buildServer(queue,config={},closeBrowser=external=>queue().close
       paused:[...queue().paused.keys()],managed:!config.chromeEndpoint,meta:taskMeta(queue()),
     }),readOnly);
     plain('job_action','恢复、核对或补下载原任务，重新检查可用操作。',z.strictObject({
-      request_id:id,action:z.enum(['resume','studio_reconcile','flow_reconcile','job_retry_download','flow_download']),fingerprint:hash.optional()
+      request_id:id,action:z.enum(['resume','studio_reconcile','flow_reconcile','job_retry_download','flow_download','resubmit']),fingerprint:hash.optional()
     }),({request_id,action,fingerprint})=>{
       if(fingerprint&&action!=='studio_reconcile')throw Error('核对凭据不适用。');
       return performAction(queue(),request_id,action,fingerprint);

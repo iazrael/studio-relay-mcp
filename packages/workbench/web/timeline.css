@@ -471,3 +471,8 @@
 .timeline-track-sheet [hidden]{display:none!important}
 .timeline-audio-advanced summary{cursor:pointer;align-content:center;font-weight:600}
 .timeline-edit-controls [aria-invalid=true]{border-color:var(--danger)}
+
+/* A blocked preview has a real exit, within the existing alert strip. */
+.timeline-note--resolve { display:flex; align-items:center; justify-content:space-between; gap:8px; max-height:none; padding-block:2px; }
+.timeline-note--resolve span { min-width:0; }
+.timeline-note--resolve .btn { min-height:44px; flex:none; white-space:nowrap; }

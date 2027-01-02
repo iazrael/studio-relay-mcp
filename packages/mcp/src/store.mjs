@@ -48,6 +48,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS jobs(
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, args TEXT NOT NULL, plan TEXT NOT NULL,
         state TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS job_retries(
+        original_id TEXT PRIMARY KEY, retry_id TEXT NOT NULL UNIQUE, root_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions(
         name TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE);
       -- One-time snapshot BEFORE startup recovery. Never infer legacy ownership
@@ -180,12 +182,24 @@ export class Store {
     const legacy=this.legacyPending().map(({id,kind})=>({request_id:id,tool:kind,reason:'升级前未决任务，请在原独立 Chrome 人工核对'}));
     return {legacy,tabs:this.tabs().map(row=>({
       instance:createHash('sha256').update(row.epoch).digest('hex').slice(0,12),
+      ...(this.retryLink(row.job_id)?.retryRootId?{retryRootId:this.retryLink(row.job_id).retryRootId}:{}),
       tool:row.kind,slot:row.slot,phase:row.phase,active:Boolean(row.active),request_id:row.job_id,
       state:this.get(row.job_id)?.state,
       reason:this.tabHold(row) ?? (row.active?'当前活跃页，仅在后续提交后可自动退休':'关闭前仍需校验原页')
     }))};
   }
   get(id) { return this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id); }
+  retryLink(id) {
+    return this.db.prepare(`SELECT outgoing.retry_id AS replacementId,
+      incoming.original_id AS previousRequestId,incoming.root_id AS retryRootId
+      FROM jobs j LEFT JOIN job_retries outgoing ON outgoing.original_id=j.id
+      LEFT JOIN job_retries incoming ON incoming.retry_id=j.id WHERE j.id=?`).get(id);
+  }
+  linkRetry(originalId,retryId){
+    const prior=this.retryLink(originalId);
+    this.db.prepare('INSERT INTO job_retries(original_id,retry_id,root_id) VALUES(?,?,?)')
+      .run(originalId,retryId,prior?.retryRootId??originalId);
+  }
   close() { this.db.close(); }
   submit(kind, args, preparePlan) {
     const id = args.request_id;

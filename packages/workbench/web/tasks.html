@@ -41,7 +41,7 @@
 <main class="layout">
   <section class="board" aria-label="任务列表">
     <div class="task-context">
-      <span class="task-context__scope">全工作台</span>
+      <button type="button" id="task-view-toggle" class="task-context__scope" data-compact="全部" aria-label="查看待处理任务" title="查看待处理任务">全部任务</button>
       <button type="button" id="task-service-state" class="task-service-state" aria-haspopup="dialog" aria-controls="task-more-dialog" hidden></button>
       <strong>制作队列</strong>
       <span class="task-context__origin" id="task-origin"></span>
@@ -69,12 +69,14 @@
 
       <div class="segmented" role="group" aria-label="按状态筛选" id="state-filter">
         <button type="button" aria-pressed="true" data-class="all">全部</button>
+        <button type="button" aria-pressed="false" data-class="todo">待处理</button>
         <button type="button" aria-pressed="false" data-class="review">待核对</button>
-        <button type="button" aria-pressed="false" data-class="download">下载失败</button>
-        <button type="button" aria-pressed="false" data-class="resubmit">待人工确认</button>
-        <button type="button" aria-pressed="false" data-class="resume">已挂起</button>
+        <button type="button" aria-pressed="false" data-class="download">待补下载</button>
+        <button type="button" aria-pressed="false" data-class="resubmit">未提交</button>
+        <button type="button" aria-pressed="false" data-class="resume">待恢复</button>
         <button type="button" aria-pressed="false" data-class="active">进行中</button>
         <button type="button" aria-pressed="false" data-class="done">完成</button>
+        <button type="button" aria-pressed="false" data-class="history">已重试</button>
         <span class="segmented__indicator" aria-hidden="true"></span>
       </div>
 
@@ -107,7 +109,7 @@
     <p class="confirm__text" id="action-dialog-text" hidden></p>
     <pre class="confirm__summary" id="action-dialog-summary" hidden></pre>
     <p class="confirm__fingerprint" id="action-dialog-fingerprint" hidden></p>
-    <p class="confirm__warning" id="action-dialog-warning" hidden>恢复会继续提交生成，可能消耗平台额度。</p>
+    <p class="confirm__warning" id="action-dialog-warning" hidden>此操作会提交生成，可能消耗平台额度。</p>
   </div>
   <div class="confirm__actions">
     <button type="button" class="btn ui-press" id="action-dialog-cancel">取消</button>

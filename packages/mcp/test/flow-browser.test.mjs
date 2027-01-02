@@ -685,7 +685,12 @@ browserTest('Flow image keeps hover overlay active when clicking tile action but
     assert.equal(await page.evaluate(()=>window.__tileLeaves||0),0);
   },{flow_video:{...imageConfig.flow_video,timeoutMs:10000}}));
 browserTest('Flow image waits for tile action buttons before hovering a new image',()=>scenario(
-  `<script>
+  // Keep the result card outside the generation controls' layout. Clearing
+  // the inline ingredient chip can move a newly visible tile under the
+  // existing cursor, causing a mouseenter without an actual hover action.
+  `<style>
+    #fresh:not([hidden]){display:block;position:fixed;top:180px;left:420px;width:148px;height:263px}
+  </style><script>
     window.__revealFresh=()=>{
       fresh.hidden=false;
       setTimeout(()=>{

@@ -30,9 +30,9 @@ export function mockMcp(peek){
       case 'job_list':{
         const list=[...rows.values()].map(detail).sort((a,b)=>b.created.localeCompare(a.created));
         const counts={},classCounts={};for(const r of list){counts[r.state]=(counts[r.state]??0)+1;classCounts[r.recovery]=(classCounts[r.recovery]??0)+1;}
-        const filtered=list.filter(r=>(!a.state||a.state===r.state)&&(!a.class||a.class===r.recovery)&&(!a.q||r.id.toLowerCase().includes(a.q.toLowerCase())));
+        const filtered=list.filter(r=>(!a.state||a.state===r.state)&&(!a.class||(a.class==='todo'?['review','download','resubmit','resume'].includes(r.recovery):a.class===r.recovery))&&(!a.q||r.id.toLowerCase().includes(a.q.toLowerCase())));
         const offset=a.offset??0,limit=a.limit??1000;
-        return {total:filtered.length,counts:s.counts??counts,classCounts:s.classCounts??classCounts,truncated:offset+limit<filtered.length,tasks:filtered.slice(offset,offset+limit).map(({id,kind,state,recovery,downloadRetryable,created,error})=>({id,kind,state,recovery,downloadRetryable,created,error:error??null})),meta};
+        return {total:filtered.length,counts:s.counts??counts,classCounts:s.classCounts??classCounts,truncated:offset+limit<filtered.length,tasks:filtered.slice(offset,offset+limit).map(({id,kind,state,recovery,downloadRetryable,created,error,replacementId,previousRequestId,retryRootId})=>({id,kind,state,recovery,downloadRetryable,created,error:error??null,...(replacementId?{replacementId}:{}),...(previousRequestId?{previousRequestId}:{}),...(retryRootId?{retryRootId}:{})})),meta};
       }
       case 'job_detail':{
         const job=detail(row(a.request_id));
@@ -70,7 +70,7 @@ export function mockMcp(peek){
       case 'job_media':{
         const links=[];for(const raw of rows.values()){const r=detail(raw);if(a.request_id&&r.id!==a.request_id)continue;
           for(const [role,path] of [['result',r.result?.path],...[...(r.args?.references??[]),r.args?.start_frame,r.args?.end_frame].filter(Boolean).map(name=>['reference',join(root,'inputs',name)])]){
-            if(!path)continue;try{const b=await readFile(path);if(a.sizes.includes(b.length))links.push({request_id:r.id,role,sha256:sha(b),bytes:b.length});}catch{}
+            if(!path)continue;try{const b=await readFile(path);if(a.sizes.includes(b.length))links.push({request_id:r.id,role,sha256:sha(b),bytes:b.length,...(r.retryRootId?{retryRootId:r.retryRootId}:{})});}catch{}
           }
           for(const id of r.args?.reference_jobs??[]){const ref=detail(row(id));try{const b=await readFile(ref.result.path);if(a.sizes.includes(b.length))links.push({request_id:r.id,role:'reference',sha256:sha(b),bytes:b.length});}catch{}}
         }return {links};

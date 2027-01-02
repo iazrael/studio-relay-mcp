@@ -1,5 +1,5 @@
 import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
-import {workspaceUrl,workspaceFetch,previewUrl} from './browser.mjs';
+import {workspaceUrl,workspaceFetch,previewUrl,copyText} from './browser.mjs';
 /* 制作工作台 · 任务中心（第二批）
    数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
    以及下半部分的 GET /api/events（SSE 失效通知）、task.actions、task.media、POST /api/tasks/:id/actions。
@@ -26,13 +26,16 @@ const icon = (name, cls = 'icon') => {
   return svg;
 };
 
+const isPendingRecovery=value=>['review','download','resubmit','resume'].includes(value);
+const pendingCount=()=>Object.entries(state.classCounts).filter(([cls])=>isPendingRecovery(cls)).reduce((n,[,count])=>n+count,0);
 const CLASS_LABEL = {
-  review: '待核对', download: '下载失败', resubmit: '待人工确认',
-  resume: '已挂起', active: '进行中', done: '已完成',
+  todo:'待处理',
+  review: '待核对', download: '待补下载', resubmit: '未提交',
+  resume: '待恢复', active: '进行中', done: '已完成', history:'已重试',
 };
-const BADGE_ICON = { review: 'alert', download: 'download', resubmit: 'refresh', resume: 'clock', done: 'check' };
+const BADGE_ICON = { review: 'alert', download: 'download', resubmit: 'refresh', resume: 'clock', done: 'check', history:'check' };
 const STATE_LABEL = {
-  complete: '已完成', uncertain: '待核对', blocked: '待人工确认', held: '已挂起',
+  complete: '已完成', uncertain: '待核对', blocked: '未提交', held: '已挂起',
   download_held: '下载失败', download_queued: '补下载中', queued: '排队中',
   preparing: '准备中', submitted: '已提交',
 };
@@ -44,6 +47,8 @@ const ACTION_LABEL = {
   job_retry_download: '补下载（Studio）',
   flow_download: '补下载（Flow）',
   resume: '恢复提交',
+  resubmit: '检查并重新提交',
+  collect_retry:'收录到素材库',
 };
 const ACTION_CONSEQUENCE = {
   studio_reconcile: '第一步只核对原网页并返回摘要，不生成；人工确认摘要后才按原编号补下载。',
@@ -51,6 +56,8 @@ const ACTION_CONSEQUENCE = {
   job_retry_download: '只补下载已确认的产物，不重新生成。',
   flow_download: '只补下载已确认的产物，不重新生成。',
   resume: '用原工具、原编号和相同参数继续提交，会继续生成。',
+  resubmit: '本次没有提交。确认平台与页面已恢复正常后，按原参数发起新任务，保留本次记录。',
+  collect_retry:'复制已确认产物到当前工程素材库，不覆盖文件，不改变分镜。',
 };
 
 const state = {
@@ -64,6 +71,7 @@ const state = {
   slotsStatus: 'idle',       // idle | loading | ready | error
   slotsError: '',
   filter: 'all',
+  initialFocus:true,
   q: '',
   serverMode: false,         // 粘滞：一旦发现任务总数超出单次上限，筛选/搜索都交给服务端
   total: 0,                  // 当前查询的匹配总数（服务端口径；本地模式渲染时用本地过滤数）
@@ -263,6 +271,10 @@ async function loadTasks({ silent = false, keepPagination = false } = {}) {
     state.total = total;
     state.serverMode = state.serverMode || data.truncated === true;   // 粘滞：库大小只增不减
     state.tasksStatus = 'ready';
+    if(state.initialFocus){
+      state.initialFocus=false;
+      if(!state.q.trim()&&!$('#task-search').value.trim()&&pendingCount()>0)setFilter('todo');
+    }
     renderMeta();
     renderRecoveryStrip();
     renderFilterLabels();
@@ -367,12 +379,12 @@ function renderMeta() {
   if (state.tasksStatus === 'loading') { box.textContent = '正在读取生成任务…';setStatus('读取中',box.textContent);return; }
   if (state.tasksStatus === 'error') { box.textContent = '无法读取生成任务，可在下方重试。';setStatus('读取失败',box.textContent);return; }
   const meta = state.meta;
-  if (!meta) { box.textContent = '—';setStatus('状态未知','生成服务状态未知');return; }
+  if (!meta) { box.textContent = '—';setStatus('状态未知','MCP 服务状态未知');return; }
   const service = meta.serviceRunning
-    ? `生成服务运行中（PID ${meta.servicePid}），数据可能随时变化`
-    : '生成服务未运行，页面为历史快照';
+    ? `MCP 服务运行中${Number.isInteger(meta.servicePid)&&meta.servicePid>0?`（PID ${meta.servicePid}）`:''}，数据可能随时变化`
+    : 'MCP 服务未运行，页面为历史快照';
   const wal = meta.walBytes > 0 ? ' · 有未合并写入' : '';
-  box.textContent = meta.serviceRunning ? '生成服务运行中' : '历史快照 · 生成服务未运行';
+  box.textContent = meta.serviceRunning ? 'MCP 服务运行中' : '历史快照 · MCP 服务未运行';
   setStatus(meta.serviceRunning?'':'历史快照',box.textContent,'离线');
   $('#service-diagnostics').textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
 
@@ -380,12 +392,12 @@ function renderMeta() {
 
 /* ── 恢复提示条：需要处理的任务一目了然 ────────────────── */
 
-const STRIP_CLASSES = ['review', 'download', 'resubmit'];
+const STRIP_CLASSES = ['review', 'download', 'resubmit','resume'];
 function renderRecoveryStrip() {
   const strip = $('#recovery-strip');
   strip.replaceChildren();
   if (state.tasksStatus !== 'ready') { strip.hidden = true; return; }
-  const chips = STRIP_CLASSES.filter((cls) => (state.classCounts[cls] ?? 0) > 0);
+  const chips = STRIP_CLASSES.filter((cls) => (state.classCounts[cls] ?? 0) > 0).slice(0,3);
   if (!chips.length) { strip.hidden = true; return; }
   strip.hidden = false;
   for (const cls of chips) {
@@ -395,7 +407,7 @@ function renderRecoveryStrip() {
     chip.setAttribute('aria-label',`${CLASS_LABEL[cls]} ${state.classCounts[cls]}`);
     chip.title=chip.getAttribute('aria-label');
     chip.append(icon(BADGE_ICON[cls]));
-    const label=el('span','chip__label',CLASS_LABEL[cls]);label.dataset.short=cls==='resubmit'?'待确认':CLASS_LABEL[cls];label.dataset.tiny=cls==='review'?'核对':cls==='download'?'下载失败':'待确认';label.dataset.narrow=cls==='review'?'核对':cls==='download'?'下载':'确认';chip.append(label);
+    const label=el('span','chip__label',CLASS_LABEL[cls]);label.dataset.short=CLASS_LABEL[cls];label.dataset.tiny=({review:'核对',download:'补下载',resubmit:'未提交',resume:'恢复'})[cls];label.dataset.narrow=label.dataset.tiny;chip.append(label);
     chip.append(el('span', 'chip__count', String(state.classCounts[cls])));
     chip.addEventListener('click', () => {
       setFilter(state.filter === cls ? 'all' : cls);
@@ -425,8 +437,8 @@ function renderSlots() {
 
   const meta = data.meta ?? {};
   const service = meta.serviceRunning
-    ? `生成服务运行中（PID ${meta.servicePid}），槽位可能随时变化`
-    : '生成服务未运行，以下为历史快照';
+    ? `MCP 服务运行中${Number.isInteger(meta.servicePid)&&meta.servicePid>0?`（PID ${meta.servicePid}）`:''}，槽位可能随时变化`
+    : 'MCP 服务未运行，以下为历史快照';
   panel.append(el('p', 'slots__note',
     `来源 ${meta.source} · 读取于 ${formatClock(meta.readAt)} · ${service}`));
 
@@ -469,7 +481,7 @@ function visibleTasks() {
   const q = state.q.trim().toLowerCase();
   return state.tasks.filter((task) => {
     if (q && !task.id.toLowerCase().includes(q)) return false;
-    if (state.filter !== 'all' && task.recovery !== state.filter) return false;
+    if(state.filter==='todo'?!isPendingRecovery(task.recovery):state.filter!=='all'&&task.recovery!==state.filter)return false;
     return true;
   });
 }
@@ -480,8 +492,8 @@ function buildBadge(item) {
   if (ic) badge.append(icon(ic, 'icon badge__icon'));
   else badge.append(el('span', 'badge__dot', '·'));
   const label = item.recovery === 'review' && item.downloadRetryable
-    ? `${item.recoveryLabel} · 可补下载`
-    : item.recoveryLabel;
+    ? '已有产物'
+    : CLASS_LABEL[item.recovery]??item.recoveryLabel;
   badge.append(el('span', null, label));
   return badge;
 }
@@ -510,12 +522,16 @@ function renderList() {
   const items = visibleTasks();
   renderCount(items.length);
   if (!state.tasks.length) {
+    if(state.filter==='todo'&&!state.q.trim()){stage.append(buildStateBlock('没有需要你继续处理的任务。','待办已清空',false,()=>{setFilter('all');scheduleList();},'查看全部任务'));return;}
     stage.append(state.serverMode
       ? buildStateBlock('任务很多，当前视图没有内容；换个筛选或搜索词再试。', '暂无匹配任务', false, null)
       : buildStateBlock('还没有生成任务。提交后可在这里查看进度。', '暂无任务', false, null));
     return;
   }
   if (!items.length) {
+    if(state.filter==='todo'&&!state.q.trim()){
+      stage.append(buildStateBlock('没有需要你继续处理的任务。','待办已清空',false,()=>{setFilter('all');scheduleList();},'查看全部任务'));return;
+    }
     stage.append(buildStateBlock('换个搜索词，或清除状态筛选。', '没有符合筛选的任务', false, () => clearFilters(), '清除筛选'));
     return;
   }
@@ -558,8 +574,9 @@ function buildTaskRow(task) {
   title.append(el('code', 'task-row__id', task.id));
   main.append(title);
   const nextStep = {
-    download: '补下载已有产物', review: '核对原任务的生成结果',
-    resubmit: '查看原因，再决定下一步', resume: '检查后决定是否继续提交',
+    download: '处理下载 ›', review: task.downloadRetryable?'补下载已有产物 ›':'核对生成结果 ›',
+    resubmit: '处理未提交任务 ›', resume: '查看恢复条件 ›', history:'查看新任务 ›',
+    done:'查看产物 ›',active:'查看进度 ›',
   }[task.recovery];
   if (nextStep) main.append(el('span', 'task-row__error', nextStep));
   row.append(main);
@@ -581,7 +598,7 @@ function renderCount(shown) {
   updateTaskFilterBadge();
   if (state.tasksStatus !== 'ready') { box.textContent = '';box.dataset.compact='';return; }
   // 服务端模式：matched 是本次查询的真实匹配总数；本地模式：已加载即全部
-  const matched = state.serverMode ? state.total : state.tasks.length;
+  const matched = state.serverMode ? state.total : state.filter==='todo'?shown:state.tasks.length;
   box.textContent = shown === matched ? `共 ${matched} 个任务` : `显示 ${shown} / ${matched} 个`;
   box.title=box.textContent;box.dataset.compact=shown===matched?`共 ${matched}`:`${shown}/${matched}`;
 }
@@ -590,7 +607,7 @@ function renderFilterLabels() {
   const segmented = $('#state-filter');
   for (const btn of segmented.querySelectorAll('button[data-class]')) {
     const cls = btn.dataset.class;
-    const count = cls === 'all' ? state.tasks.length : state.classCounts[cls] ?? 0;
+    const count = cls==='todo'?pendingCount():cls === 'all' ? state.tasks.length : state.classCounts[cls] ?? 0;
     const label = CLASS_LABEL[cls] ?? '全部';
     btn.textContent = count > 0 && cls !== 'all' ? `${label} ${count}` : label;
   }
@@ -604,7 +621,7 @@ function clearFilters() {
   scheduleList();
 }
 
-function selectTask(id, opener) {
+function selectTask(id, opener, {withinDetail=false}={}) {
   state.selectedId = id;
   for (const row of document.querySelectorAll('.task-row[data-id]')) {
     const selected = row.dataset.id === id;
@@ -612,7 +629,7 @@ function selectTask(id, opener) {
     row.setAttribute('aria-pressed', String(selected));
   }
   loadDetail(id);
-  if (!mqDesktop.matches) openDetail(opener);
+  if (!mqDesktop.matches && (!withinDetail || document.body.dataset.detail !== 'open')) openDetail(opener);
 }
 
 /* ── 详情渲染 ─────────────────────────────────────────── */
@@ -653,12 +670,16 @@ function buildBanner(task) {
   const head = el('p', 'banner__head');
   const ic = BADGE_ICON[task.recovery];
   if (ic) head.append(icon(ic));
-  head.append(el('span', null, task.recoveryLabel));
+  head.append(el('span', null, CLASS_LABEL[task.recovery]??task.recoveryLabel));
   banner.append(head);
-  if (task.recoveryHint) banner.append(el('p', 'banner__hint', task.recoveryHint));
-  if (task.blockingRequestIds?.length) {
-    banner.append(el('p', 'banner__hint', `阻塞任务编号：${task.blockingRequestIds.join('、')}`));
-  }
+  const hint={
+    resubmit:'本次未提交；恢复平台后可重新发起。',
+    review:task.downloadRetryable?'已确认产物，下载尚未完成。':'生成结果尚未确认，请勿重复生成。',
+    download:'产物已确认，只需补下载。',
+    resume:'任务尚未提交，满足条件后可继续。',
+    history:'本次记录已保留，后续进度请查看新任务。',
+  }[task.recovery]??task.recoveryHint;
+  if(hint)banner.append(el('p','banner__hint',hint));
   return banner;
 }
 
@@ -706,26 +727,75 @@ function actionStatusNode() {
   head.append(el('span', null, status.title));
   box.append(head);
   if (status.detail) box.append(el('p', 'action-status__detail', status.detail));
+  if(status.replacementId&&state.detail?.replacementId!==status.replacementId)box.append(taskLink(status.replacementId,'查看新任务',true));
   return box;
+}
+
+function taskLink(id,label,primary=false){
+  const q=new URLSearchParams(location.search);
+  q.set('task',id);
+  const a=el('a',`btn ui-press${primary?' btn--primary':''}`,label);
+  a.href=workspaceUrl('/tasks.html?'+q);
+  // A normal click stays in this task-center view. The href is intentionally
+  // retained for copying, modified clicks and genuine external deep links.
+  a.addEventListener('click',e=>{
+    if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    selectTask(id,null,{withinDetail:true});
+  });
+  return a;
 }
 
 function buildDetailActions(task) {
   const wrap = el('div', 'detail__section task-actions');
-  wrap.append(el('h3', 'detail__heading', '可用操作'));
   const row = el('div', 'task-actions__row');
-  for (const action of task.actions) {
+  const actions=task.actions??[];
+  // The most conservative productive action is primary: an existing
+  // verified artifact is preferable to generation or speculative recovery.
+  const ordered=[...actions].sort((a,b)=>['collect_retry','job_retry_download','flow_download','studio_reconcile','flow_reconcile','resume','resubmit'].indexOf(a)-['collect_retry','job_retry_download','flow_download','studio_reconcile','flow_reconcile','resume','resubmit'].indexOf(b));
+  for (const [i,action] of ordered.entries()) {
     const waitingStep2 = action === 'studio_reconcile' && actionState.step2?.id === task.id;
-    const btn = el('button', 'btn ui-press', waitingStep2 ? '查看核对摘要…' : ACTION_LABEL[action] ?? action);
+    const btn = el('button', `btn ui-press${i===0?' btn--primary':''}`, waitingStep2 ? '查看核对摘要…' : ACTION_LABEL[action] ?? action);
     btn.type = 'button';
     btn.dataset.action = action;
-    if (actionState.busy) btn.disabled = true;      // 任一操作在途：全部禁用，杜绝重复提交
+    if (actionState.busy || action==='resubmit'&&actionState.status?.id===task.id&&actionState.status?.replacementId) btn.disabled = true;      // 任一操作在途：全部禁用，杜绝重复提交
     btn.addEventListener('click', () => onActionButton(task.id, action));
     row.append(btn);
   }
-  wrap.append(row);
+  if(task.replacementId)row.append(taskLink(task.replacementId,'查看新任务',true));
+  if(task.blockingRequestIds?.length){
+    for(const id of task.blockingRequestIds)row.append(taskLink(id,'处理阻塞任务：'+id,!row.children.length));
+  }
+  if(task.externalBlockers)wrap.append(el('p','task-action-note','另有任务占用执行资源，需等待其完成。'));
+  const pending=['review','download','resubmit','resume'].includes(task.recovery);
+  if(task.sourceLink){
+    const a=el('a',`btn ui-press${!row.children.length&&(!pending||task.sourceLink.workflow)?' btn--primary':''}`,task.sourceLink.label);
+    a.href=workspaceUrl(task.sourceLink.url);
+    row.append(a);
+  }
   const status = actionStatusNode();
+  if((pending&&!actions.length&&!task.replacementId)||task.unavailable||actionState.status?.id===task.id&&actionState.status?.tone==='error'){
+    if(task.unavailable)wrap.append(el('p','task-action-note',task.unavailable));
+    else if(!task.sourceLink&&!task.blockingRequestIds?.length)wrap.append(el('p','task-action-note','当前没有安全的线上操作。请确认生成服务状态后刷新。'));
+    const primary=!row.querySelector('.btn--primary');
+    const refresh=el('button',`btn ui-press${primary?' btn--primary':''}`,'刷新处理条件');
+    refresh.type='button';refresh.onclick=()=>loadDetail(task.id,{silent:true});
+    if(primary)row.prepend(refresh);else row.append(refresh);
+  }
+  if(task.recovery==='review'&&!actions.length&&!task.downloadRetryable){
+    const copy=el('button','btn ui-press','复制核对信息');copy.type='button';
+    copy.onclick=async()=>{
+      const prompt=task.args?.prompt??task.args?.text;
+      try{await copyText(['任务：'+task.id,'工具：'+task.kindLabel,...(prompt?['原提示词：'+prompt]:[])].join('\n'));copy.textContent='已复制';}
+      catch{copy.textContent='复制失败，请长按编号';}
+      announce(copy.textContent);
+    };
+    row.append(copy);
+  }
+  if(task.previousRequestId)row.append(taskLink(task.previousRequestId,'查看上次记录'));
+  if(row.children.length)wrap.prepend(row);
   if (status) wrap.append(status);
-  return wrap;
+  return wrap.children.length?wrap:null;
 }
 
 async function onActionButton(id, action) {
@@ -739,7 +809,7 @@ async function onActionButton(id, action) {
   const ok = await confirmDialog({
     title: `确认「${ACTION_LABEL[action] ?? action}」`,
     text: `对象：${id}。${ACTION_CONSEQUENCE[action] ?? '按服务端定义执行该操作。'}`,
-    warning: action === 'resume',
+    warning: action === 'resume' || action==='resubmit',
   });
   if (!ok) return;
   performAction(id, action);
@@ -764,7 +834,7 @@ async function performAction(id, action, fingerprint = null) {
     }
     actionState.busy = null;
     actionState.step2 = null;
-    actionState.status = { id, tone: 'ok', title: res.message ?? '操作完成', detail: res.summary ?? null };
+    actionState.status = { id, tone: 'ok', title: res.message ?? '操作完成', detail: res.summary ?? null,replacementId:res.replacementId??null };
     renderDetail();
     $('#action-status')?.focus();
     announce(res.message ?? '操作完成');
@@ -968,7 +1038,9 @@ function renderDetail({ keepMedia = false } = {}) {
   const paneHadFocus = pane.contains(document.activeElement);
   const same = pane.dataset.owner === state.selectedId;
   const diagnosticsOpen = same && pane.querySelector('.job-diagnostics')?.open;
+  const errorDetailsOpen = same && pane.querySelector('.task-error-details')?.open;
   const restoreSummary = same && document.activeElement?.matches('.job-diagnostics > summary');
+  const restoreErrorSummary = same && document.activeElement?.matches('.task-error-details > summary');
   const previousMedia = keepMedia && same && state.detailStatus === 'ready' && Array.isArray(state.detail?.media) && state.detail.media.length
     ? pane.querySelector('.detail__media') : null;
   const previousBar = previousMedia && pane.querySelector('.detail__bar');
@@ -1001,13 +1073,16 @@ function renderDetail({ keepMedia = false } = {}) {
     const task = state.detail;
     scroll.append(buildBanner(task));
 
-    // 操作完全由服务端 actions 驱动：缺失或空数组即只读，页面不发明任何按钮
-    if (Array.isArray(task.actions) && task.actions.length) {
-      scroll.append(buildDetailActions(task));
-      noteActionsAvailable();
-    } else {
-      const status = actionStatusNode();
-      if (status) scroll.append(status);
+    // Mutation buttons are still exclusively driven by server actions.
+    // Navigation and refreshing conditions remain useful in read-only states.
+    const next=buildDetailActions(task);
+    if(next)scroll.append(next);
+    if(task.actions?.length)noteActionsAvailable();
+    if(task.error && ['review','download','resubmit','resume'].includes(task.recovery)){
+      const why=el('details','task-error-details');
+      why.open=Boolean(errorDetailsOpen);
+      why.append(el('summary',null,'查看具体中断原因'),el('p','kv__pre',task.error));
+      scroll.append(why);
     }
 
     const meta = el('dl', 'kv detail__meta');
@@ -1030,6 +1105,7 @@ function renderDetail({ keepMedia = false } = {}) {
 
     if (Array.isArray(task.media) && task.media.length) {
       const section = buildDetailMedia(task.media, previousMedia);
+      section.classList.toggle('task-reference-preview',task.recovery!=='done'&&task.media.every(m=>m.role==='reference'));
       scroll.append(mediaAnchor ?? section);
     }
     else if (task.recovery === 'done') scroll.append(el('p', 'detail-media-note', '此任务已完成，没有可直接预览的本机媒体。'));
@@ -1048,9 +1124,7 @@ function renderDetail({ keepMedia = false } = {}) {
     if (task.result && Object.keys(task.result).length) {
       diagnostics.append(buildDetailSection('执行结果', kvNode(task.result)));
     }
-    if (task.error) {
-      scroll.append(buildDetailSection('错误信息', el('p', 'kv__pre', task.error)));
-    }
+    if (task.error) diagnostics.append(buildDetailSection('错误信息', el('p', 'kv__pre', task.error)));
 
     const meta2 = state.detailMeta;
     if (meta2) {
@@ -1069,13 +1143,14 @@ function renderDetail({ keepMedia = false } = {}) {
   } else pane.append(scroll);
   // 重建会丢焦点：浮层开着、或焦点本来就在详情里（如操作后被重建），放回关闭按钮
   if (!pane.contains(document.activeElement) && (paneHadFocus || document.body.dataset.detail === 'open')) {
-    (restoreSummary ? pane.querySelector('.job-diagnostics > summary') : $('.detail__close'))?.focus();
+    ((restoreSummary ? pane.querySelector('.job-diagnostics > summary') : restoreErrorSummary ? pane.querySelector('.task-error-details > summary') : null) ?? $('.detail__close'))?.focus();
   }
 }
 
 /* ── 详情浮层（窄屏 / 中屏） ───────────────────────────── */
 
 let detailOpener = null;
+let detailListOrigin=null;
 let cancelPendingDetailClose = null;   // 未决关闭回调的清理句柄（animationend + 兜底 timer）
 function syncDetailIsolation() {
   const modal = !mqDesktop.matches && document.body.dataset.detail !== 'closed';
@@ -1095,6 +1170,8 @@ function openDetail(opener) {
   cancelPendingDetailClose?.();        // 关闭动画期间重开：撤销旧回调，防止把新详情关掉
   cancelPendingDetailClose = null;
   detailOpener = opener ?? null;
+  const stage=$('#stage'), rows=[...stage.querySelectorAll('.task-row[data-id]')];
+  detailListOrigin={id:opener?.dataset?.id??null,index:Math.max(0,rows.indexOf(opener)),scrollTop:stage.scrollTop};
   document.body.dataset.detail = 'open';
   syncDetailIsolation();
   $('#scrim').hidden = false;
@@ -1107,12 +1184,19 @@ function closeDetail({ immediate = false, skipFocus = false, pauseMedia = true }
     document.body.dataset.detail = 'closed';
     syncDetailIsolation();
     $('#scrim').hidden = true;
-    if (!skipFocus && detailOpener) {
-      // 实时刷新可能已经替换了打开详情时的那一行。
-      const row = detailOpener.isConnected ? detailOpener : $('#stage .task-row.is-selected');
-      (row ?? $('#task-search')).focus();
+    // The list may have refreshed while a replacement completed. Return to
+    // the original filter/search/viewport, not a new one-item ID search.
+    if(detailListOrigin){
+      const stage=$('#stage'),rows=[...stage.querySelectorAll('.task-row[data-id]')];
+      const origin=detailListOrigin;
+      if(!skipFocus){
+        const row=(detailOpener?.isConnected?detailOpener:rows.find(r=>r.dataset.id===origin.id))
+          ??rows[Math.min(origin.index,rows.length-1)];
+        (row??$('#task-view-toggle')).focus({preventScroll:true});
+        stage.scrollTop=origin.scrollTop;
+      }
     }
-    detailOpener = null;
+    detailOpener = null;detailListOrigin=null;
   };
   if (immediate || reduceMotion.matches) { finish(); return; }
   document.body.dataset.detail = 'closing';
@@ -1153,7 +1237,13 @@ $('#task-search').addEventListener('input', (e) => {
 
 const segmented = $('#state-filter');
 function setFilter(cls) {
+  state.initialFocus=false;
   state.filter = cls;
+  const scope=$('#task-view-toggle');
+  scope.textContent=cls==='todo'?'待处理':cls==='all'?'全部':'筛选中';
+  scope.dataset.compact=cls==='todo'?'待办':cls==='all'?'全部':'筛选';
+  scope.setAttribute('aria-label',cls==='all'?'查看待处理任务':'查看全部任务');
+  scope.title=scope.getAttribute('aria-label');
   updateTaskFilterBadge();
   for (const btn of segmented.querySelectorAll('button')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.class === cls));
@@ -1312,6 +1402,7 @@ function updateTaskFilterBadge(){
   button.title=count?`任务筛选（${count}项已启用）`:'任务筛选';
   $('#task-filter-clear').disabled=count===0;
 }
+$('#task-view-toggle').onclick=()=>{setFilter(state.filter==='all'?'todo':'all');scheduleList();};
 $('#task-filter-toggle').onclick=()=>{taskFilterDialog.showModal();placeSegmentedIndicator(false);$('#task-search').focus({preventScroll:true});};
 function flushTaskSearch(){
   clearTimeout(searchTimer);
@@ -1341,6 +1432,7 @@ const wantedTask = (() => {
   return raw && /^[A-Za-z0-9_-]{1,200}$/.test(raw) ? raw : null;
 })();
 if (wantedTask) {
+  state.initialFocus=false;
   state.q = wantedTask;
   $('#task-search').value = wantedTask;
 }

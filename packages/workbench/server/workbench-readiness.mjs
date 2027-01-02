@@ -130,7 +130,8 @@ export async function readProjectReadiness({rootReal,projectId,snapshot,getJob=n
     else if(inputsReady){state='generate';issue('generate',generation==='unknown'?'引用已就绪，任务库未知；生成前须核对原任务':'引用已就绪，生成前仍需核对参数','generation');}
     else{state='prepare';issue('prepare','补充画面或生成所需引用');}
     counts[state]++;
-    shots.push({shotId:shot.id,plannedDuration:shot.duration,state,source,generation,review,adopted,issues});
+    shots.push({shotId:shot.id,plannedDuration:shot.duration,state,source,generation,review,adopted,
+      canBind:!!(saved&&!conflict&&valid&&snapshot?.writable?.enabled&&shot.draftAdded&&!shot.locked&&!selected),issues});
   }
   // Reuse the canonical render planner without spawning FFmpeg. Its source
   // list and manifest are also the identity of a completed render.

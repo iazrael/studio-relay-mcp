@@ -11,6 +11,7 @@ export function availableActions(job, queue) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return [];
   const proof = result.browserResult;
   const actions = [];
+  if (queue?.canRetryBlocked?.(job)) actions.push('resubmit');
   if (job.state === 'held') {
     const args = parse(job.args);
     const plan = parse(job.plan);
@@ -39,6 +40,10 @@ export async function performAction(queue, id, action, fingerprint) {
     case 'flow_download': await queue.recoverFlow(id, true); break;
     case 'job_retry_download': await queue.retryDownload(id); break;
     case 'resume': queue.submit(job.kind, JSON.parse(job.args)); break;
+    case 'resubmit': {
+      const replacement=queue.retryBlocked(id);
+      return {message:'已使用原参数排队新任务。',replacementId:replacement.job_id};
+    }
   }
   return { message: action === 'resume' ? '已按原编号和原参数恢复任务。' : '已处理原任务，请刷新状态。' };
 }

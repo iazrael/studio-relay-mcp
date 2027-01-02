@@ -4,7 +4,7 @@ import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.m
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
 export {buildTimeline};
-export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,project}) {
+export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,project,onResolveUnbound}) {
   let snap=true,waveObserver;
   let editHost={}, editorOpen=false, editorSection='clip', settingsOpen=false, precisionOpen=false;
   // The editing inspector floats above the timeline so its controls never
@@ -394,7 +394,14 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       || (mode === 'draft' && m.unbound?.length ? m.unbound.length+' 个待准备镜头未绑定画面。补齐后预览及导出。' : '')
       || (mode === 'draft' && m.exportBlock ? '预估切点 · '+m.exportBlock+' 画面 '+clock(m.pictureEnd)+'，轨道 '+clock(m.end)+'。' : '')
       || (mode === 'draft' && m.notes?.length ? m.notes.slice(0,3).join('；')+(m.notes.length>3?'…':'') : '');
-    if (alertText) root.append(node('p','timeline-note timeline-note--alert', alertText));
+    if (alertText) {
+      if(mode==='draft'&&m.unbound?.length&&onResolveUnbound){
+        const note=node('div','timeline-note timeline-note--alert timeline-note--resolve');
+        note.append(node('span',null,m.unbound.length+' 镜未绑定画面，无法播放'));
+        const resolve=button('补画面',()=>{pause();void onResolveUnbound(m.unbound[0].key);});
+        resolve.classList.add('btn--primary');resolve.dataset.glyph='image';note.append(resolve);root.append(note);
+      }else root.append(node('p','timeline-note timeline-note--alert', alertText));
+    }
     else if(mode==='draft') {
       const hints=[];
       if(editHost.edits?.authored?.cues===undefined && m.captions.length) hints.push('原稿镜头绑定字幕随画面移动');

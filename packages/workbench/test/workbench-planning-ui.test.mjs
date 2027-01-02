@@ -47,6 +47,26 @@ test('393px 从空工程开始写分镜、预览确认和整批撤回、保存�
   await p.goto(lanOrigin+'/storyboard.html?project='+encodeURIComponent(project));
   assert.deepEqual(await p.evaluate(()=>({secure:isSecureContext,uuid:typeof crypto.randomUUID,random:typeof crypto.getRandomValues})),{secure:false,uuid:'undefined',random:'function'});
   await p.locator('#plan-shots').waitFor();await snap('empty');
+  // Manual planning's displayed default is usable without typing the number.
+  // An untouched default is not a dirty row (paste still replaces it).
+  await p.locator('#plan-shots').click();
+  let manual=p.locator('#planning-dialog');
+  assert.equal(await manual.getByLabel('镜头 1 时长（秒）',{exact:true}).inputValue(),'4');
+  await manual.getByLabel('镜头 1 旁白',{exact:true}).fill('开场');
+  await btn(manual,'预览分镜').click();
+  assert.ok(await manual.getByText('1 个镜头 · 4 秒',{exact:true}).isVisible());
+  await btn(manual,'返回修改').click();
+  await manual.getByLabel('镜头 1 时长（秒）',{exact:true}).fill('6.5');
+  await manual.getByRole('button',{name:'＋ 添加一镜',exact:true}).click();
+  assert.equal(await manual.getByLabel('镜头 2 时长（秒）',{exact:true}).inputValue(),'4');
+  await manual.getByLabel('镜头 2 旁白',{exact:true}).fill('结束');
+  await btn(manual,'预览分镜').click();
+  assert.ok(await manual.getByText('2 个镜头 · 10.5 秒',{exact:true}).isVisible());
+  await btn(manual,'加入草稿').click();
+  assert.equal(await p.locator('#shot-list button[data-id]').count(),2);
+  assert.match(await p.locator('#shot-list button[data-id]').first().innerText(),/6.5 秒/);
+  await p.locator('#undo').click();
+  assert.equal(await p.locator('#shot-list button[data-id]').count(),0);
   const open=async()=>{await p.locator('#plan-shots').click();const d=p.locator('#planning-dialog');await d.waitFor();await d.getByText('粘贴多行剧本',{exact:true}).click();await d.locator('#planning-text').fill('4｜欢迎｜晨雾\n4｜进去｜近景\n4｜再见｜远景');await btn(d,'读取到分镜').click();await snap('script-cards');await btn(d,'预览分镜').click();await snap('preview-confirm');assert.match(await d.innerText(),/3 个镜头/);assert.match(await d.innerText(),/12 秒/);assert.equal(await p.locator('#shot-list button[data-id]').count(),0);await btn(d,'加入草稿').click();};
   await open();assert.equal(await p.locator('#shot-list button[data-id]').count(),3);await p.locator('#undo').click();assert.equal(await p.locator('#shot-list button[data-id]').count(),0);
   if(await p.locator('#back-to-list').isVisible())await p.locator('#back-to-list').click();await open();

@@ -44,9 +44,10 @@ after(async () => {
 });
 
 const row = id => page.locator(`.task-row[data-id="${id}"]`);
-const gotoTasks = async () => {
+const gotoTasks = async (all=false) => {
   await page.goto(`${origin}/tasks.html`);
   await page.waitForSelector('.task-row', { timeout: 10000 });
+  if(all){await page.locator('#task-view-toggle').click();await page.waitForSelector('.task-row[data-id="t-complete"]');}
 };
 const detailState = () => page.evaluate(() => document.body.dataset.detail);
 const focusedClass = () => page.evaluate(() => document.activeElement?.className ?? '');
@@ -99,12 +100,12 @@ test('关闭动画中快速重开：旧回调不误关新详情、不抢焦点',
 });
 
 test('首次加载：计数显示真实匹配总数而非已加载条数', async () => {
-  await gotoTasks();
+  await gotoTasks(true);
   assert.match(await page.textContent('#task-count'), /显示 2000 \/ 2022 个/);
 });
 
 test('加载更多：不知旧编号也能翻到列表尾部并读完', async () => {
-  await gotoTasks();                                                        // 首页一次拉满 2000
+  await gotoTasks(true);                                                        // 首页一次拉满 2000
   assert.equal(await page.locator('.task-more').count(), 1, '截断后应有加载更多');
   assert.match(await page.textContent('#task-count'), /显示 2000 \/ 2022 个/);
   await page.click('.task-more');                                           // → 2022，尾部旧任务出现
@@ -125,7 +126,7 @@ test('单类超上限：筛选后同样计数准确、可翻页到尾部', async
 });
 
 test('切换筛选/刷新重置分页，连点不串页', async () => {
-  await gotoTasks();
+  await gotoTasks(true);
   await page.click('.task-more');
   await page.waitForFunction(() => document.querySelectorAll('.task-row').length === 2022, null, { timeout: 8000 });
   // 切筛选重置分页
@@ -187,7 +188,7 @@ test('320px 任务默认两行，异常直接可达，槽位和服务信息可�
   try{
     await gotoTasks();
     assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
-    const offline=page.getByRole('button',{name:'历史快照 · 生成服务未运行'});
+    const offline=page.getByRole('button',{name:'历史快照 · MCP 服务未运行'});
     assert.ok(await offline.isVisible());
     const offlineHit=await offline.boundingBox();assert.ok(offlineHit.width>=44&&offlineHit.height>=44);
     async function assertRecoveryTargets(){

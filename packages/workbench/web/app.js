@@ -45,6 +45,7 @@ const state = {
   kind: 'all',
   version: 'all',
   selectedId: null,
+  readiness: null, // verified facts for the selected project
 };
 
 const mqDesktop = matchMedia('(min-width: 1120px)');
@@ -300,6 +301,8 @@ function renderGrid() {
     announce('原素材不在当前筛选结果中，已关闭预览。');
   }
   renderCount(items.length);
+  const recommended=projectNextCard();
+  if(recommended)stage.append(recommended);
   if (state.mediaView === 'outputs' && !state.assets.some(isOutput)) {
     stage.append(buildStateBlock('导出完成的视频将在这里展示。', '尚无成片', false, () => setMediaView('library'), '查看素材'));
     return;
@@ -307,13 +310,13 @@ function renderGrid() {
   if (!state.assets.length) {
     const block=buildStateBlock(state.writable?'导入图片、视频或音频，或先从脚本开始。':'将图片、视频或音频放入这一期的项目目录，然后重新读取。', '暂无素材', false, () => loadAssets(state.projectId), '重新读取');
     if(state.writable){
-      const importButton=el('button','btn btn--primary ui-press empty-project-cta','从文件导入');
+      const importButton=el('button','btn ui-press empty-project-cta','从文件导入');
       importButton.type='button'; importButton.dataset.glyph='upload';
       importButton.onclick=()=>$('#import-assets').click();
-      const next=el('a','btn empty-project-cta','写分镜');
-      next.href=$('#storyboard-link').href;
-      block.insertBefore(importButton,block.querySelector('button'));
-      block.insertBefore(next,block.querySelector('button:not(.empty-project-cta)'));
+      const next=el('a','btn btn--primary empty-project-cta','写分镜');
+      next.href=$('#storyboard-link').href+'#plan';
+      if(!recommended)block.insertBefore(next,block.querySelector('button'));
+      block.insertBefore(importButton,block.querySelector('button:not(.empty-project-cta)'));
     }
     stage.append(block);
     return;
@@ -444,6 +447,7 @@ async function loadAssets(projectId, restored = null) {
   const token = ++assetsToken;
   assetsAbort?.abort();
   assetsAbort = new AbortController();
+  state.readiness = null;
   state.assets = [];                    // 换期即清：数量与版本下拉不留上一期的残留
   state.assetsStatus = 'loading';
   updateOverview();
@@ -470,6 +474,14 @@ async function loadAssets(projectId, restored = null) {
     renderPreview();
     if (restored) $('#stage').scrollTop = Number(restored.scrollTop) || 0;
     announce(`${state.assets.length} 个素材已加载`);
+    // Progress can involve hashes and provider reads. It must not block the asset
+    // list or restore focus after a different project has been opened.
+    void fetchJson(`/api/projects/${encodeURIComponent(projectId)}/readiness`,assetsAbort.signal).then(data=>{
+      if(token!==assetsToken||projectId!==state.projectId||!Array.isArray(data?.shots))return;
+      state.readiness=data;
+      const stage=$('#stage');stage.querySelector('.project-next-card')?.remove();
+      const card=projectNextCard();if(card){stage.querySelector('a.empty-project-cta')?.remove();stage.prepend(card);}
+    }).catch(()=>{}); // no claim about progress if it cannot be verified
   } catch (err) {
     if (err.name === 'AbortError' || token !== assetsToken) return;
     state.assetsStatus = 'error';
@@ -591,6 +603,55 @@ $('#asset-tabs').addEventListener('click', e => {
   const button = e.target.closest('button[data-view]');
   if (button) setMediaView(button.dataset.view);
 });
+
+// One actual next action per project, inside scrolling content rather than
+// another fixed toolbar. The existing navigation remains available at all times.
+function projectNextCard(){
+  const model=state.readiness;
+  if(!model||!state.projectId||!state.writable||!model.writable)return null;
+  const shots=model.shots,adopted=shots.filter(s=>s.adopted).length;
+  const url=(shot,hash='')=>workspaceUrl('/storyboard.html?project='+encodeURIComponent(state.projectId)+(shot?'&shot='+encodeURIComponent(shot.shotId):'')+hash);
+  let title,detail='',label,href,onClick,kind='film';
+  const set=(t,d,l,h,k='film')=>{title=t;detail=d;label=l;href=h;kind=k;};
+  if(model.conflict)set('草稿来源有变化','先核实当前草稿','核对草稿',url(),'alert');
+  else if(!shots.length){
+    // The empty-library panel already offers the same entry.
+    if(!state.assets.length&&state.mediaView==='library')return null;
+    set('尚未编排镜头','从剧本或已有素材开始','写分镜',url(null,'#plan'),'plus');
+  }else{
+    const priority=['reconcile','unknown','prepare','generate','review','pending'];
+    const next=priority.map(state=>shots.find(shot=>shot.state===state)).find(Boolean);
+    const progress=adopted+'/'+shots.length+' 镜画面就绪';
+    if(next){
+      const n=shots.indexOf(next)+1,where='镜头 '+n+' · '+progress;
+      switch(next.state){
+        case 'reconcile':set('有原任务待核对',where,'核对任务',url(next,'#generation'),'alert');break;
+        case 'unknown':set('分镜需要核实',where,'核对镜头',url(next),'alert');break;
+        case 'prepare':
+          if(next.canBind)set('还有画面未准备',where,'补画面',url(next,'#prepare'),'image');
+          else set('镜头画面待核对',where,'查看镜头',url(next),'alert');
+          break;
+        case 'generate':set('可以准备候选视频',where,'生成候选',url(next,'#generation'),'spark');break;
+        case 'review':set('候选等待处理',where,'审看候选',url(next,'#review'),'film');break;
+        case 'pending':set('生成任务进行中',where,'查看任务',url(next,'#generation'),'clock');break;
+      }
+    }else if(model.delivery?.state==='current'&&state.assets.some(isOutput)){
+      if(state.mediaView==='outputs')return null;
+      set('当前成片已完成',progress,'查看成片',null,'film');onClick=()=>setMediaView('outputs');
+    }else if(model.delivery?.state==='in_progress'){
+      set('正在导出成片',progress,'查看导出',url(null,'#timeline'),'clock');
+    }else{
+      set(model.render?.state==='ready'?'画面已就绪':'剪辑待核对',progress,'进入剪辑',url(null,'#timeline'),'scissors');
+    }
+  }
+  if(!label)return null;
+  const card=el('section','project-next-card');card.setAttribute('aria-label','下一步');
+  const body=el('div','project-next-card__body');
+  body.append(el('strong',null,title));if(detail)body.append(el('span',null,detail));
+  const action=el(onClick?'button':'a','btn btn--primary project-next-card__action',label);action.dataset.glyph=kind;
+  if(onClick){action.type='button';action.onclick=onClick;}else action.href=href;
+  card.append(body,action);return card;
+}
 
 function updateOverview() {
   $('#project-overview').hidden = !state.projectId;

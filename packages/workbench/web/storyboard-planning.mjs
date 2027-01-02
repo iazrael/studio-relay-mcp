@@ -12,7 +12,11 @@ const field=(name,type,value,placeholder='')=>{
   else {input.min='.2';input.max='86400';input.step='.1';input.inputMode='decimal';}
   label.append(input);return {label,input};
 };
-const blank=()=>({duration:'',narration:'',prompt:''});
+const DEFAULT_DURATION='4';
+const blank=()=>({duration:DEFAULT_DURATION,narration:'',prompt:''});
+// A prefilled default is not an edit. Pasting a script may replace the
+// initial unused row, and opening then closing the dialog loses nothing.
+const hasEdits=row=>row.duration!==DEFAULT_DURATION||!!row.narration||!!row.prompt;
 const validDuration=value=>Number.isFinite(Number(value))&&Number(value)>=.2&&Number(value)<=86400;
 const trimmed=row=>({duration:Number(row.duration),narration:row.narration.trim(),prompt:row.prompt.trim()});
 export function parsePlanningText(value){
@@ -21,7 +25,7 @@ export function parsePlanningText(value){
   return lines.map((line,i)=>{
     const separator=line.includes('｜')?'｜':line.includes('|')?'|':line.includes('\t')?'\t':null;
     const pieces=separator?line.split(separator):[line];
-    if(pieces.length===1){if(pieces[0].length>4000)throw Error('第 '+(i+1)+' 行文本过长。');return {...blank(),narration:pieces[0]};}
+    if(pieces.length===1){if(pieces[0].length>4000)throw Error('第 '+(i+1)+' 行文本过长。');return {...blank(),duration:'',narration:pieces[0]};}
     if(pieces.length!==3)throw Error('第 '+(i+1)+' 行不是「时长｜旁白｜画面」。');
     const [duration,narration,prompt]=pieces.map(s=>s.trim());
     if(!validDuration(duration))throw Error('第 '+(i+1)+' 行请填写有效秒数（至少 0.2 秒）。');
@@ -60,7 +64,7 @@ export function openPlanning({append,canEdit}){
       heading.append(h,durationTag,brief);card.append(heading);
       const fields=element('div','planning-card-fields'),remove=action('移除',()=>{rows.splice(i,1);if(!rows.length)rows.push(blank());expanded=Math.min(i,rows.length-1);paintRows();refreshFooter();});
       remove.setAttribute('aria-label','移除镜头 '+(i+1));remove.disabled=rows.length===1;
-      const duration=field('时长（秒）','number',row.duration,'4'),narration=field('旁白','textarea',row.narration,'该镜说什么？'),prompt=field('画面','textarea',row.prompt,'画面、动作、机位');
+      const duration=field('时长（秒）','number',row.duration,'填写秒数'),narration=field('旁白','textarea',row.narration,'该镜说什么？'),prompt=field('画面','textarea',row.prompt,'画面、动作、机位');
       const updateSummary=()=>{durationTag.textContent=validDuration(row.duration)?Number(row.duration)+' 秒':'待填写';brief.textContent=row.narration.trim()||row.prompt.trim()||'待填写内容';};
       for(const [key,f] of [['duration',duration],['narration',narration],['prompt',prompt]]){f.input.setAttribute('aria-label','镜头 '+(i+1)+' '+f.label.firstChild.textContent);f.input.oninput=()=>{row[key]=f.input.value;updateSummary();refreshFooter();};}
       fields.append(duration.label,narration.label,prompt.label,remove);card.append(fields);rowsHost.append(card);updateSummary();
@@ -70,7 +74,7 @@ export function openPlanning({append,canEdit}){
   importDetails.append(action('读取到分镜',()=>{
     try{
       const parsed=parsePlanningText(paste.input.value);
-      const existing=rows.filter(r=>r.duration||r.narration||r.prompt);
+      const existing=rows.filter(hasEdits);
       if(existing.length+parsed.length>50)throw Error('每批最多 50 镜。');
       rows=[...existing,...parsed];expanded=existing.length;paste.input.value='';importDetails.open=false;paintRows();refreshFooter();
     }catch(e){report(e.message);}
@@ -109,14 +113,14 @@ export function openPlanning({append,canEdit}){
     }else rowsHost.querySelector('details[open] input')?.focus();
     body.scrollTop=0;
   }
-  const mayClose=()=>!busy&&(!(rows.some(r=>r.duration||r.narration||r.prompt)||paste.input.value.trim())||window.confirm('放弃本次未加入草稿的分镜？'));
+  const mayClose=()=>!busy&&(!(rows.some(hasEdits)||paste.input.value.trim())||window.confirm('放弃本次未加入草稿的分镜？'));
   close.onclick=()=>{if(mayClose())d.close();};d.addEventListener('cancel',e=>{if(!mayClose())e.preventDefault();});
   paintRows();refreshFooter();setPreview(false);d.showModal();rowsHost.querySelector('textarea').focus();
 }
 
 // Binding uses a current project's actual indexed assets. Rechecked by the
 // caller at commit; the dialog can never accept an arbitrary filesystem path.
-export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFrame,onClose}){
+export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFrame,onClose,initialGeneration=false}){
   const {d,body,footer,header,close}=modal('bind-source-dialog',shot.source?'更换画面':'绑定画面');
   const status=element('p','planning-status');status.setAttribute('role','status');
   const picker=element('select');picker.id='bind-source-select';const label=element('label','planning-field');label.append(element('span','','镜头素材'),picker);
@@ -207,4 +211,5 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   d.addEventListener('cancel',e=>{if(!mayClose())e.preventDefault();});
   d.addEventListener('close',()=>{release();framePanel?.dispose();onClose?.();},{once:true});
   footer.append(status,commit);fill(initial);d.showModal();
+  if(initialGeneration&&framePanel)header.querySelector('.first-frame-toggle')?.click();
 }

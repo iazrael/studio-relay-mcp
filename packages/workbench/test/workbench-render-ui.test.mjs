@@ -19,7 +19,7 @@ test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务�
     const {openRenderJobs}=await import('/timeline-editor.mjs');
     window.renderPolls=0;
     window.renderRows=[{id:'old',revision:1,preset:'standard',status:'completed',stage:'done',createdAt:new Date().toISOString(),
-      result:{width:1080,height:1920,fps:30,frames:30,duration:1,sha256:'a'.repeat(64),report:{reviewFrames:1,loudness:'-24',peak:'-1.5',review:[]}}}];
+      result:{width:1080,height:1920,fps:30,frames:30,duration:1,mediaUrl:'/media/formal-receipt',sha256:'a'.repeat(64),report:{reviewFrames:1,loudness:'-24',peak:'-1.5',review:[]}}}];
     openRenderJobs({list:async()=>{window.renderPolls++;return {jobs:structuredClone(window.renderRows),defaultPreset:'enhanced'};}},false);
   });
   const card=page.locator('article[data-render-id="old"]');
@@ -38,6 +38,15 @@ test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务�
   assert.equal(await detail.evaluate(d=>d.open),true);
   assert.equal(await summary.evaluate(s=>document.activeElement===s),true);
   assert.ok(await detail.getByText('完整解码',{exact:false}).isVisible());
+  await page.evaluate(()=>Object.assign(window.renderRows[0],{status:'completed',stage:'done',
+    result:{width:720,height:1280,fps:24,frames:24,duration:1,mediaUrl:'/media/proof-receipt'}}));
+  const proof=page.locator('article[data-render-id="new"]');
+  await proof.getByRole('link',{name:'打开校样',exact:true}).waitFor();
+  assert.equal(await proof.getByRole('link',{name:'打开校样',exact:true}).getAttribute('href'),'/media/proof-receipt');
+  assert.equal(await proof.getByRole('link',{name:'打开成片',exact:true}).count(),0);
+  assert.ok(await proof.getByText('校样完成',{exact:true}).isVisible());
+  assert.ok(await card.getByText('成片完成',{exact:true}).isVisible());
+  assert.equal(await card.getByRole('link',{name:'打开成片',exact:true}).getAttribute('href'),'/media/formal-receipt');
   await page.getByRole('button',{name:'关闭',exact:true}).click();
   await page.locator('#timeline-render-jobs').waitFor({state:'detached'});
 });

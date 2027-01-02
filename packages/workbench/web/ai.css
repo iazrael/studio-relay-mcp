@@ -52,3 +52,5 @@ textarea:hover, select:hover { border-color: var(--accent); }
 .ai-layout[data-unavailable]{grid-template-columns:minmax(0,1fr);max-width:720px}
 .ai-layout[data-unavailable] :is(#refresh,#suggestions){display:none}
 .ai-layout[data-unavailable] .result-head h2{font-size:18px}
+
+#ai-return-project{min-height:44px;text-decoration:none}

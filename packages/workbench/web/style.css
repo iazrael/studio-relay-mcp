@@ -1032,3 +1032,16 @@ html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,
  .playback-summary>div{padding:4px 5px}
  .playback-summary dt{font-size:10px}
 }
+
+/* Selected project: one scrollable, task-oriented action, not another header. */
+.project-next-card { display:flex; align-items:center; gap:8px; justify-content:space-between; border:1px solid var(--hairline); border-radius:10px; background:var(--surface); padding:6px 10px; margin:0 0 10px; min-width:0; }
+.project-next-card__body { display:grid; gap:3px; min-width:0; }
+.project-next-card__body strong { font-size:14px; color:var(--text); overflow-wrap:anywhere; }
+.project-next-card__body span { font-size:12px; color:var(--text-3); overflow-wrap:anywhere; }
+.project-next-card__action { flex:none; min-height:44px; padding:0 9px; text-decoration:none; white-space:nowrap; }
+@media(max-width:767px){ .project-next-card { margin:0 0 8px; padding:4px 8px; } }
+
+/* Secondary navigation should not compete with the verified next action. */
+body:not([data-native-library=true]):has(.project-next-card) .project-actions .project-action:first-child{
+ color:var(--accent);background:var(--raised);border:1px solid var(--line-strong);
+}

@@ -135,14 +135,15 @@ export function createTransfers(queue,{now=Date.now}={}){
   }
   function media({request_id,sizes}){
     const wanted=new Set(sizes),out=[],cache=new Map();
-    const jobs=queue.db.db.prepare('SELECT id,kind,state,args,result FROM jobs').all(),byId=new Map(jobs.map(j=>[j.id,j]));
+    const jobs=queue.db.db.prepare('SELECT j.id,j.kind,j.state,j.args,j.result,r.root_id AS retryRootId FROM jobs j LEFT JOIN job_retries r ON r.retry_id=j.id').all(),byId=new Map(jobs.map(j=>[j.id,j]));
     const add=(id,path,role,proof)=>{
       try{
         const st=lstatSync(path);if(!st.isFile()||!wanted.has(st.size))return;
         if(!cache.has(path))cache.set(path,fileHash(path,artifactLimit,proof&&!proof.sha256&&!proof.browserResult?.imageKey?proof.format:undefined));
         const v=cache.get(path);
         if(proof&&(proof.bytes!==v.bytes||proof.sha256&&proof.sha256!==v.sha256||proof.browserResult?.imageKey&&proof.browserResult.imageKey!==v.sha256))return;
-        out.push({request_id:id,role,...v});
+        const retryRootId=byId.get(id)?.retryRootId;
+        out.push({request_id:id,role,...v,...(retryRootId?{retryRootId}:{})});
       }catch{}
     };
     for(const job of jobs){
