@@ -39,6 +39,7 @@ const FILES = {
   '/storyboard-review.css': 'test/fixtures/legacy-web/storyboard-review.css',
   '/tools/workbench-storyboard.mjs': 'shared/workbench-storyboard.mjs',
   '/web/timeline-model.mjs': 'shared/timeline-model.mjs',
+  '/tools/timeline-model.mjs': 'shared/timeline-model.mjs',
   '/tools/workbench-storyboard-edit.mjs': 'shared/workbench-storyboard-edit.mjs',
 };
 

@@ -92,10 +92,12 @@ const STATIC_TYPES = {
 const STATIC_MODULES = new Map([
   ['/tools/workbench-storyboard.mjs', 'shared/workbench-storyboard.mjs'],
   ['/tools/workbench-storyboard-edit.mjs', 'shared/workbench-storyboard-edit.mjs'],
+  ['/tools/timeline-model.mjs','shared/timeline-model.mjs'],
 ]);
 const MODULE_TYPES = {
   'shared/workbench-storyboard.mjs': 'text/javascript; charset=utf-8',
   'shared/workbench-storyboard-edit.mjs': 'text/javascript; charset=utf-8',
+  'shared/timeline-model.mjs':'text/javascript; charset=utf-8',
 };
 const OFFLINE_MESSAGE = '外接盘未连接，请重新连接外接盘后刷新重试。';
 const UNKNOWN_MEDIA = '素材编号不存在或不可访问。';
