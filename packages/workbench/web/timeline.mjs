@@ -1215,11 +1215,27 @@ function createContinuousPlayer({preview,onBlocked}){
           desired=false;onBlocked('连续预览已就绪，请点击继续播放');}
       });
   }
+  function settleSeek(v){
+    if(pendingSeek===null)return true;
+    if(v.seeking||Math.abs(v.currentTime-pendingSeek)>.08)return false;
+    pendingSeek=null;clearTimeout(seekTimer);return true;
+  }
   function position(v,head){
-    if(!Number.isFinite(head)||(pendingSeek===null&&Math.abs(v.currentTime-head)<.04)||(pendingSeek!=null&&Math.abs(pendingSeek-head)<.04))return;
-    pendingSeek=head;clearTimeout(seekTimer);diag.seekRequest(v,head,'position');
-    v.currentTime=Math.min(head,Number.isFinite(v.duration)?v.duration:head);
-    seekTimer=setTimeout(()=>{if(view?.video===v&&v.seeking){if(desired)fail('PREVIEW_FAILED','定位超时，请点击重试');}},10000);
+    if(!Number.isFinite(head)||v.readyState<1)return;
+    const target=Math.max(0,Math.min(head,Number.isFinite(v.duration)?v.duration:head));
+    // Native media may accept an equal/clamped seek without emitting seeked.
+    // Keep only the latest desired target, and settle using observed time as
+    // well as seek events. Never enter pending on a no-op assignment.
+    if(!v.seeking&&Math.abs(v.currentTime-target)<=.04){
+      pendingSeek=null;clearTimeout(seekTimer);return;
+    }
+    if(pendingSeek!==null&&Math.abs(pendingSeek-target)<.04){settleSeek(v);return;}
+    pendingSeek=target;clearTimeout(seekTimer);diag.seekRequest(v,target,'position');
+    v.currentTime=target;
+    if(settleSeek(v))return;
+    seekTimer=setTimeout(()=>{
+      if(view?.video===v&&!settleSeek(v))fail('PREVIEW_TIMEOUT','定位超时，请点击重试');
+    },10000);
   }
   function attach(){
     if(!desired||state?.status!=='ready'||!view||view.video)return;
@@ -1229,10 +1245,9 @@ function createContinuousPlayer({preview,onBlocked}){
     v.addEventListener('loadedmetadata',()=>{if(!alive())return;clearTimeout(loadTimer);const target=pendingSeek??lastArgs.head;pendingSeek=null;position(v,target);alignCaption();startNode(v);});
     v.addEventListener('seeked',()=>{
       if(!alive()||v.seeking)return;
-      const target=pendingSeek;pendingSeek=null;clearTimeout(seekTimer);
-      // Old seek completion must not win over the latest user scrub.
-      if(target!==null&&Math.abs(v.currentTime-Math.min(target,v.duration))>.08){position(v,target);return;}
-      if(!desired){position(v,lastArgs.head);return;}startNode(v);
+      if(!settleSeek(v))return;
+      if(!desired){position(v,lastArgs.head);renderFrame(lastArgs);return;}
+      startNode(v);
     });
     v.addEventListener('playing',()=>{if(alive()&&desired)waitEnd('ready');});
     v.addEventListener('waiting',()=>{if(alive()&&desired)waitBegin(lastArgs.head);});
@@ -1298,7 +1313,7 @@ function createContinuousPlayer({preview,onBlocked}){
       if(view.video){
         const v=view.video;
         if(!playing){v.pause();waitEnd('paused');if(v.readyState>=1)position(v,head);}
-        else if(v.readyState>=1&&pendingSeek===null){if(freshStart){freshStart=false;position(v,head);}startNode(v);}
+        else if(v.readyState>=1&&settleSeek(v)){if(freshStart){freshStart=false;position(v,head);}startNode(v);}
       }
       if(playing&&(!view.video||view.video.readyState<HTMLMediaElement.HAVE_FUTURE_DATA))waitBegin(head);
       // A paused pending or failed preparation uses the existing instant scrub.
@@ -1311,7 +1326,7 @@ function createContinuousPlayer({preview,onBlocked}){
   }
   return {sync,reset,begin,setMuted,clock:head=>{
     const v=view?.video;
-    if(!desired||!v||v.readyState<1||pendingSeek!==null||v.seeking)return head;
+    if(!desired||!v||v.readyState<1||!settleSeek(v)||v.seeking)return head;
     return v.ended?lastArgs.model.end:v.currentTime;
   }};
 }

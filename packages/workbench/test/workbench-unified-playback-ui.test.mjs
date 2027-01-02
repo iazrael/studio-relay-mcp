@@ -48,7 +48,10 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   assert.ok(Math.abs(await head()-paused)<.06);assert.equal(await video.evaluate(v=>v.paused),true);
   await page.locator('.timeline-ruler').focus();await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowLeft');
   const sought=await head();assert.ok(sought>=paused+.8);
-  await play.click();await page.waitForFunction(n=>document.querySelector('.timeline-preview--continuous video')?.currentTime>n+.12,sought);
+  await play.click();await page.waitForFunction(n=>document.querySelector('.timeline-preview--continuous video')?.currentTime>n+.12,sought,{timeout:6000}).catch(async e=>{
+    const debug=await page.evaluate(async()=>({v:[...document.querySelectorAll('.timeline-preview video')].map(v=>({time:v.currentTime,ready:v.readyState,paused:v.paused,seeking:v.seeking,ended:v.ended})),label:document.querySelector('.timeline-preview-label')?.textContent,trace:(await import('/playback-diagnostics.mjs')).snapshot()}));
+    t.diagnostic('seek failure '+JSON.stringify({sought,v:debug.v,label:debug.label,events:debug.trace.events.slice(-12)}));throw e;
+  });
   assert.equal(await firstNode.evaluate(x=>x===document.querySelector('.timeline-preview--continuous video')),true,'暂停和定位复用一条媒体流');
   assert.equal(jobs.length,1,'同一时间轴连续播放、暂停、定位只提交一个生成任务');
   // Mute BGM during playback; new mix must use a new cache URL, never retain a second decoder.
