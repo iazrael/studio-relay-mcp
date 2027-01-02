@@ -50,7 +50,7 @@ export function note(type,data={}) {
 export function attempt(surface,head) { run++;attempts.push({id:run,surface,startMs:ms(),firstPlayingMs:null,firstObservedVideoFrameMs:null,freezes:0,freezeMs:0,rejections:0,outcome:null});if(attempts.length>8)attempts.shift();note('intent.play',{surface,head:number(head)}); }
 export function mediaUrl(value) {
   return safe(()=>{const u=new URL(value,location.href);
-    if(!pb||u.origin!==location.origin||!/^\/media\/[A-Za-z\d_-]+$/.test(u.pathname))return value;
+    if(!pb||u.origin!==location.origin||!/^\/(?:media\/[A-Za-z\d_-]+|api\/projects\/[^/]+\/timeline-preview\/[a-f0-9]{64}\/media)$/.test(u.pathname))return value;
     u.searchParams.set('pb',pb);u.searchParams.set('pa',assetTag(u.pathname));return u.pathname+u.search+u.hash;
   }) ?? value;
 }
@@ -59,6 +59,13 @@ export function mediaUrl(value) {
 export function indexUrl(value) {
   return safe(()=>{const u=new URL(value,location.href);
     if(!pb||u.origin!==location.origin||!/^\/api\/projects\/[^/]+\/assets$/.test(u.pathname))return value;
+    u.searchParams.set('pb',pb);return u.pathname+u.search+u.hash;
+  }) ?? value;
+}
+// Preview commands keep workspace ownership and session correlation separate.
+export function previewRequestUrl(value) {
+  return safe(()=>{const u=new URL(value,location.href);
+    if(!pb||u.origin!==location.origin||!/^\/api\/projects\/[^/]+\/timeline-preview(?:\/[a-f0-9]{64})?$/.test(u.pathname))return value;
     u.searchParams.set('pb',pb);return u.pathname+u.search+u.hash;
   }) ?? value;
 }
