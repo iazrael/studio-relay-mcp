@@ -1,1 +1,23 @@
-{"name":"@studio-relay/workbench-frontend","private":true,"type":"module","version":"0.0.0","scripts":{"build":"vite build","dev":"vite --host 127.0.0.1","typecheck":"tsc --noEmit"},"dependencies":{"@tanstack/react-query":"^5.90.0","react":"^19.2.0","react-dom":"^19.2.0","react-router-dom":"^7.12.0"},"devDependencies":{"@types/react":"^19.2.0","@types/react-dom":"^19.2.0","typescript":"^5.9.0","vite":"^7.3.0"}}
+{
+  "name": "@studio-relay/workbench-frontend",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.90.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-router-dom": "^7.12.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.3.0"
+  }
+}
