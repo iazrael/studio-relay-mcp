@@ -34,7 +34,15 @@ export function note(type,data={}) {
     const a=attempts.find(a=>a.id===event.run);if(!a)return;
     if(type==='media.playing'&&a.firstPlayingMs===null)a.firstPlayingMs=event.ms-a.startMs;
     if(type==='video.presented'&&a.firstObservedVideoFrameMs===null)a.firstObservedVideoFrameMs=event.ms-a.startMs;
-    if(type==='timeline.wait.end'){a.freezes++;a.freezeMs+=data.durationMs;}
+    if(type==='timeline.wait.end'||(type==='media.wait.end'&&a.surface!=='timeline')){a.freezes++;a.freezeMs+=data.durationMs;}
+    if(type==='native.outcome'){
+      const outcomes=a.mediaOutcomes??(a.mediaOutcomes=[]),prior=outcomes.find(x=>x.element===data.element);
+      if(prior){if(prior.outcome==='paused'&&['ended','error'].includes(data.outcome))prior.outcome=data.outcome;}
+      else if(outcomes.length<CAPTURE_SLOTS)outcomes.push({element:data.element,role:data.role,outcome:data.outcome});
+      // A/B is a shared run. Keep per-element evidence, never claim group
+      // success based on only one member finishing.
+      if(!data.grouped&&(!a.outcome||(a.outcome==='paused'&&['ended','error'].includes(data.outcome))))a.outcome=data.outcome;
+    }
     if(type==='play.rejected')a.rejections++;
     if(type==='timeline.blocked'||((type==='timeline.ended'||type==='intent.pause')&&a.outcome!=='timeline.blocked'))a.outcome=type;
   });
@@ -46,6 +54,14 @@ export function mediaUrl(value) {
     u.searchParams.set('pb',pb);u.searchParams.set('pa',assetTag(u.pathname));return u.pathname+u.search+u.hash;
   }) ?? value;
 }
+// Correlate only the read-only asset index. Caller owns/validates project and
+// workspace as before; never add this marker to import or other write URLs.
+export function indexUrl(value) {
+  return safe(()=>{const u=new URL(value,location.href);
+    if(!pb||u.origin!==location.origin||!/^\/api\/projects\/[^/]+\/assets$/.test(u.pathname))return value;
+    u.searchParams.set('pb',pb);return u.pathname+u.search+u.hash;
+  }) ?? value;
+}
 function bufferedAhead(n) {
   try {for(let i=0;i<n.buffered.length;i++)if(n.buffered.start(i)<=n.currentTime && n.currentTime<=n.buffered.end(i))return number(n.buffered.end(i)-n.currentTime);return 0;} catch{return null;}
 }
@@ -53,20 +69,39 @@ function state(n) {
   return {current:number(n.currentTime),ready:n.readyState,network:n.networkState,bufferAhead:bufferedAhead(n),
     paused:n.paused,seeking:n.seeking,muted:n.muted,volume:number(n.volume),rate:number(n.playbackRate)};
 }
+const frameAttemptId = s => s.surface==='timeline'?run:s.nativeRun??run;
+function resetFrameEvidence(n,s) {
+  if(s.framePending!=null)safe(()=>n.cancelVideoFrameCallback?.(s.framePending));
+  s.framePending=null;s.frameEpoch=(s.frameEpoch??0)+1;
+  s.frames=s.dropped=s.presented=s.mediaTime=s.lastFrame=null;
+  s.frameSource=n.currentSrc??null;s.frameAttempt=frameAttemptId(s);
+}
+function ensureFrameEpoch(n,s) {
+  if(s.frameAttempt!==frameAttemptId(s)||s.frameSource!==(n.currentSrc??null))resetFrameEvidence(n,s);
+}
 function requestFrameEvidence(n,s){
+  ensureFrameEpoch(n,s);
   if(s.framePending!=null||typeof n.requestVideoFrameCallback!=='function')return;
-  const frameRun=run;
-  s.framePending=n.requestVideoFrameCallback((now,m)=>{s.framePending=null;s.presented=m.presentedFrames;
-    if(s.frameRun!==frameRun&&!n.paused){s.frameRun=frameRun;note('video.presented',{element:s.id,role:s.role,run:frameRun});}
+  const frameRun=frameAttemptId(s),epoch=s.frameEpoch;
+  s.framePending=n.requestVideoFrameCallback((now,m)=>{
+    if(nodes.get(n)!==s||epoch!==s.frameEpoch||frameRun!==frameAttemptId(s))return;
+    s.framePending=null;
+    if(n.paused||n.seeking)return;
+    s.presented=m.presentedFrames;
+    if(s.frameRun!==frameRun){s.frameRun=frameRun;note('video.presented',{element:s.id,role:s.role,run:frameRun});}
     s.mediaTime=number(m.mediaTime);s.lastFrame=now;
   });
 }
 function sample(n,s) {
   const v=state(n);
   if(n.tagName==='VIDEO'){
+    ensureFrameEpoch(n,s);
     const q=safe(()=>n.getVideoPlaybackQuality?.());
-    if(q){v.frames=q.totalVideoFrames;v.dropped=q.droppedVideoFrames;v.frameDelta=s.frames==null?null:v.frames-s.frames;
-      v.dropDelta=s.dropped==null?null:v.dropped-s.dropped;s.frames=v.frames;s.dropped=v.dropped;}
+    if(q){v.frames=q.totalVideoFrames;v.dropped=q.droppedVideoFrames;
+      const validFrameDelta=s.frames!=null&&v.frames>=s.frames&&s.dropped!=null&&v.dropped>=s.dropped;
+      v.frameDelta=validFrameDelta?v.frames-s.frames:null;v.dropDelta=validFrameDelta?v.dropped-s.dropped:null;
+      s.frames=v.frames;s.dropped=v.dropped;
+    }
     // One callback pending at most; never run a second render loop for telemetry.
     if(!n.paused)requestFrameEvidence(n,s);
     v.presented=s.presented??null;v.frameMediaTime=s.mediaTime??null;v.sinceFrameMs=s.lastFrame==null?null:Math.round(performance.now()-s.lastFrame);
@@ -85,16 +120,24 @@ function track(n,role,surface,clientAssetTag,{manualAttempt=false}={}) {
     // calls unwatch. Only infer disposal for formerly attached elements.
     const wasInDocument=n.isConnected;
     timer=setInterval(()=>{
-    if(wasInDocument&&!n.isConnected){unwatch(n);return;}safe(()=>note('media.sample',{...base,...sample(n,s)}));
+    if(wasInDocument&&!n.isConnected){unwatch(n);return;}safe(()=>note('media.sample',{...base,run:s.nativeRun??run,...sample(n,s)}));
   },1000);};
-  const endWait=reason=>{if(waitingSince!==null){note('media.wait.end',{...base,durationMs:ms()-waitingSince,reason});waitingSince=null;}};
-  for(const type of ['loadstart','loadedmetadata','canplay','play','playing','pause','waiting','stalled','seeking','seeked','ended','error','volumechange','ratechange']){
+  let waitingRun=0;
+  const endWait=reason=>{if(waitingSince!==null){note('media.wait.end',{...base,run:waitingRun,durationMs:ms()-waitingSince,reason});waitingSince=null;}};
+  s.endWait=endWait;s.nativeOutcome=outcome=>{
+    if(isNative&&s.nativeRun!=null)note('native.outcome',{...base,run:s.nativeRun,outcome,grouped:manualAttempt});
+  };
+  for(const type of ['emptied','loadstart','loadedmetadata','canplay','play','playing','pause','waiting','stalled','seeking','seeked','ended','error','volumechange','ratechange']){
     n.addEventListener(type,()=>safe(()=>{
+      if(['loadstart','emptied'].includes(type)&&n.tagName==='VIDEO')resetFrameEvidence(n,s);
       if(type==='playing'&&n.tagName==='VIDEO')requestFrameEvidence(n,s);
-      if(isNative&&type==='play'){if(!manualAttempt)attempt(surface,n.currentTime);beginSamples();}
-      if(type==='waiting'&&!n.paused&&!n.seeking&&waitingSince===null)waitingSince=ms();
+      if(isNative&&type==='play'){
+        if(!manualAttempt)attempt(surface,n.currentTime);
+        s.nativeRun=run;beginSamples();
+      }
+      if(type==='waiting'&&!n.paused&&!n.seeking&&waitingSince===null){waitingSince=ms();waitingRun=frameAttemptId(s);}
       if(['playing','pause','ended','error','seeking'].includes(type))endWait(type);
-      if(['pause','ended','error'].includes(type))stop();
+      if(['pause','ended','error'].includes(type)){stop();s.nativeOutcome(type==='pause'?'paused':type);}
       if(type==='seeked'&&s.seekAt!=null){note('seek.done',{...base,current:number(n.currentTime),durationMs:ms()-s.seekAt});s.seekAt=null;}
       // Seeks and volume transitions can be scheduled at display frequency.
       // Preserve first evidence + count excess, not a ring of identical events.
@@ -102,7 +145,7 @@ function track(n,role,surface,clientAssetTag,{manualAttempt=false}={}) {
         const key='seen_'+type;if(s[key]!=null&&ms()-s[key]<1000){counts['coalesced.'+type]=(counts['coalesced.'+type]??0)+1;return;}s[key]=ms();
       }
       if(lastType===type&&['canplay','waiting','stalled'].includes(type))return;
-      lastType=type;note('media.'+type,{...base,...state(n),...(type==='error'?{code:n.error?.code??null}:{})});
+      lastType=type;note('media.'+type,{...base,run:frameAttemptId(s),...state(n),...(type==='error'?{code:n.error?.code??null}:{})});
     }),{signal:abort.signal});
   }
   note('element.attach',{...base,kind:n.tagName.toLowerCase()});
@@ -116,7 +159,7 @@ export function watch(n,url,role,surface,options) {
   });return tagged;
 }
 export function unwatch(n) { safe(()=>{const s=nodes.get(n);if(!s)return;
-  s.stop();s.abort.abort();if(s.framePending!=null)n.cancelVideoFrameCallback?.(s.framePending);
+  s.stop();s.endWait?.('released');s.nativeOutcome?.('released');s.abort.abort();if(s.framePending!=null)n.cancelVideoFrameCallback?.(s.framePending);
   note('element.release',{element:s.id,role:s.role});nodes.delete(n);
 });}
 export function seekRequest(n,target,reason) { safe(()=>{
@@ -136,7 +179,16 @@ export function observePromise(n,promise,kind='play') {
 export function watchAudioContext(ctx) {
   safe(()=>{note('audio.context',{state:ctx.state});ctx.addEventListener?.('statechange',()=>note('audio.context',{state:ctx.state}));});
 }
-export function mediaSample(n) {return safe(()=>{const s=nodes.get(n);return s?{element:s.id,role:s.role,clientAssetTag:s.clientAssetTag,...sample(n,s)}:null;})??null;}
+export function mediaSample(n,expectedTime=null,expectedPlaying=null) {
+  return safe(()=>{
+    const s=nodes.get(n);if(!s)return null;
+    const observed=sample(n,s);
+    const drift=expectedPlaying&&!observed.paused&&!observed.seeking&&observed.ready>=1&&
+      Number.isFinite(expectedTime)&&observed.current!=null&&!n.ended?number(observed.current-expectedTime):null;
+    return {element:s.id,role:s.role,clientAssetTag:s.clientAssetTag,...observed,
+      expectedTime:number(expectedTime),expectedPlaying,driftSeconds:drift};
+  })??null;
+}
 export const SAMPLE_LIMIT=CAPTURE_SLOTS;
 let lastSample=-Infinity;
 export function timelineSample(build) {
@@ -155,7 +207,7 @@ if(globalThis.document&&globalThis.window)for(const type of ['visibilitychange',
 export function snapshot() {
   const events=[];for(let i=Math.max(0,written-CAPACITY);i<written;i++)events.push(ring[i%CAPACITY]);
   return {schema:1,pb,startedAt,capturedAt:new Date().toISOString(),browser:major,
-    symptom:symptom?{...symptom}:null,attempts:attempts.map(a=>({...a})),incidents:incidents.slice(),support:{videoQuality:typeof HTMLVideoElement.prototype.getVideoPlaybackQuality==='function',videoFrameCallback:typeof HTMLVideoElement.prototype.requestVideoFrameCallback==='function',longTasks:hasLongTasks},
+    symptom:symptom?{...symptom}:null,attempts:attempts.map(a=>({...a,...(a.mediaOutcomes?{mediaOutcomes:a.mediaOutcomes.map(x=>({...x}))}:{})})),incidents:incidents.slice(),support:{videoQuality:typeof HTMLVideoElement.prototype.getVideoPlaybackQuality==='function',videoFrameCallback:typeof HTMLVideoElement.prototype.requestVideoFrameCallback==='function',longTasks:hasLongTasks},
     ringCapacity:CAPACITY,droppedEvents:Math.max(0,written-CAPACITY),counts:{...counts},longTasks:hasLongTasks?{count:longTaskCount,last:lastLongTask}:null,events};
 }
 async function report() {

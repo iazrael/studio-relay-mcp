@@ -279,6 +279,13 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.ok(measured.some(e=>e.video?.frames>0&&e.video.muted&&e.audio.some(a=>a.role==='voice'&&a.actual.current>0)), '报告区分画面静音与独立配音实际走时');
   assert.ok(measured.some(e=>e.video.clientAssetTag && e.audio[0].actual.clientAssetTag!==e.video.clientAssetTag));
   assert.ok(trace.counts['play.accepted']>0);
+  assert.ok(measured.some(e=>e.video.expectedPlaying&&Number.isFinite(e.video.driftSeconds)
+    &&Math.abs(e.video.current-e.video.expectedTime-e.video.driftSeconds)<=.002),
+    '视频目标时间与实际时间给出有符号漂移');
+  assert.ok(measured.some(e=>e.audio.some(a=>a.role==='voice'&&a.actual.expectedPlaying&&Number.isFinite(a.actual.driftSeconds))),
+    '独立声音轨给出基于源时间的漂移快照');
+  assert.ok(measured.every(e=>e.video.frameDelta===null||e.video.frameDelta>=0));
+
   const captions = await page.locator('.timeline-preview-caption').allTextContents();
   assert.ok(captions.every(text => !text.includes('跨镜字幕')), '第 7 秒后字幕应消失');
 
@@ -298,6 +305,12 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await page.waitForFunction(() => (document.querySelector('.timeline-play')?.textContent ?? '').includes('重播'), null, {timeout: 3000});
   assert.equal(await headOf(page), 15);
   await page.waitForFunction(() => [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].every(m => m.paused), null, {timeout: 3000});
+  const recorded=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  assert.ok(recorded.events.some(e=>e.type==='timeline.sample'&&e.pictureState==='postroll'&&e.video===null),
+    '画面结束后的音轨独走不推断视频卡顿');
+  assert.ok(recorded.events.filter(e=>e.type==='timeline.sample'&&e.pictureState==='hold')
+    .every(e=>e.video.expectedPlaying===false&&e.video.driftSeconds===null),
+    '定格不是应走帧，不能作为真实漂移');
   const ended = await headOf(page);
   await page.waitForTimeout(600);
   assert.equal(await headOf(page), ended, '片尾必须停住，不得循环或续走');
@@ -571,7 +584,8 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   const page=await browser.newPage({viewport:{width:393,height:852}});
   let unblock;
   const hold=new Promise(resolve=>{unblock=resolve;});t.after(unblock);
-  await page.route('**/assets?workspace=science',async route=>{await hold;await route.continue();},{times:1});
+  const assetRead=url=>url.pathname.endsWith('/assets')&&url.searchParams.get('workspace')==='science';
+  await page.route(assetRead,async route=>{await hold;await route.continue();},{times:1});
   await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(issue)+'&workspace=science#timeline');
   await page.locator('#shot-list button').first().waitFor({state:'attached'});await showTimeline(page);
   assert.match(await previewText(page),/正在读取素材/);
@@ -595,12 +609,12 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   assert.equal(await page.locator('.timeline-preview video').evaluate(v=>new URL(v.currentSrc).searchParams.get('workspace')),id);
   const key=Buffer.from(issue+'/制作/assets/voice.wav').toString('base64url');
   await expectPlaying(page,key,'同工作区旁白');
-  await page.route('**/assets?workspace=science',route=>route.fulfill({status:503,json:{error:'素材目录暂不可用'}}));
+  await page.route(assetRead,route=>route.fulfill({status:503,json:{error:'素材目录暂不可用'}}));
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('.timeline-preview-note')?.textContent.includes('素材列表读取失败'));
   assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);
   assert.equal(await play.isDisabled(),true);
-  await page.unroute('**/assets?workspace=science');
+  await page.unroute(assetRead);
   await page.reload();
   await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
   await play.click();

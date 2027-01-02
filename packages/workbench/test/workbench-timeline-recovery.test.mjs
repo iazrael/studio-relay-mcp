@@ -115,7 +115,7 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
   let release; const gate = new Promise(resolve => { release = resolve; }); t.after(() => release());
   let captured = 0; let ready; const both = new Promise(resolve => { ready = resolve; });
   let completed = 0, finish; const finished = new Promise(resolve => { finish = resolve; });
-  for (const path of ['timeline','assets']) await page.route(`**/api/projects/*/${path}`, async route => {
+  for (const path of ['timeline','assets']) await page.route(url=>url.pathname.startsWith('/api/projects/')&&url.pathname.endsWith('/'+path), async route => {
     if (captured < 2 && !route.request().headers()['x-timeline-test']) {
       const response = await route.fetch(); captured++; if (captured === 2) ready();
       await gate; await route.fulfill({response}); completed++; if (completed === 2) finish();
@@ -371,6 +371,27 @@ test('播放诊断：手机实际下载 JSON，独立音轨响应晚到和失败
   assert.ok(data.events.length<=data.ringCapacity);
   assert.doesNotMatch(JSON.stringify(data),/voice\.wav|music\.wav|第12期|旧字幕|\/media\/|workspace=/);
   assert.deepEqual(writes,[]);
+});
+
+test('播放诊断：独立预览的旧媒体释放不会覆盖新一次播放',async t=>{
+  const {page,url}=await fixture(t);await open(page,url);await showTimeline(page);
+  const result=await page.evaluate(async()=>{
+    const d=await import('/playback-diagnostics.mjs');
+    const pathBytes=[...new TextEncoder().encode('第12期-测试/制作/assets/voice.wav')]
+      .map(n=>String.fromCharCode(n)).join('');
+    const encoded='/media/'+btoa(pathBytes).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+    const audio=()=>{const a=document.createElement('audio');a.muted=true;document.body.append(a);a.src=d.watch(a,encoded,'voice','asset');return a;};
+    const first=audio();await first.play();
+    const paused=new Promise(r=>first.addEventListener('pause',r,{once:true}));first.pause();await paused;
+    const second=audio();await second.play();d.unwatch(first);first.remove();
+    const trace=d.snapshot();
+    second.pause();d.unwatch(second);second.remove();
+    return trace.attempts.filter(a=>a.surface==='asset');
+  });
+  assert.equal(result.length,2);
+  assert.equal(result[0].outcome,'paused');
+  assert.equal(result[1].outcome,null);
+  assert.equal(result[1].mediaOutcomes,undefined);
 });
 
 test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨道名同步', async t => {

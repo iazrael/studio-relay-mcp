@@ -45,7 +45,13 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
 
   // ── 时钟与播放控件 ──────────────────────────────────────
   const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
+  let lastReadiness;
+  function readiness(m) {
+    return assetStatus!=='ready'?'assets_'+assetStatus:!(m?.end>0)?'empty':m?.unbound?.length?'unbound':'ready';
+  }
   function paintButton() {
+    const reason=readiness(view),unbound=view?.unbound?.length??0,key=reason+':'+unbound;
+    if(lastReadiness!==key){lastReadiness=key;diag.note('timeline.readiness',{reason,unbound});}
     if (!refs?.playBtn) return;
     const end = view ? view.end : 0;
     refs.playBtn.disabled = assetStatus !== 'ready' || end <= 0 || Boolean(view?.unbound?.length);
@@ -105,7 +111,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   function play() {
     const m = view || model();
-    if (assetStatus !== 'ready' || m.end <= 0 || m.unbound?.length) return;
+    if (assetStatus !== 'ready' || m.end <= 0 || m.unbound?.length) {diag.note('intent.play.denied',{reason:readiness(m),head});return;}
     if (blocked) { blocked = ''; render(); }
     if (head >= m.end - 1e-9) head = 0; // 终点再按一次从零重播
     diag.attempt('timeline',head);diag.resetFrames();
@@ -695,7 +701,7 @@ function createPlayer({onBlocked} = {}) {
   let blocked = false, blockedMsg = '', decodeBroken = false, stalled = false, stallTimer = 0;
   let cur = {seg:null, beyond:false, mode:'original'}; // 最近一帧画面态：供 block 异步落地后立即重绘
   const sound=new Map(),muted={voice:false,bgm:false,sfx:false};
-  let audioContext=null,stallAt=null,expectedPicture='none',lastSegment=null;
+  let audioContext=null,stallAt=null,expectedPicture='none',expectedVideoTime=null,lastSegment=null;
   // A separate slot per authored id is essential: two effects (or two voice
   // clips) may overlap and may even reference the very same source file.
   const activeSound=(m,head)=>['voice','bgm','sfx'].flatMap(role=>(m[role]??[]).filter(s=>s.start<=head&&head<s.end).map(item=>({role,item,id:item.id?'clip:'+item.id:'legacy:'+role})));
@@ -884,11 +890,11 @@ function createPlayer({onBlocked} = {}) {
     expectedPicture=offset>=limit?'hold':'video';
     if (offset >= limit) {
       if (!node.paused) node.pause();
-      const hold = Math.max(0, baseIn+limit*rate - 0.05);
+      const hold = Math.max(0, baseIn+limit*rate - 0.05);expectedVideoTime=hold;
       if (Math.abs(node.currentTime - hold) > 0.05){diag.seekRequest(node,hold,'hold');node.currentTime=hold;}
       return;
     }
-    const target = Math.max(0, baseIn + offset*rate);
+    const target = Math.max(0, baseIn + offset*rate);expectedVideoTime=target;
     if (!playing) {
       if (!node.paused) node.pause();
       if (Math.abs(node.currentTime - target) > 0.05){diag.seekRequest(node,target,'position');node.currentTime=target;}
@@ -1017,17 +1023,18 @@ function createPlayer({onBlocked} = {}) {
     if (playing && (pendingPicture || pendingSound)) stallStart(pendingPicture,pendingSound);
     else stallEnd(playing?'ready':'paused');
     if(lastSegment!==segIndex){diag.note('timeline.segment',{shot:segIndex+1,start:seg?.start??null,end:seg?.end??null,head,mode});lastSegment=segIndex;}
-    expectedPicture=media?.kind==='video'?'loading':media?.kind??'none';
+    expectedPicture=media?.kind==='video'?'loading':media?.kind??'none';expectedVideoTime=null;
     applyPosition(head, playing && !stalled);
     updateAudio(model, head, playing,active);
     if (ticket !== gen) return;
     if(playing)diag.timelineSample(()=>({
       head,shot:segIndex+1,mode,assetStatus,pictureState:decodeBroken?'decode_error':missingSeg?'missing':beyond?'postroll':expectedPicture,
       waiting:stalled,pendingAudio:pendingSound,pendingPicture:Boolean(pendingPicture),maxFrameGapMs:diag.frameGap(),
-      video:media?.kind==='video'?diag.mediaSample(media.el):null,context:audioContext?.state??null,
+      video:media?.kind==='video'?diag.mediaSample(media.el,expectedVideoTime,Boolean(!beyond&&!blocked&&!stalled&&!decodeBroken&&expectedPicture==='video')):null,context:audioContext?.state??null,
       activeSlots:active.length,audio:active.slice(0,diag.SAMPLE_LIMIT).map(({id,role,item})=>{
-        const s=sound.get(id);return {role,bound:Boolean(item.url),graph:s?.gain?'gain':'native',gain:s?.gain?.gain.value??null,
-          target:(item.sourceIn??0)+head-item.start,actual:s?diag.mediaSample(s.el):null};
+        const s=sound.get(id),target=(item.sourceIn??0)+head-item.start;
+        return {role,bound:Boolean(item.url),graph:s?.gain?'gain':'native',gain:s?.gain?.gain.value??null,
+          target,actual:s?diag.mediaSample(s.el,target,Boolean(!blocked&&!stalled&&!s.broken)):null};
       })
     }));
     const activeCaptions = model.captions.filter(c => c.start <= head && head < c.end);
