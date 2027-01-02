@@ -20,13 +20,17 @@ test('渲染历史真实轮询不折叠质检详情、不抢焦点，新任务�
     window.renderPolls=0;
     window.renderRows=[{id:'old',revision:1,preset:'standard',status:'completed',stage:'done',createdAt:new Date().toISOString(),
       result:{width:1080,height:1920,fps:30,frames:30,duration:1,sha256:'a'.repeat(64),report:{reviewFrames:1,loudness:'-24',peak:'-1.5',review:[]}}}];
-    openRenderJobs({list:async()=>{window.renderPolls++;return structuredClone(window.renderRows);}},false);
+    openRenderJobs({list:async()=>{window.renderPolls++;return {jobs:structuredClone(window.renderRows),defaultPreset:'enhanced'};}},false);
   });
   const card=page.locator('article[data-render-id="old"]');
   const detail=card.locator('details'),summary=detail.locator('summary');
   await summary.click();await summary.focus();
+  const preset=page.getByRole('combobox',{name:'输出规格'});
+  assert.equal(await preset.inputValue(),'enhanced','新建工程继承的预设是导出默认项');
+  await preset.selectOption('standard');
   const polls=await page.evaluate(()=>renderPolls);
   await page.waitForFunction(p=>window.renderPolls>p,polls);
+  assert.equal(await preset.inputValue(),'standard','轮询不覆盖用户的临时选择');
   assert.equal(await detail.evaluate(d=>d.open),true);
   assert.equal(await summary.evaluate(s=>document.activeElement===s),true);
   await page.evaluate(()=>window.renderRows.unshift({id:'new',revision:2,preset:'preview',status:'running',stage:'rendering',createdAt:new Date().toISOString()}));
@@ -48,7 +52,7 @@ test('取消渲染进入明确安全选择，焦点不丢失',async t=>{
   await p.goto(origin);
   await p.evaluate(async()=>{
     const {openRenderJobs}=await import('/timeline-editor.mjs');
-    openRenderJobs({list:async()=>[{id:'active',revision:1,preset:'standard',status:'running',stage:'rendering',createdAt:new Date().toISOString()}]},true);
+    openRenderJobs({list:async()=>({jobs:[{id:'active',revision:1,preset:'standard',status:'running',stage:'rendering',createdAt:new Date().toISOString()}]})},true);
   });
   await p.getByRole('button',{name:'取消渲染',exact:true}).click();
   const safe=p.getByRole('button',{name:'继续渲染',exact:true});

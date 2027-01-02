@@ -66,7 +66,7 @@ export function cloudAgent(api, projectPath) {
   };
 }
 
-export function liveSuggestions({loadDraft, projectPath, connect = connectCloudCLI, sendJson}) {
+export function liveSuggestions({loadDraft, workspaceId, projectPath, connect = connectCloudCLI, sendJson}) {
   const projects = new Map();
   async function readShot(projectId, shotId, name = projects.get(projectId)) {
     if (!name) return null;
@@ -91,7 +91,7 @@ export function liveSuggestions({loadDraft, projectPath, connect = connectCloudC
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/api/ai/shot' && req.method === 'GET') {
       const name = url.searchParams.get('project'), id = url.searchParams.get('shot');
-      const alias = hash(name);
+      const alias = hash(workspaceId?[workspaceId,name]:name);
       const shot = await readShot(alias,id,name);
       if (!shot) {
         return sendJson(res,404,{error:'镜头不存在或草稿不可用'});

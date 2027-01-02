@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {PNG} from 'pngjs';
 import {createHash} from 'node:crypto';
 import {execFileSync,spawn,spawnSync} from 'node:child_process';
-import {mkdtemp,mkdir,readdir,readFile,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,readdir,readFile,writeFile,rm,rename} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setTimeout as pause} from 'node:timers/promises';
@@ -39,6 +39,8 @@ test('正式档后台真实逐帧质检、独立输出、重启历史，以及�
   const spec=await first.preflight(id,options);assert.deepEqual([spec.width,spec.height,spec.fps,spec.duration,spec.assets],[1080,1920,30,1,1]);
   const job=await first.start(id,options);
   await assert.rejects(first.start(id,options),e=>e.code==='LOCAL_RENDER_BUSY');
+  const competitor=createRenderJobs({root});t.after(()=>competitor.close());
+  await assert.rejects(competitor.start(id,options),e=>e.code==='LOCAL_RENDER_BUSY');
   const done=await eventually(()=>first.get(id,job.id),j=>['completed','failed'].includes(j.status));
   assert.equal(done.status,'completed',JSON.stringify(done));assert.equal(done.result.frames,30);
   const film=join(root,id,done.result.file);
@@ -75,7 +77,7 @@ test('本机正在编码时只取消该任务，保留无关进程、旧片及�
   const cancelled=await manager.cancel(id,job.id);
   assert.equal(cancelled.status,'cancelled');assert.equal(cancelled.result,undefined);
   assert.equal(sentinel.exitCode,null);
-  assert.deepEqual((await readdir(join(base,'renders'))).filter(n=>!n.startsWith('.jobs.sqlite')),[]);
+  assert.deepEqual((await readdir(join(base,'renders'))).filter(n=>!n.startsWith('.jobs.json')),[]);
   const next=await manager.start(id,options);await manager.close();
   const reopened=createRenderJobs({root});t.after(()=>reopened.close());
   assert.equal((await reopened.get(id,next.id)).status,'interrupted');
@@ -93,12 +95,41 @@ const job=await manager.start(${JSON.stringify(id)},${JSON.stringify(options)});
     child.stdout.once('data',data=>resolve(data.toString().trim()));
     child.once('exit',code=>reject(new Error('子服务退出 '+code)));
   });
-  await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGKILL');});
   const manager=createRenderJobs({root});t.after(()=>manager.close());
-  const journal=join(base,'renders','.jobs.sqlite'),db=await readFile(journal);
+  await assert.rejects(manager.start(id,options),e=>e.code==='LOCAL_RENDER_BUSY');
+  await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGKILL');});
+  const journal=join(base,'renders','.jobs.json'),db=await readFile(journal);
   assert.equal((await manager.get(id,renderId)).status,'interrupted');assert.deepEqual(await readFile(journal),db);
-  const fresh=await manager.start(id,options);
+  const competitor=createRenderJobs({root});t.after(()=>competitor.close());
+  const race=await Promise.allSettled([manager.start(id,options),competitor.start(id,options)]);
+  assert.equal(race.filter(v=>v.status==='fulfilled').length,1);
+  assert.equal(race.find(v=>v.status==='rejected').reason.code,'LOCAL_RENDER_BUSY');
+  const fresh=race.find(v=>v.status==='fulfilled').value;
   const done=await eventually(()=>manager.get(id,fresh.id),j=>['completed','failed'].includes(j.status));
   assert.equal(done.status,'completed',JSON.stringify(done));assert.equal((await manager.list(id)).length,2);
   assert.equal((await manager.get(id,renderId)).status,'interrupted');
+});
+
+test('挂载断开时不新建日志、不丢历史，复联后仅明确启动新任务',{skip,timeout:30000},async t=>{
+  const {root,id,base,options}=await fixture(t);
+  let resume;
+  const manager=createRenderJobs({root,renderTimeline:async(_root,_id,{onStage})=>{
+    await new Promise(resolve=>{resume=resolve;});await onStage('rendering');throw Error('missing drive');
+  }});
+  t.after(()=>manager.close());
+  const job=await manager.start(id,options);
+  const offline=root+'-offline';await rename(root,offline);
+  try{
+    await assert.rejects(manager.list(id),{code:'ENOENT'});
+    resume();await manager.close();
+    assert.equal(manager.busy(id),false);
+  }finally{await rename(offline,root);}
+  const reopened=createRenderJobs({root});t.after(()=>reopened.close());
+  const old=await readFile(join(base,'renders','.jobs.json'));
+  assert.equal((await reopened.get(id,job.id)).status,'interrupted');
+  assert.deepEqual(await readFile(join(base,'renders','.jobs.json')),old);
+  const next=await reopened.start(id,options);
+  await eventually(()=>reopened.get(id,next.id),j=>j.status==='completed'||j.status==='failed');
+  assert.equal((await reopened.get(id,next.id)).status,'completed');
+  assert.equal((await reopened.list(id)).length,2);
 });

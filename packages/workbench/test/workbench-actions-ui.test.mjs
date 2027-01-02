@@ -23,10 +23,12 @@ const PNG_1PX = Buffer.from(
 );
 
 const STATIC_FILES = new Map([
+  ['/workspace-entry.mjs','workspace-entry.mjs'], ['/browser.mjs','browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
+  'workspace-entry.mjs':'text/javascript; charset=utf-8', 'browser.mjs':'text/javascript; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'style.css': 'text/css; charset=utf-8',
@@ -665,8 +667,16 @@ test('工程筛选往返恢复，返回列表后刷新仍在列表', async () =>
   await page.click('#kind-filter [data-kind=image]');
   await page.click('#asset-filter-done');
   await page.waitForFunction(()=>document.querySelectorAll('.card[data-id]').length===1);
-  await page.click('#project-tasks');
-  await page.click('#return-to-project');
+  // A slow module download must not expose the undecorated '/' back link.
+  const slowTasks=async route=>{
+    await new Promise(resolve=>setTimeout(resolve,800));await route.continue();
+  };
+  await page.route('**/tasks.js',slowTasks);
+  try {
+    await page.click('#project-tasks');
+    await page.click('#return-to-project');
+    assert.equal(new URL(page.url()).searchParams.get('project'),id,'返回链接必须保留工程上下文');
+  } finally { await page.unroute('**/tasks.js',slowTasks); }
   await page.waitForSelector('.card[data-id=b]');
   assert.equal(await page.locator('.card[data-id]').count(),1);
   assert.equal(await page.inputValue('#search'),'b.png');

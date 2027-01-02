@@ -164,9 +164,19 @@ async function makeProject(){
   const dialog=page.locator('#timeline-render-jobs[open]');await dialog.waitFor();
   const named=await dialog.getAttribute('aria-label')||await dialog.getAttribute('aria-labelledby');
   check(Boolean(named),'P2','formal dialog has an accessible name');
-  await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await page.keyboard.press('Escape');await page.locator('#timeline-render-jobs').waitFor({state:'detached'});
   const focused=await formal().evaluate(e=>document.activeElement===e);
   check(focused,'P2','keyboard Escape returns focus to formal export entry');
+  // Reflow while the modal owns focus. Native close would target the original,
+  // now disconnected button instead of the current mobile navigation action.
+  const initial=page.viewportSize();
+  await formal().focus();await page.keyboard.press('Enter');await dialog.waitFor();
+  const previous=await formal().elementHandle();
+  await page.setViewportSize(dimensions(1440));
+  await page.waitForFunction(el=>!el.isConnected,previous);await previous.dispose();
+  await page.setViewportSize(initial);
+  await page.keyboard.press('Escape');await page.locator('#timeline-render-jobs').waitFor({state:'detached'});
+  check(await formal().evaluate(e=>document.activeElement===e),'P2','keyboard Escape restores focus after timeline reflow');
  }
 }
 async function rejectPreflight(){

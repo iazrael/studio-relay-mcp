@@ -4,6 +4,9 @@
 // 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
 // projects/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
+import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
+import {safeBytes} from './workbench-generation-ledger.mjs';
 import {createPreviewCache, previewKey} from './workbench-preview.mjs';
 import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
 import { networkInterfaces } from 'node:os';
@@ -27,6 +30,7 @@ import {scanAssets,MEDIA_TYPES,encodeId} from './workbench-asset-index.mjs';
 const ISSUE_RE = /^第(\d+)期-/;
 // 约定静态文件白名单：四批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
+  ['/workspace-entry.mjs','workspace-entry.mjs'],
   ['/browser.mjs', 'browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/ai.html', 'ai.html'], ['/ai.js', 'ai.js'], ['/ai.css', 'ai.css'],
@@ -48,6 +52,7 @@ const STATIC_FILES = new Map([
   ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
 const STATIC_TYPES = {
+  'workspace-entry.mjs':'text/javascript; charset=utf-8',
   'browser.mjs': 'text/javascript; charset=utf-8',
   'ai.html': 'text/html; charset=utf-8',
   'ai.js': 'text/javascript; charset=utf-8',
@@ -235,9 +240,10 @@ async function mediaLinks(ctx, rootReal, projects, request_id) {
 }
 async function collectMediaLinks(ctx, rootReal, projects, request_id, remaining, signal) {
   const bySize=new Map(),links=new Map();
+  const owners=ctx.manifest?await ctx.owners():null;
   for(const project of projects)for(const asset of project.assets){
     if(!bySize.has(asset.bytes))bySize.set(asset.bytes,[]);
-    bySize.get(asset.bytes).push({file:join(rootReal,project.id,asset.path),asset});
+    bySize.get(asset.bytes).push({file:join(rootReal,project.id,asset.path),projectId:project.id,asset});
   }
   const sizes=[...bySize.keys()].filter(n=>Number.isSafeInteger(n)&&n>0&&n<=80*1024*1024);
   for(let i=0;i<sizes.length;i+=128){
@@ -245,7 +251,8 @@ async function collectMediaLinks(ctx, rootReal, projects, request_id, remaining,
     const reply=await ctx.mcp.call('job_media',{...(request_id?{request_id}:{}),sizes:sizes.slice(i,i+128)},{timeout:time,signal});
     for(const x of reply.links){
       if((request_id&&request_id!==x.request_id)||!['reference','result'].includes(x.role)||!bySize.has(x.bytes))continue;
-      for(const {file,asset} of bySize.get(x.bytes)){
+      for(const {file,asset,projectId} of bySize.get(x.bytes)){
+        if(owners&&owners.get(x.request_id)!==projectId)continue;
         if(remaining()<=0||signal.aborted)return new Map();
         try{
           const info=await lstat(file);
@@ -270,7 +277,10 @@ async function taskMedia(ctx,row){
 }
 
 const sendJson = (res, status, body) => {
-  const data = Buffer.from(JSON.stringify(body), 'utf8');
+  const data = Buffer.from(JSON.stringify(body,res.workspaceId?((key,value)=>{
+    if(!['url','mediaUrl'].includes(key)||typeof value!=='string'||!/^\/media\/[A-Za-z0-9_-]+(?:\?|$)/.test(value))return value;
+    const url=new URL(value,'http://localhost');url.searchParams.set('workspace',res.workspaceId);return url.pathname+url.search;
+  }):undefined), 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(data.length),
@@ -529,6 +539,10 @@ async function publicRenderJob(root,projectId,job) {
   }
   return out;
 }
+async function projectPreset(root,id){
+  let data;try{data=JSON.parse(await safeBytes(join(root,id,'制作'),'project.json',8*1024*1024));}catch{}
+  return data?.exportPreset==='enhanced'?'enhanced':'standard';
+}
 async function handleRenders(req,res,ctx,segments) {
   res.setHeader('Cache-Control','no-store');
   const preflight=segments.length===5&&segments[4]==='preflight';
@@ -549,7 +563,7 @@ async function handleRenders(req,res,ctx,segments) {
     body=await readActionJson(req,res);
     if(body===undefined)return;
     if(cancel ? !exactFields(body,['confirmed'])||body.confirmed!==true :
-      !exactFields(body,['baseRevision','preset'])||!positiveRevision(body.baseRevision)||!['preview','standard'].includes(body.preset)) return sendError(res,400,'导出操作参数无效。');
+      !exactFields(body,['baseRevision','preset'])||!positiveRevision(body.baseRevision)||!['preview','standard','enhanced'].includes(body.preset)) return sendError(res,400,'导出操作参数无效。');
   }
   const project=await knownProjectFor(res,ctx,segments[2]);
   if(!project)return;
@@ -558,7 +572,7 @@ async function handleRenders(req,res,ctx,segments) {
   if(req.method==='GET'){
     try{
       const manager=await getRenderManager(ctx);
-      if(collection)return sendJson(res,200,{jobs:await Promise.all((await manager.list(projectId)).map(job=>publicRenderJob(root,projectId,job)))});
+      if(collection)return sendJson(res,200,{...(ctx.manifest?{defaultPreset:await projectPreset(root,projectId)}:{}),jobs:await Promise.all((await manager.list(projectId)).map(job=>publicRenderJob(root,projectId,job)))});
       const job=await manager.get(projectId,id.value);
       return job?sendJson(res,200,await publicRenderJob(root,projectId,job)):sendError(res,404,'导出任务不存在。');
     }catch(err){return renderError(res,err);}
@@ -713,7 +727,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   const {createProject,importAsset,ProjectRequestError}=await import('./workbench-projects.mjs');
   if(ctx.closing)return sendError(res,503,'服务正在关闭，请稍后重试。');
   try{
-    if(!upload)return sendJson(res,201,await createProject(req,root));
+    if(!upload)return sendJson(res,201,await createProject(req,root,ctx.manifest));
     const result=await importAsset(req,root,projectId,url.searchParams.get('name'));
     const id=encodeId(projectId+'/'+result.path);
     if(!(await resolveMediaFile(root,decodeAssetId(id)))?.size)throw new Error('invalid uploaded asset');
@@ -724,7 +738,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -737,6 +751,7 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote) {
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
   }
+  if(registry&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workspace-registry" content="v1">'));
   if (remote && name.endsWith('.html')) {
     data = Buffer.from(data.toString().replace('<head>', '<head><meta name="light-preview" content="enabled">'));
   }
@@ -765,6 +780,25 @@ async function handle(req, res, ctx) {
   const segments = pathname.split('/').filter(part => part.length > 0);
   const isHead = req.method === 'HEAD';
 
+
+  if(ctx.registry && pathname==='/api/workspaces'){
+    res.setHeader('Cache-Control','no-store');
+    if(req.method==='GET')return sendJson(res,200,await ctx.registry.list(ctx.writeEnabled));
+    if(req.method!=='POST')return methodError(res,'GET, POST');
+    if(!validActionHeaders(req,res))return;
+    if(!ctx.writeEnabled)return sendError(res,403,'工作台处于只读模式。');
+    const data=await readActionJson(req,res);if(data===undefined)return;
+    return sendJson(res,201,{workspace:await ctx.registry.create(data)});
+  }
+  if(ctx.registry&&['api','media'].includes(segments[0])){
+    const selected=url.searchParams.getAll('workspace');
+    if(selected.length!==1)return sendError(res,400,'请选择一个工作区。');
+    const entry=await ctx.registry.get(selected[0]);ctx=ctx.scope(entry);res.workspaceId=entry.manifest.id;
+    // Keep pre-existing strict route-specific query allowlists (filename, revision, etc).
+    url.searchParams.delete('workspace');
+  }
+
+  ctx=ctx.fixture??ctx;
   if (segments[0] === 'api' && segments[1] === 'ai' && (ctx.aiDemo || ctx.liveAI)) {
     res.setHeader('Cache-Control', 'no-store');
     return (ctx.aiDemo ?? ctx.liveAI)(req, res);
@@ -781,6 +815,7 @@ async function handle(req, res, ctx) {
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action','confirmed','fingerprint'].includes(k)) ||
           !names.includes(body.action) || body.confirmed !== true ||
           (body.fingerprint !== undefined && (body.action !== 'studio_reconcile' || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.fingerprint)))) return sendError(res, 400, '操作参数无效。');
+      if(ctx.manifest&&!(await ctx.owners()).get(id.value))return sendError(res,404,'任务不属于此工作区。');
       if (ctx.busy.has(id.value)) return sendError(res, 409, '该任务正在处理，请稍后刷新。');
       ctx.busy.add(id.value);
       try {
@@ -830,13 +865,23 @@ async function handle(req, res, ctx) {
         'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' });
       ctx.eventStreams.add(res);
       res.write(': connected\n\n');
-      let version,reading=false;
+      let version,lastRevision,lastCheck=0,reading=false;
       const tick=async()=>{
         if(reading||res.destroyed||res.writableEnded)return;
         reading=true;
         try{
           let next;
-          try{next=(await ctx.mcp.call('job_revision',{})).revision;}catch{next=null;}
+          try{
+            const revision=(await ctx.mcp.call('job_revision',{})).revision;
+            if(!ctx.manifest)next=revision;
+            else if(version!=null&&revision===lastRevision&&performance.now()-lastCheck<15_000)next=version;
+            else {
+              // A change in another workspace must not invalidate this view.
+              const {tasks}=await scopedList(ctx.mcp,await ctx.owners(),{limit:Number.MAX_SAFE_INTEGER});
+              lastRevision=revision;lastCheck=performance.now();
+              next=createHash('sha256').update(JSON.stringify(tasks)).digest('hex');
+            }
+          }catch{next=null;}
           if(!res.destroyed&&!res.writableEnded)res.write(next===version?': keepalive\n\n':'data: invalidate\n\n');
           version=next;
         }finally{reading=false;}
@@ -849,7 +894,7 @@ async function handle(req, res, ctx) {
     if (segments.length === 2 && segments[1] === 'projects') {
       const rootReal = await openRoot(ctx.root);
       return sendJson(res, 200, {
-        projects: (await listProjects(rootReal)).map(({ id }) => ({ id, name: id })), writable:ctx.draft.writeEnabled,
+        projects: await Promise.all((await listProjects(rootReal)).map(async ({ id }) => ({ id, name: id,...(ctx.manifest?{exportPreset:await projectPreset(rootReal,id)}:{}) }))), writable:ctx.draft.writeEnabled,
       });
     }
     if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'assets') {
@@ -871,23 +916,27 @@ async function handle(req, res, ctx) {
         if(value)args[k]=value;
       }
       for(const k of ['offset','limit']){const n=Number(q.get(k));if(Number.isSafeInteger(n)&&n>0)args[k]=k==='limit'?Math.min(n,2000):n;}
-      const r=await ctx.mcp.call('job_list',args);
+      const r=ctx.manifest?await scopedList(ctx.mcp,await ctx.owners(),args):await ctx.mcp.call('job_list',args);
       return sendJson(res,200,{...r,tasks:r.tasks.map(taskListItem)});
     }
     if(segments.length===3&&segments[1]==='tasks'){
       const id=decodeSegment(segments[2]);
       if(!id.ok||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value))return sendError(res,400,'任务编号无效。');
+      const owners=ctx.manifest?await ctx.owners():null;
+      if(owners&&!owners.get(id.value))return sendError(res,404,'任务不属于此工作区。');
       const {job,meta}=await ctx.mcp.call('job_detail',{request_id:id.value});
       if(!job||job.id!==id.value)return sendError(res,404,'任务编号不存在。');
       const task=publicTask(job);
+      if(owners&&task.blockingRequestIds)task.blockingRequestIds=task.blockingRequestIds.filter(other=>owners.get(other));
       if(ctx.busy.has(id.value))task.actions=[];
       task.media=await taskMedia(ctx,job);
-      return sendJson(res,200,{task,meta});
+      return sendJson(res,200,{task,meta:owners?publicMeta(meta):meta});
     }
     if(segments.length===2&&segments[1]==='slots'){
       const [{tabs,legacy},{meta}]=await Promise.all([ctx.mcp.call('browser_tabs',{}),ctx.mcp.call('job_revision',{})]);
-      const slots=tabs.map(({request_id,state,...v})=>({...v,jobId:request_id,jobState:state??null}));
-      return sendJson(res,200,{slots,legacy,meta});
+      const owners=ctx.manifest?await ctx.owners():null;
+      const slots=tabs.filter(t=>!owners||owners.get(t.request_id)).map(({request_id,state,...v})=>({...v,jobId:request_id,jobState:state??null}));
+      return sendJson(res,200,{slots,legacy:legacy.filter(t=>!owners||owners.get(t.request_id)),meta:owners?publicMeta(meta):meta});
     }
     return sendError(res, 404, '未知路径。');
   }
@@ -899,7 +948,7 @@ async function handle(req, res, ctx) {
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI, remote);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry);
 }
 
 export function createWorkbench(options = {}) {
@@ -915,6 +964,7 @@ export function createWorkbench(options = {}) {
     const accepted=handle(req, res, ctx).catch(err => {
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
       // 任务库缺失或被占用按 503 说明原因，不掩盖。
+      if(err instanceof WorkspaceError)return sendError(res,err.status,err.message);
       if (err instanceof DriveOfflineError || err instanceof McpOffline || err.code === 'EIO' || err.code === 'EBUSY') {
         return sendError(res, 503, err.message);
       }
@@ -928,24 +978,48 @@ export function createWorkbench(options = {}) {
   };
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
-  const ctx = {
-    root, webDir, aiDemo: options.aiDemo, mcp:options.mcp??createMcpClient(), digests: new Map(), busy: new Set(), eventStreams: new Set(),
-    draft: createDraftStore({projectsRoot: root, writeEnabled}),
-    renderTimeline: options.renderTimeline, exports: new Map(), requests:new Set(), renderJobs:options.renderJobs,
-    closing: false, previews:createPreviewCache(),
-    lanAddress: options.lanAddress,
-  };
-  if (options.cloudCLI && !ctx.aiDemo) {
-    ctx.liveAI = liveSuggestions({
-      projectPath: REPO_ROOT, sendJson, connect: options.cloudCLI.connect,
-      async loadDraft(projectId) {
-        if (!projectId || !ISSUE_RE.test(projectId)) return null;
-        const rootReal = await openRoot(root);
-        const knownProject = (await listProjects(rootReal)).some(project => project.id === projectId);
-        const out = await handleStoryboardDraft({method:'GET'}, ctx.draft, rootReal, {projectId, knownProject});
-        return out.body;
-      },
-    });
+  const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
+    requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
+  const contexts=new Map();
+  function scoped(entry){
+    const {root,manifest}=entry;
+    const key=JSON.stringify([manifest?.id,root]);
+    if(contexts.has(key)){const c=contexts.get(key);c.manifest=manifest;return c;}
+    const c=Object.assign(Object.create(ctx),{root,manifest,aiDemo:options.aiDemo,digests:new Map(),busy:new Set(),
+      draft:createDraftStore({projectsRoot:root,writeEnabled}),renderTimeline:options.renderTimeline,exports:new Map(),
+      renderJobs:options.renderJobs,previews:createPreviewCache()});
+    contexts.set(key,c);
+    c.owners=async()=>{
+      const rootReal=await openRoot(root);const mine=await projectOwners(rootReal,await listProjects(rootReal));
+      if(mine.size){
+        // Historical standalone ledgers may have been copied to another workspace.
+        // Shared ids have no unique owner; neither side may display or recover them.
+        for(const w of await ctx.registry.available()){
+          if(w.manifest.id===c.manifest.id)continue;
+          const other=w.root;
+          for(const id of (await projectOwners(other,await listProjects(other))).keys())mine.delete(id);
+        }
+      }
+      return mine;
+    };
+    if (options.cloudCLI && !c.aiDemo) {
+      c.liveAI = liveSuggestions({
+        workspaceId:manifest?.id, projectPath: REPO_ROOT, sendJson, connect: options.cloudCLI.connect,
+        async loadDraft(projectId) {
+          if (!projectId || !ISSUE_RE.test(projectId)) return null;
+          const rootReal = await openRoot(root);
+          const knownProject = (await listProjects(rootReal)).some(project => project.id === projectId);
+          const out = await handleStoryboardDraft({method:'GET'}, c.draft, rootReal, {projectId, knownProject});
+          return out.body;
+        },
+      });
+    }
+    return c;
+  }
+  if(options.singleRootFixture)ctx.fixture=scoped({root});
+  else{
+    ctx.registry=createWorkspaceRegistry({projectsRoot:root,workspacesRoot:options.workspacesRoot??process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT});
+    ctx.scope=scoped;
   }
   let closing = null;
   return {
@@ -993,16 +1067,15 @@ export function createWorkbench(options = {}) {
         // Mark closing before stopping admission, then wait all handlers (including disconnected clients)
         // so no render start/import/generation can race manager shutdown or release draft ownership.
         await Promise.allSettled(ctx.requests);
-        await ctx.renderJobs?.close();
-        await ctx.previews.close();
+        for(const c of contexts.values()){await c.renderJobs?.close();await c.previews.close();}
         await ctx.mcp.close?.();
-        await ctx.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
+        for(const c of contexts.values())await c.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
-        await Promise.allSettled(ctx.exports.values());
+        for(const c of contexts.values())await Promise.allSettled(c.exports.values());
         if (ctx.tailnet?.listening) await new Promise(done => ctx.tailnet.close(done));
         if (lan?.listening) await new Promise(done => lan.close(() => done()));
         await new Promise(done => server.close(() => done()));
-        await Promise.resolve(ctx.draft.releaseAll())
+        for(const c of contexts.values())await Promise.resolve(c.draft.releaseAll())
           .catch(err => console.error('释放草稿写锁失败：', err.name));
       })();
       return closing;

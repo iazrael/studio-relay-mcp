@@ -1,4 +1,4 @@
-import {uid, copyText} from './browser.mjs';
+import {workspaceFetch, uid, copyText} from './browser.mjs';
 // 分镜建议面板。真实模式由工作台服务端配置，演示页复用同一套校验。
 // 三条建议带差异展示。「带入编辑区」是显式操作：先重核建议仍 ready（服务端按磁盘最新
 // 镜头重算版本，变化/加锁即 stale），再核对选中镜头、锁与表单脏输入，最后经分镜编辑器
@@ -16,7 +16,7 @@ class HttpError extends Error {
   constructor(status, reason) { super(reason); this.status = status; this.reason = reason; }
 }
 async function api(path, body) {
-  const response = await fetch('/api/ai/' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const response = await workspaceFetch('/api/ai/' + path, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   if (!response.ok) {
     let reason = '';
     try { reason = (await response.json()).error || ''; } catch { /* 状态码仍是明确拒绝 */ }

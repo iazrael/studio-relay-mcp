@@ -44,6 +44,8 @@
 
 两服务分别运行：MCP 默认监听 `127.0.0.1:6889/mcp`，工作台默认 `127.0.0.1:6888`。工作台只用 MCP 协议请求上游生成；MCP 不导入工作台。MCP 停止时仍可浏览、编辑本地工程。不要再使用旧 stdio 或组合启动入口。PM2 可统一管理两个独立进程：`pm2 startOrReload ecosystem.config.cjs --update-env`。从旧版升级时须先停止旧 stdio 实例并重新加载 PM2 配置，更新客户端 URL 与令牌，详见[升级步骤](docs/configuration.md#从早期版本升级)。
 
+一个视频主题对应一个文件工作区；已有科普工程可在原路径登记，无需搬动各期。见[工作区规范与转换指南](docs/规范/工作区.md)。
+
 分别运行 `npm test -w @studio-relay/mcp` 和 `npm test -w @studio-relay/workbench`；跨进程验收用 `npm run test:integration`。详见[测试分层](docs/规范/测试分层.md)和[拆包设计](docs/设计/制作工作台与MCP分包.md)。
 
 ## 快速开始：先生成一句语音

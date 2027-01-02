@@ -126,6 +126,9 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
   if (Array.isArray(production)) records = production;
   else if (object(production)) {
     if (Array.isArray(production.videos)) records = production.videos;
+    // Native production plans have optional videos; a newly initialized episode
+    // with no steps yet is a healthy empty project, not a malformed video list.
+    else if(production.videos===undefined&&typeof production.episode==='string'&&Array.isArray(production.steps))records=[];
     else warnings.push('production.videos 缺失或形态不明');
   } else if (production !== undefined && production !== null) warnings.push('production 形态不明，已忽略');
   if (records) {

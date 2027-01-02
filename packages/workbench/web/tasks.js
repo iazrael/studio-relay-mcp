@@ -1,3 +1,4 @@
+import {workspaceUrl,workspaceFetch,previewUrl} from './browser.mjs';
 /* 制作工作台 · 任务中心（第二批）
    数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
    以及下半部分的 GET /api/events（SSE 失效通知）、task.actions、task.media、POST /api/tasks/:id/actions。
@@ -79,7 +80,7 @@ const mqDesktop = matchMedia('(min-width: 1120px)');
 async function fetchJson(url, signal) {
   let res;
   try {
-    res = await fetch(url, { signal });
+    res = await workspaceFetch(url, { signal });
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     throw new Error('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。');
@@ -96,7 +97,7 @@ async function fetchJson(url, signal) {
 async function postAction(id, payload) {
   let res;
   try {
-    res = await fetch(`/api/tasks/${encodeURIComponent(id)}/actions`, {
+    res = await workspaceFetch(`/api/tasks/${encodeURIComponent(id)}/actions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -860,7 +861,7 @@ function buildMediaItem(item) {
   li.append(head);
   const body = el('div', 'media-item__body');
   const light = document.querySelector('meta[name="light-preview"]') && ['image','video'].includes(item.kind);
-  const source = light ? item.url + '?preview=proxy' : item.url;
+  const source = light ? previewUrl(item.url) : workspaceUrl(item.url);
   if (item.kind === 'image') {
     const zoom = el('button', 'media-item__zoom');
     zoom.type = 'button';
@@ -882,19 +883,19 @@ function buildMediaItem(item) {
     body.append(video);
   } else if (item.kind === 'audio') {
     const audio = el('audio');
-    audio.src = item.url;
+    audio.src = workspaceUrl(item.url);
     audio.controls = true;
     body.append(audio);
   } else {
     const link = el('a', 'media-item__file', item.name ?? '打开文件');
-    link.href = item.url;
+    link.href = workspaceUrl(item.url);
     body.append(link);
   }
   watchMediaError(body, item);
   li.append(body);
   if (light) {
     const link = el('a', 'btn compact-action', '查看原画');
-    link.href = item.url;
+    link.href = workspaceUrl(item.url);
     link.target = '_blank';
     link.rel = 'noopener';
     li.append(link);
@@ -917,7 +918,7 @@ const mediaLightbox = $('#media-lightbox');
 function openMediaLightbox(item) {
   $('#media-lightbox-title').textContent = item.name ?? '图片';
   const img = $('#media-lightbox-img');
-  img.src = item.url;
+  img.src = workspaceUrl(item.url);
   img.alt = item.name ?? '';
   mediaLightbox.showModal();
 }
@@ -1197,7 +1198,7 @@ function refreshAfterInvalidate() {
 
 function connectEvents() {
   if (typeof EventSource === 'undefined') { sseStatus = 'unsupported'; renderSseStatus(); return; }
-  sse = new EventSource('/api/events');
+  sse = new EventSource(workspaceUrl('/api/events'));
   sse.onopen = () => {
     const reconnected = sseStatus === 'down';
     sseStatus = 'up';
@@ -1272,7 +1273,7 @@ syncNativeTaskShell();
 const fromProject = new URLSearchParams(location.search).get('project');
 if (fromProject) {
   const back = $('#return-to-project');
-  back.href = `/?project=${encodeURIComponent(fromProject)}`;
+  back.href = workspaceUrl(`/?project=${encodeURIComponent(fromProject)}`);
   back.querySelector('span').textContent = '返回项目';
   back.setAttribute('aria-label','返回项目');
   const originLabel=$('#task-origin');originLabel.textContent=`来自 ${fromProject}`;originLabel.title=originLabel.textContent;

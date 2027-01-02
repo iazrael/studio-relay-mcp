@@ -959,3 +959,33 @@ button.modal-close:not(:disabled):hover::after,button.modal-close:not(:disabled)
 button.modal-close:focus-visible{outline:2px solid var(--accent);outline-offset:0}
 button.modal-close:disabled{opacity:.45;cursor:not-allowed}
 @media(forced-colors:active){button.modal-close{color:ButtonText}button.modal-close::after{background:none}button.modal-close::before{forced-color-adjust:none;background:ButtonText}}
+
+/* The workspace selector replaces the title; it never adds another toolbar. */
+.workspace-switch{display:inline-flex;align-items:center;gap:6px;max-width:min(36vw,18rem);height:44px;min-width:44px;padding:0 4px;border:0;background:transparent;color:var(--text);font:inherit;cursor:pointer}
+.workspace-switch span,.workspace-choice span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-switch small{color:var(--accent)}
+/* Include standalone/mock pages. Visibility gates input but preserves the
+   dimensions needed by initial layout; the landing gate owns the whole page. */
+html:has(script[data-page]):not([data-workspace-ready]) body>:not(.workspace-gate,.workspace-dialog),
+html:has(script[data-page]):not([data-workspace-ready]) body>:not(.workspace-gate,.workspace-dialog) *{visibility:hidden!important}
+html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,.workspace-dialog){display:none!important}
+.workspace-gate{min-height:70dvh;display:grid;place-items:center;padding:16px}
+.workspace-gate section,.workspace-dialog{background:var(--surface);color:var(--text);border:1px solid var(--hairline);border-radius:12px;padding:20px;width:min(360px,100%);box-sizing:border-box}
+.workspace-gate h1,.workspace-dialog h2{margin:0;font-size:18px}
+.workspace-gate p,.workspace-list p,.workspace-form p{color:var(--text-2);font-size:14px}
+.workspace-gate button{margin:4px 6px 0 0}
+.workspace-dialog{width:min(368px,calc(100vw - 24px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
+.workspace-dialog::backdrop{background:#14263d69}
+.workspace-dialog header,.workspace-choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.workspace-list{margin:8px 0 12px}
+.workspace-choice{width:100%;height:44px;padding:0 12px;border:0;border-bottom:1px solid var(--hairline);background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.workspace-choice[aria-current]{background:var(--accent-fill);color:var(--accent)}
+.workspace-choice:disabled{color:var(--text-3);cursor:default}
+.workspace-form:not([hidden]){display:grid;gap:8px}
+.workspace-form label{display:grid;gap:4px;font-size:13px}
+.workspace-form input{min-height:44px;width:100%;font-size:16px}
+.workspace-form p{margin:0;color:var(--danger)}
+
+.workspace-defaults summary{min-height:44px;align-content:center;cursor:pointer;color:var(--text-2);font-size:13px}
+.workspace-defaults[open] label{margin-bottom:8px}
+.workspace-defaults select{min-height:44px;font:inherit}

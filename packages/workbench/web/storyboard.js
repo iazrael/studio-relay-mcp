@@ -1,7 +1,7 @@
+import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
-import {uid,lightPreview,previewUrl} from './browser.mjs';
 import {createShotGeneration} from './storyboard-generation.js';
 // 分镜页（第四批 4B1 原型 + 4C1 正式接线）。两种模式由 URL 决定：
 // - 模拟模式（不带 ?project=）：数据全部来自本文件内存样例，不请求任何接口、不读写
@@ -108,7 +108,7 @@ class ApiError extends Error {
 // 同源 JSON 请求：非 2xx 一律抛 ApiError（错误体是服务端中文说明，直接展示给用户）。
 async function api(url, options) {
   let res;
-  try { res = await fetch(url, options); }
+  try { res = await workspaceFetch(url, options); }
   catch (err) {
     if (err.name === 'AbortError') throw err;
     throw new ApiError('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。', 0, null);
@@ -164,7 +164,7 @@ if (MODE === 'sim') {
     },onRenderJobs:{
       preflight:preset=>renderAction('renders/preflight',preset),
       start:preset=>renderAction('renders',preset),
-      list:async()=>{const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders`);return out.jobs;},
+      list:async()=>{const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders`);return out;},
       get:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}`),
       cancel:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}/cancel`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})})
     },select: async key => { await selectShot(key); return state.selectedKey === key; }});
@@ -374,7 +374,7 @@ function shotThumbReal(shot) {
   }
   if (asset.kind === 'video') {
     const video = document.createElement('video');
-    video.src = `${asset.url}#t=0.1`;
+    video.src = workspaceUrl(`${asset.url}#t=0.1`);
     video.muted = true;
     video.playsInline = true;
     video.preload = 'metadata';
@@ -454,7 +454,6 @@ function applyDraftResponse(body) {
 }
 
 function applyModeChrome() {
-  $('back-to-library').href = `/index.html?project=${encodeURIComponent(PROJECT_ID)}`;
   $('sim-block').hidden = true;
   $('memory-note').textContent = '保存只更新本期 workbench-draft.json 草稿，原稿与媒体不变。';
   $('top-note').textContent = state.writable.enabled ? '草稿写入已开启' : '只读浏览 · 写入未开启或不可用';
@@ -477,6 +476,10 @@ function hideLoadError() {
 }
 
 async function initReal() {
+  // Both the loading header and the error state must return to this project,
+  // even when the draft response is slow or unavailable.
+  const library=workspaceUrl(`/index.html?project=${encodeURIComponent(PROJECT_ID)}`);
+  $('back-to-library').href=library;$('load-back').href=library;
   hideLoadError();
   announce('正在载入分镜…');
   let body;
@@ -1505,7 +1508,7 @@ function renderMediaReal(shot, media) {
   const glyph = el('div', 'sb-media__glyph');
   glyph.append(icon('#i-audio'), el('span', undefined, asset.name));
   const audio = document.createElement('audio');
-  audio.src = asset.url;
+  audio.src = workspaceUrl(asset.url);
   audio.controls = true;
   audio.preload = 'metadata';
   audio.addEventListener('error', () => mediaDecodeFail(media));
@@ -1656,7 +1659,7 @@ function reviewContext(){
 }
 function refreshProductionPanels(){
   if(MODE!=='real'||!state.session)return;
-  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,fetchImpl:workspaceFetch,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
     if(progressDialog.open)progressDialog.close();
     const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
     if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));

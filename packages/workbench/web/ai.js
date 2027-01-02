@@ -1,9 +1,9 @@
-import {uid} from './browser.mjs';
+import {workspaceUrl, workspaceFetch, uid} from './browser.mjs';
 const $ = selector => document.querySelector(selector);
 document.querySelectorAll('button.btn, a.btn').forEach(element => element.classList.add('ui-press'));
 const status = $('#status'), cards = $('#suggestions');
 const project=new URLSearchParams(location.search).get('project');
-$('#return-library').href=project?'/?project='+encodeURIComponent(project):'/';
+$('#return-library').href=workspaceUrl(project?'/?project='+encodeURIComponent(project):'/');
 let shot, caps, job, timer, busy = false, preparedIntent, locked = false;
 let revision = 0, preference = null, uncertain = false, needsShot = false;
 const states = { pending:'等待派发', running:'模拟处理中', ready:'三条建议已就绪', rejected:'已拒绝整组建议', cancelled:'已确认中止', stale:'镜头已变化，建议已过期', paused_quota:'额度暂停，禁止继续派发', needs_review:'状态未确认，请人工核对原单', waiting_approval:'工具请求已暂停', failed:'建议校验失败' };
@@ -11,7 +11,7 @@ class HttpError extends Error {
   constructor(status, reason) { super(reason); this.status = status; this.reason = reason; }
 }
 async function api(path, body) {
-  const response = await fetch('/api/ai/' + path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  const response = await workspaceFetch('/api/ai/' + path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   if (!response.ok) {
     let reason = '';
     try { reason = (await response.json()).error || ''; } catch { /* 状态码仍是明确拒绝 */ }

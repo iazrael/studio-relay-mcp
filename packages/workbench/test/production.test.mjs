@@ -1,8 +1,10 @@
 import test from 'node:test';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import { mkdtempSync,rmSync,writeFileSync,mkdirSync,readFileSync,readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join,dirname } from 'node:path';
 import {fixtureCall} from './production-fixture.mjs';
 import {mockMcp,makeRecord} from './mcp-fixture.mjs';
 import { createHash } from 'node:crypto';
@@ -192,6 +194,10 @@ test('ledger 只读汇总本期原号，按工具对账并保留服务端脱敏�
   const text=await ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},wire.call.bind(wire));
   assert.match(text,/共 3 个原号/);
   assert.doesNotMatch(text,/ep04-/);
+  const exact=await ledger({episode:'ep03',steps:[{tool:'draw',shot:'cast',role:'card',args:{prompt:'host'}}]},
+    (name,args)=>{assert.equal(name,'job_detail');return wire.call(name,args);},new Set(['ep03-tts-voice-a01','ep03-draw-unsubmitted']));
+  assert.match(exact,/共 1 个原号/);
+  assert.doesNotMatch(exact,/ep03-draw-/);
   assert.match(text,new RegExp(`${local.replaceAll('.','\\.')} \\| 33\\.0 \\|`));
   assert.match(text,/\.studio\/debug\/shot\.png\\\|x 换行/);
   assert.match(text,/\| draw \| 1 \| 1 \| 0 \| 1 \| 0 \| 33\.0 \|/);
@@ -514,5 +520,18 @@ for(const failStatus of ['blocked','uncertain','paused']) test(`--continuous 被
       return makeFail(args.request_id);
     },false,false);
     assert.deepEqual(ncCalls,[['draw','ep10-draw-A-a01']]);
+  }
+});
+
+
+test('注册区的制作 CLI 在连接 MCP 前拒绝无归属的旧号和其他主题的命名空间',t=>{
+  const root=dirname(fixture(t).file),work=join(root,'第03期-示例','制作'),file=join(work,'production.json');
+  mkdirSync(work,{recursive:true});
+  writeFileSync(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'travel',name:'旅行'}));
+  const cli=fileURLToPath(new URL('../tools/production.mjs',import.meta.url));
+  for(const [episode,message] of [['ep03',/本期旧任务凭证|本期原号凭证/],['science_ep03',/应为 travel_ep03/]]){
+    writeFileSync(file,JSON.stringify({episode,steps:[{tool:'draw',shot:'A',role:'scene',args:{prompt:'景色'}}]}));
+    const run=spawnSync(process.execPath,[cli,'run',file],{encoding:'utf8',env:{...process.env,STUDIO_MCP_URL:'inaccessible'}});
+    assert.notEqual(run.status,0);assert.match(run.stderr,message);
   }
 });

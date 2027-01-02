@@ -2,8 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import { batch,batchOptions } from './flow-batch.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { existsSync, mkdtempSync, rmSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -352,18 +352,22 @@ const LEDGER_STATES={complete:'成功',uncertain:'未确认',submitted:'已点�
 const LEDGER_SUBMITTED=['complete','uncertain','submitted','download_queued','download_held'];
 const seconds=ms=>ms===undefined?'':(ms/1000).toFixed(1);
 
-export async function ledger(input,call) {
+export async function ledger(input,call,ownedIds) {
   const {episode}=manifest.parse(input),prefix=episode+'-';
   const rows=[],seen=new Set();
-  for(let offset=0;;) {
+  const add=async id=>{
+    if(!id.startsWith(prefix)||seen.has(id)) return;
+    seen.add(id);
+    const {job}=await call('job_detail',{request_id:id});
+    if(!job && ownedIds) return; // persisted intent without a remote task
+    if(job?.id!==id) throw new Error('驱动台账已变化，请重新查询。');
+    rows.push(job);
+  };
+  if(ownedIds) {
+    for(const id of ownedIds) await add(id);
+  } else for(let offset=0;;) {
     const page=await call('job_list',{q:prefix,limit:100,offset});
-    for(const item of page.tasks) {
-      if(!item.id.startsWith(prefix) || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const {job}=await call('job_detail',{request_id:item.id});
-      if(job?.id!==item.id) throw new Error('驱动台账已变化，请重新查询。');
-      rows.push(job);
-    }
+    for(const item of page.tasks) await add(item.id);
     offset+=page.tasks.length;
     if(!page.tasks.length || offset>=page.total) break;
   }
@@ -390,14 +394,63 @@ export async function ledger(input,call) {
   return out.join('\n');
 }
 
+// Registered workspaces share one MCP service, so their *new* task IDs must not collide.
+// For an old plan only IDs with local intent receipts may be recovered; never discover ownership by remote prefix.
+function workspaceScope(plan,dir,mode) {
+  const episodeDir=dirname(dir),root=dirname(episodeDir),manifestFile=join(root,'workspace.json');
+  const file=lstatSync(manifestFile,{throwIfNoEntry:false});
+  if(!file) return;
+  if(basename(dir)!=='制作' || !file.isFile() ||
+     realpathSync(dir)!==join(realpathSync(root),basename(episodeDir),'制作')) throw Error('工作区制作清单路径无效');
+  const ws=read(manifestFile),number=/^第([0-9]{2,})期-/.exec(basename(episodeDir))?.[1];
+  if(ws?.schemaVersion!==1 || typeof ws.id!=='string' || !/^[a-z][a-z0-9_]{0,19}$/.test(ws.id||'') || !number)
+    throw Error('工作区或期目录无效');
+  if(readdirSync(root,{withFileTypes:true}).filter(p=>p.isDirectory() && Number(/^第([0-9]+)期-/.exec(p.name)?.[1])===Number(number)).length!==1)
+    throw Error('工作区有相同期号，请先核对目录');
+  const expected=ws.id+'_ep'+number;
+  const scoped=new RegExp('^'+expected+'(?:r[0-9]+)?$').test(plan.episode);
+  if(scoped && mode!=='ledger') return;
+  if(!scoped && !new RegExp('^ep'+number+'(?:r[0-9]+)?$').test(plan.episode)) throw Error('本期任务编号应为 '+expected);
+  const {steps,videos}=compile(plan,false),ids=new Set();
+  function receipted(folder,id) {
+    const file=join(dir,folder,id+'.json');
+    if(!existsSync(file) || realpathSync(file)!==join(realpathSync(dir),folder,id+'.json')) return false;
+    const receipt=read(file);
+    if((folder==='jobs' ? receipt.args?.request_id : receipt.request_id)!==id) return false;
+    ids.add(id);return true;
+  }
+  if(mode==='ledger'){
+    // Include old attempts no longer in the current plan, but never enumerate the shared MCP by prefix.
+    for(const folder of ['jobs','jobs/studio']){
+      const path=join(dir,folder);
+      if(!existsSync(path) || realpathSync(path)!==join(realpathSync(dir),folder)) continue;
+      for(const file of readdirSync(path,{withFileTypes:true})){
+        if(!file.isFile() || !file.name.startsWith(plan.episode+'-') || !file.name.endsWith('.json')) continue;
+        receipted(folder,file.name.slice(0,-5));
+      }
+    }
+    return ids;
+  }
+  for(const step of steps){
+    if(!receipted('jobs/studio',step.request_id) && mode!=='status')
+      throw Error('旧任务缺少本期原号凭证，新任务须使用 '+expected);
+  }
+  for(const id of videos?.map(v=>v.video_id) ?? steps.map(s=>s.video_id).filter(Boolean)){
+    if(!receipted('jobs',id) && (mode==='video' || mode==='sync'))
+      throw Error('旧视频缺少本期原号凭证，新任务须使用 '+expected);
+  }
+  if(!ids.size) throw Error('无本期旧任务凭证，新任务须使用 '+expected);
+  return ids;
+}
+
 export async function main() {
   const {positionals:[mode,path],batchSize,cooldownMs,continuous}=batchOptions(2);
   if(mode!=='video' && (batchSize!==undefined || cooldownMs!==undefined)) throw new Error('--batch-size 和 --cooldown-ms 仅适用于 video。');
   if(continuous && !['run','resume'].includes(mode)) throw new Error('--continuous 仅适用于 run 和 resume。');
   const client=createMcpClient();
   try {
-    const plan=read(path),dir=dirname(resolve(path)),call=productionWire(client,dir);
-    if(mode==='ledger') { console.log(await ledger(plan,call)); return; }
+    const plan=read(path),dir=dirname(resolve(path)),owned=workspaceScope(plan,dir,mode),call=productionWire(client,dir);
+    if(mode==='ledger') { console.log(await ledger(plan,call,owned)); return; }
     if(mode==='sync') {
       console.log(await syncVideoIds(plan,dir,call));
     } else {

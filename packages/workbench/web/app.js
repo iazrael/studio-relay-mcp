@@ -1,3 +1,4 @@
+import {workspaceUrl,workspaceFetch,workspaceId,previewUrl} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
    核心约束：切换项目不显示旧请求的结果（序号守卫 + abort）；
@@ -7,7 +8,7 @@
 'use strict';
 
 const lightPreview = !!document.querySelector('meta[name="light-preview"]');
-const previewUrl = (url, mode = 'proxy') => lightPreview ? url + '?preview=' + mode : url;
+
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -77,7 +78,7 @@ const versionLabel = (version) => (version === SOURCE_VERSION ? SOURCE_LABEL : v
 async function fetchJson(url, signal) {
   let res;
   try {
-    res = await fetch(url, { signal });
+    res = await workspaceFetch(url, { signal });
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     throw new Error('无法连接工作台服务，请确认 node tools/workbench.mjs 正在运行。');
@@ -378,7 +379,7 @@ function buildCard(asset) {
     thumb.append(img);
   } else if (asset.kind === 'video') {
     const video = el('video');
-    video.src = `${asset.url}#t=0.1`;
+    video.src = workspaceUrl(`${asset.url}#t=0.1`);
     video.muted = true;
     video.playsInline = true;
     video.preload = 'metadata';
@@ -486,7 +487,7 @@ async function loadAssets(projectId, restored = null) {
   }
 }
 
-function contextKey(id) { return 'workbench:assets:' + id; }
+function contextKey(id) { return 'workbench:assets:' + (workspaceId ? workspaceId+':' : '') + id; }
 function saveLibraryContext() {
   if (!state.projectId || (mqNarrow.matches && body.dataset.view !== 'assets') || state.assetsStatus !== 'ready') return;
   try {
@@ -518,6 +519,7 @@ function selectProject(id, { initial = false, deepLink = false } = {}) {
   if (!project) return;
   saveLibraryContext();
   state.projectId = id;
+  if (workspaceId) try { sessionStorage.setItem('workbench:last-project:'+workspaceId,id); } catch {}
   $('#import-assets').hidden = !state.writable;
   $('#import-status').hidden = true;
   $('#import-status').textContent = '';
@@ -550,20 +552,20 @@ function selectProject(id, { initial = false, deepLink = false } = {}) {
 function updateStoryboardLink() {
   const link = $('#storyboard-link');
   if (!link) return;
-  const ai = document.documentElement.hasAttribute('data-cloudcli') && document.querySelector('a[href="/ai.html"], #live-ai-link');
+  const ai = document.documentElement.hasAttribute('data-cloudcli') && document.querySelector('#project-ai-link, #live-ai-link');
   if (ai) {
     ai.id = 'live-ai-link';
     ai.hidden = !state.projectId;
-    ai.href = `/storyboard.html?project=${encodeURIComponent(state.projectId)}#suggestions`;
+    ai.href = workspaceUrl(`/storyboard.html?project=${encodeURIComponent(state.projectId)}#suggestions`);
   }
   const demo = $('#project-ai-link');
-  if (demo) demo.href = state.projectId && (!mqNarrow.matches || body.dataset.view === 'assets') ? '/ai.html?project='+encodeURIComponent(state.projectId) : '/ai.html';
+  if (demo) demo.href = workspaceUrl(state.projectId && (!mqNarrow.matches || body.dataset.view === 'assets') ? '/ai.html?project='+encodeURIComponent(state.projectId) : '/ai.html');
   if (!state.projectId) { link.hidden = true; return; }
   link.hidden = false;
   const q = `?project=${encodeURIComponent(state.projectId)}`;
-  link.href = `/storyboard.html${q}`;
-  $('#project-edit').href = `/storyboard.html${q}#timeline`;
-  $('#project-tasks').href = !mqNarrow.matches || body.dataset.view === 'assets' ? `/tasks.html${q}` : '/tasks.html';
+  link.href = workspaceUrl(`/storyboard.html${q}`);
+  $('#project-edit').href = workspaceUrl(`/storyboard.html${q}#timeline`);
+  $('#project-tasks').href = workspaceUrl(!mqNarrow.matches || body.dataset.view === 'assets' ? `/tasks.html${q}` : '/tasks.html');
 }
 
 function isOutput(asset) {
@@ -667,7 +669,7 @@ function renderPreview() {
         const actions = scroll.querySelector('.preview__actions') ?? bar.querySelector('.preview__actions');
         if (actions) actions.hidden = false;
         media.onloadedmetadata = time ? () => { media.currentTime = time; } : null;
-        media.src = original ? asset.url : previewUrl(asset.url);
+        media.src = workspaceUrl(original ? asset.url : previewUrl(asset.url));
         toggle.textContent = original ? '切回轻量预览' : '查看原画';
       };
       scroll.append(toggle);
@@ -695,7 +697,7 @@ function renderPreview() {
       const tasks = el('dd', 'asset-tasks');
       for (const id of asset.taskIds) {
         const link = el('a', 'asset-task-link ui-press', id);
-        link.href = `/tasks.html?task=${encodeURIComponent(id)}&project=${encodeURIComponent(state.projectId)}`;
+        link.href = workspaceUrl(`/tasks.html?task=${encodeURIComponent(id)}&project=${encodeURIComponent(state.projectId)}`);
         link.title = `在任务中心查看任务 ${id}`;
         tasks.append(link);
       }
@@ -734,7 +736,7 @@ function buildMediaStage(asset) {
     const glyph = el('div', 'media-stage__audio-glyph');
     glyph.append(icon('audio'), el('span', null, asset.name));
     const audio = el('audio');
-    audio.src = asset.url;
+    audio.src = workspaceUrl(asset.url);
     audio.controls = true;
     audio.addEventListener('loadedmetadata', () => {
       if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
@@ -841,7 +843,7 @@ const lightbox = $('#lightbox');
 function openLightbox(asset) {
   $('#lightbox-title').textContent = asset.name;
   const img = $('#lightbox-img');
-  img.src = asset.url;
+  img.src = workspaceUrl(asset.url);
   img.alt = asset.name;
   lightbox.showModal();
 }
@@ -935,14 +937,15 @@ $('#stage').addEventListener('keydown', (e) => {
 /* ── 返回与全局键盘 ───────────────────────────────────── */
 
 function returnToProjects() {
+  if (workspaceId) try { sessionStorage.removeItem('workbench:last-project:'+workspaceId); } catch {}
   saveLibraryContext();
   body.dataset.view = 'projects';
   const url = new URL(location.href);
   url.searchParams.delete('project');
   url.searchParams.delete('view');
   history.replaceState(null, '', url);
-  $('#project-tasks').href='/tasks.html';
-  if ($('#project-ai-link')) $('#project-ai-link').href='/ai.html';
+  $('#project-tasks').href=workspaceUrl('/tasks.html');
+  if ($('#project-ai-link')) $('#project-ai-link').href=workspaceUrl('/ai.html');
 }
 $('#back-to-projects').addEventListener('click', returnToProjects);
 document.addEventListener('keydown', (e) => {
@@ -1043,7 +1046,7 @@ createForm.addEventListener('submit',async e=>{
   btn.disabled=true;$('#cancel-create').disabled=true;
   $('#create-status').textContent='正在创建…';
   try {
-    const res=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:$('#project-number').valueAsNumber,name:$('#project-name').value.trim()})});
+    const res=await workspaceFetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({number:$('#project-number').valueAsNumber,name:$('#project-name').value.trim()})});
     const data=await res.json();if(!res.ok)throw Error(data.error||'创建失败');
     state.projects=[data,...state.projects];selectProject(data.id);createDialog.close();announce('项目已创建');
   }catch(err){$('#create-status').textContent=err.message;}
@@ -1063,7 +1066,7 @@ $('#asset-files').onchange=async e=>{
       report(`导入 ${success+errors.length+1}/${files.length}：${file.name}`);
       try {
         if(file.size>100*1024*1024)throw Error('超过 100 MiB');
-        const res=await fetch(`/api/projects/${encodeURIComponent(id)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
+        const res=await workspaceFetch(`/api/projects/${encodeURIComponent(id)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
         const data=await res.json();if(!res.ok)throw Error(data.error||'导入失败');
         success++;
       }catch(err){errors.push(`${file.name}：${err.message}`);}
@@ -1073,6 +1076,9 @@ $('#asset-files').onchange=async e=>{
   }finally{importing=false;$('#import-assets').disabled=false;}
 };
 
+window.addEventListener('beforeunload', event=>{
+  if (importing || (createDialog.open && $('#project-name').value.trim())) { event.preventDefault(); event.returnValue=''; }
+});
 renderProjectsSkeleton();
 renderGrid();
 renderPreview();

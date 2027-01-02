@@ -119,8 +119,11 @@ test('作者轨是草稿绝对时间；独立素材 ID、字幕整轨替换、�
 
 integrationTest('真实保存与解码：字幕切点/样式、同源多轨增益和渐变、撤换审计、资产边界', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
   const {createWorkbench}=await import('../server/workbench.mjs');
+  const {offlineMcp}=await import('./mcp-fixture.mjs');
   const root=await mkdtemp(join(tmpdir(),'wb-authored-')),id='第1期-多轨',base=join(root,id,'制作');
   t.after(()=>rm(root,{recursive:true,force:true}));
+  await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'science',name:'科普'}));
+  await writeFile(join(root,'AGENTS.md'),'# 制作工作区\n');
   await mkdir(join(base,'assets'),{recursive:true});
   await writeFile(join(base,'assets/plain.png'),art([24,26,30]));
   const source=JSON.stringify({shots:[{id:'shotA',start:0,end:3,source:'assets/plain.png'}],captions:[{start:0,end:3,text:'LEGACY'}]});
@@ -130,13 +133,14 @@ integrationTest('真实保存与解码：字幕切点/样式、同源多轨增�
   execFileSync(ff,['-v','error','-f','lavfi','-i','sine=f=500:r=48000:d=1','-f','lavfi','-i','sine=f=1000:r=48000:d=1','-filter_complex','[0:a][1:a]concat=n=2:v=0:a=1',tone]);
   const prev=process.env.STUDIO_WORKBENCH_WRITE;
   let app;
-  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0});}
+  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0,mcp:offlineMcp});}
   finally{if(prev===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prev;}
   await app.start();t.after(()=>app.close());
   const origin='http://127.0.0.1:'+app.server.address().port,api=origin+'/api/projects/'+encodeURIComponent(id);
-  const req=(path,method,body)=>fetch(api+path,{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const snapshot=await(await fetch(api+'/storyboard-draft')).json();
-  const {assets}=await(await fetch(api+'/assets')).json();const assetId=assets.find(a=>a.kind==='audio').id;
+  const scoped=path=>api+path+'?workspace=science';
+  const req=(path,method,body)=>fetch(scoped(path),{method,headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const snapshot=await(await fetch(scoped('/storyboard-draft'))).json();
+  const {assets}=await(await fetch(scoped('/assets'))).json();const assetId=assets.find(a=>a.kind==='audio').id;
   const clips=[
     {id:'v',role:'voice',assetId,start:.2,sourceIn:0,sourceOut:1,gainDb:0,fadeIn:.3,fadeOut:.3},
     {id:'b',role:'bgm',assetId,start:.7,sourceIn:1,sourceOut:2,gainDb:-6,fadeIn:0,fadeOut:0},
@@ -150,7 +154,7 @@ integrationTest('真实保存与解码：字幕切点/样式、同源多轨增�
   assert.equal((await put(badClip({assetId:Buffer.from('第2期-其他/制作/assets/tone.wav').toString('base64url')}))).status,400);
   assert.equal((await put(badClip({sourceOut:2.1}))).status,400);
   const saved=await put(doc);assert.equal(saved.status,200,await saved.text());
-  const reload=await (await fetch(api+'/storyboard-draft')).json();assert.deepEqual(reload.draft.timeline,doc.timeline);
+  const reload=await (await fetch(scoped('/storyboard-draft'))).json();assert.deepEqual(reload.draft.timeline,doc.timeline);
   assert.equal((await put(doc)).status,409);
   const r=await req('/export','POST',{baseRevision:1});const res=await r.json();assert.equal(r.status,200,JSON.stringify(res));
   const result=res.result??res,file=join(root,id,result.file),dir=join(root,id,result.directory);

@@ -5,7 +5,9 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 
 # 竖屏视频导演
 
-纯前期策划、写稿与剧本审阅使用 [video-planner](../video-planner/SKILL.md)。执行 StudioRelay 命令时，在仓库根目录运行，先读 [制作手册](../../../docs/需求/视频制作.md) 获取工程字段、参数和恢复入口。工具在 tools/。缺少工具时说明哪些制作或验收步骤未运行。整期重做时先将旧工程移入 `归档/`，保留用户原件。
+先确认本次操作的工作区（下文 `$ws` 为该目录的绝对路径）。读取其 `workspace.json` 与 `AGENTS.md`，按入口链接读取工程/创作规范；只使用本区素材和本期记录。多个工作区时先确定主题，不以仓库路径或上次使用的科普区代替。
+
+纯前期策划、写稿与剧本审阅使用 [video-planner](../video-planner/SKILL.md)。执行 StudioRelay 命令时，在仓库根目录运行，先读 [制作手册](../../../docs/需求/视频制作.md) 获取工程字段、参数和恢复入口。本地制作 CLI 在 `packages/workbench/tools/`。缺少工具时说明哪些制作或验收步骤未运行。整期重做时先将旧工程移入 `归档/`，保留用户原件。
 
 ## 判断入口
 
@@ -18,7 +20,7 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 
 ## 接收策划
 
-开工读 `策划/策划案.md` 和所引分稿，历史项目兼容期根 `策划稿.md`。两个入口并存先明确版本。按[工程规范的交接规则](../../../projects/工程规范.md#策划与制作交接)核对策划与现有成片的关系。仅获策划授权时停在文本交付。
+开工读 `策划/策划案.md` 和所引分稿，历史项目兼容期根 `策划稿.md`。两个入口并存先明确版本。按工作区 `AGENTS.md` 引用的工程规范的交接规则核对策划与现有成片的关系。仅获策划授权时停在文本交付。
 
 按资产号取 `策划/提示词/` 对应的提交正文，核对本机已校准字段、参考素材和实测配音时长。不要提交导演说明或把复用、后期镜头重复下单。配置映射与逐次快照按工程规范执行，保留补拍前的输入及最终采用原号。若改变表达目标或事实口径，先交回策划复核。
 
@@ -65,7 +67,7 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 
 ## 系列制作与发布
 
-完整制作先读[系列制作规范](references/series.md)与[项目目录与工程规范](../../../projects/工程规范.md)，建项目时运行 `python3 -B packages/workbench/tools/release.py init "$ep"`。执行中只在 `制作/制作记录.md` 手写决策、异常原号、证据和恢复验证；逐单的请求、状态、耗时和用量由 `node packages/workbench/tools/production.mjs ledger` 从驱动台账生成到 `制作/任务台账.md`，不手抄。收尾按[发布与验收](references/release.md)通过 `stage` 同步无水印母版，交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、`制作/制作记录.md`、`复盘分析.md` 和 `发布/验收/交付清单.json`，并通过 `release.py doctor "$ep" --stage ready`。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。问题记录写进 `复盘分析.md`，不另建文件。
+完整制作先读[系列制作规范](references/series.md)与工作区 `AGENTS.md` 引用的项目目录与工程规范，建项目时运行 `python3 -B packages/workbench/tools/release.py init "$ep"`。执行中只在 `制作/制作记录.md` 手写决策、异常原号、证据和恢复验证；逐单的请求、状态、耗时和用量由 `node packages/workbench/tools/production.mjs ledger` 从驱动台账生成到 `制作/任务台账.md`，不手抄。收尾按[发布与验收](references/release.md)通过 `stage` 同步无水印母版，交付封面（含横屏封面平台时单出 16:9 横屏封面与 4:3 裁切检查）、视频介绍、审查图、`制作/制作记录.md`、`复盘分析.md` 和 `发布/验收/交付清单.json`，并通过 `release.py doctor "$ep" --stage ready`。缺项时不能宣布整期完成。仅改标题、字幕、混音或局部镜头时复用其他已验收素材。封面与介绍可独立制作。问题记录写进 `复盘分析.md`，不另建文件。
 
 所有生成工具（含 discuss、draw、tts、lyria 和 Flow）共用以下恢复规则。
 
@@ -85,7 +87,7 @@ description: 制作和审阅竖屏短片。支持 StudioRelay 的 Google Flow、
 
 保留无水印母版。已配置发布平台时，先用 `release.py stage "$ep" "$ep/制作/renders/final-N"` 把定稿 `film.mp4/.ass/.srt` 同步到 `$ep/发布/母版/`，再从 `$ep/发布/母版/film.mp4` 导出全部平台的预览和正式 MP4，按实际水印去重。预览通过后复用原种子，缺正式文件或验收未通过时停止交付。使用带 libass 的 FFmpeg，同级 `film.ass` 用于按最靠上的字幕位置留出移动空间，缺少定位时默认在 y=400–1360 区间移动。检查预览中的字幕和画面文字。
 
-本机共用 `projects/watermarks.json`（不入 Git，示例模板见 [projects/watermarks.example.json](../../../projects/watermarks.example.json)），也可用 `--config` 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 `logo_position` 选择 `top-right`（默认）、`top-left`、`bottom-right` 或 `bottom-left`。未设 logo 时使用 `name` 作为固定文字。`id` 单独填写平台 ID，保留 `@` 等需要展示的前缀，单层不透明度设为 0 可关闭该层。
+水印读本区 `workspace.json.watermarkConfig` 指向的文件，也可用 `--config` 指定文件。各平台可共用透明 PNG 品牌图，logo 路径相对配置文件，显示宽度为画面的 30%。各平台可用 `logo_position` 选择 `top-right`（默认）、`top-left`、`bottom-right` 或 `bottom-left`。未设 logo 时使用 `name` 作为固定文字。`id` 单独填写平台 ID，保留 `@` 等需要展示的前缀，单层不透明度设为 0 可关闭该层。
 
 ```sh
 python3 -B packages/workbench/tools/videokit.py watermark "$ep/发布/母版/film.mp4" "$ep/发布/平台版/preview" --all --preview

@@ -14,7 +14,10 @@ import tempfile
 import unicodedata
 
 
-WATERMARK_CONFIG = Path(os.environ.get('STUDIO_WORKBENCH_PROJECTS_ROOT', str(Path(__file__).resolve().parents[3] / 'projects'))).resolve() / 'watermarks.json'
+if __package__:
+    from .workspace import episode_workspace, watermark_config
+else:
+    from workspace import episode_workspace, watermark_config
 FULL = Path('/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg')
 FF = os.getenv('FFMPEG', str(FULL) if FULL.exists() else 'ffmpeg')
 PRESETS = {'preview': (720, 24), 'standard': (1080, 30), 'enhanced': (1080, 60)}
@@ -523,6 +526,8 @@ def _still_filter(in_idx, width, height, frames, fps, z0, z1):
 
 def render(file, out, preset, interpolate, asset_root=None):
     p = json.loads(file.read_text(encoding='utf8'))
+    preset = preset or p.get('exportPreset', 'standard')
+    require(preset in PRESETS, '未知导出规格')
     directory = asset_root.resolve(strict=True) if asset_root else file.resolve().parent
     def asset(name):
         path = (directory/name).resolve(strict=True)
@@ -881,6 +886,8 @@ def moving_watermark(label, opacity, bottom, duration, seed):
 
 def watermark_plan(args):
     source = args.path.resolve()
+    episode, _ = episode_workspace(args.path)
+    local_root = episode.parent.resolve() if episode and args.config.resolve().is_relative_to(episode.parent.resolve()) else None
     info = probe(source)
     require(info['video'] and info['width']*16 == info['height']*9, '需要 9:16 竖屏母版')
     profiles = json.loads(args.config.read_text(encoding='utf8'))
@@ -916,6 +923,7 @@ def watermark_plan(args):
         if brand and 'logo' in p:
             require(isinstance(p['logo'], str), 'logo 需为 PNG 路径')
             logo = (args.config.parent/p['logo']).resolve()
+            require(not local_root or logo.is_relative_to(local_root), '水印品牌图超出本工作区')
             require(logo.is_file() and logo.suffix.lower() == '.png', f'需要 PNG 品牌图 {logo}')
         require(brand or moving, '至少启用一层水印')
         require(not moving or bottom >= 480, '字幕位置过高，移动区域不足')
@@ -1065,6 +1073,15 @@ def watermark(args):
     save(out/'watermarks.json', receipt)
 
 
+def empty_project(path, style=None):
+    _, ws = episode_workspace(path)
+    defaults = ws.get('defaults', {}) if ws else {}
+    style = style or defaults.get('style', 'science')
+    preset = defaults.get('exportPreset', 'standard')
+    require(style in STYLES and preset in ('standard', 'enhanced'), '工作区默认风格或导出规格无效')
+    return dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES[style], **({'exportPreset': preset} if ws else {}))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest='command', required=True)
@@ -1078,7 +1095,7 @@ def main():
         if name == 'init':
             sub.add_argument('--style', choices=STYLES)
         if name == 'render':
-            sub.add_argument('--preset', choices=PRESETS, default='standard')
+            sub.add_argument('--preset', choices=PRESETS)
             sub.add_argument('--asset-root', type=Path, help='只从此目录读取已保存快照中的相对素材路径')
             sub.add_argument('--interpolate', action='store_true')
         if name == 'align':
@@ -1088,7 +1105,7 @@ def main():
     sub = commands.add_parser('watermark')
     sub.add_argument('path', type=Path)
     sub.add_argument('output', type=Path, nargs='?')
-    sub.add_argument('--config', type=Path, default=WATERMARK_CONFIG)
+    sub.add_argument('--config', type=Path, help='覆盖本期工作区的水印配置')
     sub.add_argument('--seed', type=int, help='复用输出目录 seed.txt 或 seed-<platform>.txt 中的随机种子')
     sub.add_argument('--preview', action='store_true')
     sub.add_argument('--merge', action='store_true', help='向已有平台版目录增量追加单个新平台')
@@ -1097,11 +1114,15 @@ def main():
     platforms.add_argument('--all', action='store_true')
     args = cli.parse_args()
     if args.command == 'watermark':
+        args.config = args.config or watermark_config(args.path)
+        if args.config is None:
+            cli.error('本期工作区未配置水印，请指定 --config')
         return watermark(args)
     if args.command == 'init':
+        project = empty_project(args.path, args.style)
         args.path.mkdir(parents=True)
         (args.path/'assets').mkdir()
-        save(args.path/'project.json', dict(shots=[], captions=[], overlays=[], keywords=[], **STYLES.get(args.style, DEFAULT_STYLE)))
+        save(args.path/'project.json', project)
     elif args.command == 'probe':
         info = probe(args.path)
         if args.target_seconds is not None:

@@ -1,5 +1,8 @@
 from argparse import Namespace
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +16,45 @@ class DeliveryTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_workspace_cli_and_watermarks_follow_episode_not_server_root(self):
+        tool = Path(videokit.__file__).parent
+        science, travel = self.root/'science', self.root/'travel'
+        ep = travel/'第01期-京都'
+        for ws in (science, travel):
+            ws.mkdir()
+            (ws/'AGENTS.md').write_text('从本区开始')
+            (ws/'workspace.json').write_text(json.dumps(dict(schemaVersion=1, id=ws.name, name=ws.name,
+                defaults=dict(style=ws.name, exportPreset='enhanced'), watermarkConfig='profiles.json')))
+            (ws/'profiles.json').write_text(json.dumps({ws.name:dict(name=ws.name, id='@ID')}))
+        env = dict(os.environ, STUDIO_WORKBENCH_PROJECTS_ROOT=str(science))
+        def cli(script, *args, check=True):
+            return subprocess.run([sys.executable, '-B', str(tool/script), *map(str, args)], env=env,
+                cwd=science, capture_output=True, text=True, check=check)
+        cli('release.py','init',ep)
+        plan = ep/'制作/production.json'
+        self.assertEqual(json.loads(plan.read_text())['episode'], 'travel_ep01')
+        project = json.loads((ep/'制作/project.json').read_text())
+        self.assertEqual((project['size'], project['exportPreset']), (72, 'enhanced'))
+        plan.write_text('{"episode":"ep01","steps":[]}')
+        cli('release.py','init',ep)
+        self.assertEqual(json.loads(plan.read_text())['episode'], 'ep01')  # preserve historic IDs
+        self.assertNotEqual(cli('release.py','init',travel/'第01期-奈良',check=False).returncode,0)
+        film = ep/'制作'/'film.mp4'
+        videokit.run(videokit.FF, '-v', 'error', '-f', 'lavfi', '-i', 'color=s=180x320:d=1',
+                     '-f', 'lavfi', '-i', 'sine=duration=1', '-c:v', 'libx264', '-c:a', 'aac', film)
+        preview, videos = ep/'发布'/'preview', ep/'发布'/'videos'
+        cli('videokit.py','watermark',film,preview,'--all','--seed','4','--preview')
+        cli('videokit.py','watermark',film,videos,'--all','--seed','4')
+        ack = release.check_watermarks(film,preview,videos,None,base=ep)
+        self.assertEqual(set(ack['platforms']), {'travel'})
+        (travel/'workspace.json').write_text('{"schemaVersion":1,"id":"travel","name":"旅行"}')
+        self.assertIn('未配置水印', cli('videokit.py','watermark',film,ep/'absent','--all',check=False).stderr)
+        cli('videokit.py','watermark',film,ep/'override','--all','--preview','--config',travel/'profiles.json')
+        self.assertTrue((ep/'override/travel.jpg').is_file())
+        (travel/'profiles.json').write_text(json.dumps(dict(travel=dict(logo='../science/logo.png',id='@ID'))))
+        refused = cli('videokit.py','watermark',film,ep/'wrong-logo','--all','--config',travel/'profiles.json',check=False)
+        self.assertIn('品牌图超出本工作区',refused.stderr)
 
     def test_caption_width(self):
         text = '英国医生就在临床上发现了一个诡异现象'
