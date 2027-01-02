@@ -289,13 +289,6 @@ export function Projects() {
   const route = (p: string | null, r = "/", hash = "") =>
     scope.url(projectPath(p, r, hash));
   const goProject = (id: string | null) => navigate(route(id));
-  const current = all.find((a) => a.id === context.selected);
-  useMobilePane(
-    "preview",
-    !!current,
-    () => update({ selected: "" }),
-    ".spa-topbar,.projects,.library",
-  );
   const filtered = all.filter(
     (a) =>
       (context.view === "outputs" ? output(a) : true) &&
@@ -303,6 +296,18 @@ export function Projects() {
       (context.version === "all" || version(a.path) === context.version) &&
       (!context.q || a.path.toLowerCase().includes(context.q.toLowerCase())),
   );
+  const current = filtered.find((a) => a.id === context.selected);
+  useMobilePane(
+    "preview",
+    !!current,
+    () => update({ selected: "" }),
+    ".spa-topbar,.projects,.library",
+  );
+  useEffect(() => {
+    if (assetQuery.isSuccess && context.selected && !current) {
+      update({ selected: "" });
+    }
+  }, [assetQuery.isSuccess, context.selected, current]);
   const versions = [...new Set(all.map((a) => version(a.path)))];
   const file = useRef<HTMLInputElement>(null);
   useGuard(() => (pendingWrite.current ? "正在导入或创建，请等待操作结束。" : null));
@@ -402,6 +407,7 @@ export function Projects() {
                 )}
                 <input
                   ref={file}
+                  id="asset-files"
                   type="file"
                   multiple
                   hidden
@@ -430,6 +436,7 @@ export function Projects() {
                         );
                         setImportStatus("已导入 " + f.name);
                       }
+                      setImportStatus("已导入 " + files.length + " 个素材");
                       await qc.invalidateQueries({
                         queryKey: [scope.id, "assets", project],
                       });

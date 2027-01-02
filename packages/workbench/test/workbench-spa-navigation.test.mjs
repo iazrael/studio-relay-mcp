@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {basename} from 'node:path';
 import {startNextStepsFixture} from './independent/next-steps-fixture.mjs';
 
 test('built SPA retains one document and project across real links, back and forward', {timeout:90000}, async t=>{
@@ -56,5 +57,16 @@ test('new project opens without a document reload after successful write',async 
   const created=await response;assert.equal(created.status(),201);
   await page.locator('#current-project').filter({hasText:'第99期-导航验证'}).waitFor({timeout:5000});
   assert.equal(new URL(page.url()).searchParams.get('project'),'第99期-导航验证');
+  assert.equal(docs.length,1);
+  await page.locator('#asset-files').setInputFiles([f.media.red,f.media.blue]);
+  await page.getByRole('status').filter({hasText:'已导入 2 个素材'}).waitFor();
+  await page.locator('.card').filter({hasText:basename(f.media.red)}).waitFor();
+  await page.locator('.card').filter({hasText:basename(f.media.blue)}).waitFor();
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('.card').filter({hasText:basename(f.media.red)}).click();
+  await page.locator('.preview__title').filter({hasText:basename(f.media.red)}).waitFor();
+  await page.locator('#kind-filter').getByRole('button',{name:'音频',exact:true}).click();
+  await page.locator('.preview__title').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#preview video').count(),0);
   assert.equal(docs.length,1);
 });
