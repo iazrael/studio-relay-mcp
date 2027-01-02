@@ -128,7 +128,7 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
   await page.locator('#reread').waitFor({state:'visible'}); await page.locator('#reread').click(); await page.locator('#discard-confirm').click();
   await showTimeline(page); await page.locator('.timeline-captions .timeline-clip').getByText('重读字幕',{exact:true}).waitFor();
   release(); await finished;
-  await page.waitForFunction(() => ['timeline','assets'].every(suffix => performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('/' + suffix)).length >= 2));
+  await page.waitForFunction(() => ['timeline','assets'].every(suffix => performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname.endsWith('/' + suffix)).length >= 2));
   assert.equal(await page.locator('.timeline-captions .timeline-clip').textContent(),'重读字幕');
   assert.equal(await page.locator('.timeline-voice .timeline-clip').count(),0);
   assert.equal(await page.locator('.timeline-bgm .timeline-clip').count(),0);
