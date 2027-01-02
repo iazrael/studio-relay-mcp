@@ -360,6 +360,13 @@ test('播放诊断：手机实际下载 JSON，独立音轨响应晚到和失败
   await settings.locator('.timeline-settings-toggle').click();
   const report=settings.locator('.playback-report');await report.locator('summary').click();
   await report.getByLabel('问题现象（可选）').selectOption('audio_late');
+  const summary=report.locator('.playback-summary');
+  assert.ok(await summary.isVisible());
+  const bounds=await summary.boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=393);
+  assert.match(await summary.innerText(),/起播耗时[\s\S]*累计缓冲[\s\S]*视频丢帧/);
+  assert.match(await summary.innerText(),/诊断编号\s+[0-9a-f]{8}/);
+  if(process.env.PREVIEW_REPORT_SCREENSHOT)await page.screenshot({path:process.env.PREVIEW_REPORT_SCREENSHOT});
+
   assert.equal(diagnosticReads,0,'正常播放和打开面板不发诊断请求');
   const dl=page.waitForEvent('download');await report.getByRole('button',{name:'下载诊断'}).click();
   const data=JSON.parse(await readFile(await (await dl).path(),'utf8'));
