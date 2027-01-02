@@ -566,7 +566,18 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(issue)+'&workspace=science#timeline');
   await page.locator('#shot-list button').first().waitFor({state:'attached'});await showTimeline(page);
   assert.match(await previewText(page),/正在读取素材/);
-  assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);unblock();
+  assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);
+  const play=page.locator('.timeline-play');
+  // Guard even a dispatched click (which bypasses disabled) and the Space shortcut.
+  await play.dispatchEvent('click');
+  await page.waitForTimeout(300);
+  assert.equal(await headOf(page),0);
+  await page.locator('.timeline-ruler').focus();
+  await page.keyboard.press('Space');
+  await page.waitForTimeout(300);
+  assert.equal(await headOf(page),0);
+  assert.equal(await play.isDisabled(),true);
+  unblock();
   await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
   await page.locator('.timeline-play').click();
   await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>0 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
@@ -579,5 +590,11 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('.timeline-preview-note')?.textContent.includes('素材列表读取失败'));
   assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);
+  assert.equal(await play.isDisabled(),true);
+  await page.unroute('**/assets?workspace=science');
+  await page.reload();
+  await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
+  await play.click();
+  await waitForHead(page,0.2,1.5,3,'重读后重新播放');
   for(const [k,v] of Object.entries({draft,project}))assert.equal(await readFile(join(dir,k+'.json'),'utf8'),JSON.stringify(v));
 });

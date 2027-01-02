@@ -47,7 +47,8 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   function paintButton() {
     if (!refs?.playBtn) return;
     const end = view ? view.end : 0;
-    refs.playBtn.disabled = end <= 0 || Boolean(view?.unbound?.length);
+    refs.playBtn.disabled = assetStatus !== 'ready' || end <= 0 || Boolean(view?.unbound?.length);
+    refs.playBtn.title = assetStatus === 'loading' ? '正在读取素材' : assetStatus === 'error' ? '素材列表读取失败，请重读页面' : '';
     const label = playing ? '暂停' : end > 0 && head >= end - 1e-9 ? '重播' : blocked ? '重试' : '播放';
     refs.playBtn.firstChild.textContent = label;
     refs.playBtn.setAttribute('aria-label',label);
@@ -100,7 +101,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   function play() {
     const m = view || model();
-    if (m.end <= 0 || m.unbound?.length) return;
+    if (assetStatus !== 'ready' || m.end <= 0 || m.unbound?.length) return;
     if (blocked) { blocked = ''; render(); }
     if (head >= m.end - 1e-9) head = 0; // 终点再按一次从零重播
     player.startAudio(m);
