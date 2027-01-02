@@ -543,9 +543,9 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
     shot('shot-05','assets/shot-05.mp4',7,8),shot('shot-06','assets/shot-06.mp4',8,9),
   ],captions:[{start:2,end:5,text:'原声画面'}]};
   const project={shots:[
-    shot('shot-02','assets/ep11-take.webm',2,5),shot('shot-01','assets/slate.png',0,2),
+    shot(' shot-02 ','assets/ep11-take.webm',2,5),shot('shot-01','assets/slate.png',0,2),
     shot('shot-03','assets/slate.png',5,6),shot('shot-04','assets/slate.png',6,7),
-    shot('shot-05','assets/slate.png',7,8),shot('shot-05','assets/ep11-take.webm',7,8),
+    shot('shot-05','assets/slate.png',7,8),shot(' shot-05 ','assets/ep11-take.webm',7,8),
     shot('shot-06','../another.png',8,9),
   ],voiceover:'assets/voice.wav'};
   for(const [k,v] of Object.entries({draft,project}))await writeFile(join(dir,k+'.json'),JSON.stringify(v));

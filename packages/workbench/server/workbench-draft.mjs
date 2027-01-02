@@ -145,7 +145,9 @@ async function resolveAlignmentPlaceholders(dir, aligned, project, shots) {
   if (!Number.isFinite(aligned?.match) || !Array.isArray(project?.shots)) return;
   const byId = new Map(), counts = new Map();
   for (const s of project.shots) {
-    if (s?.id) byId.set(s.id, byId.has(s.id) ? null : s);
+    // Match buildStoryboard's identifier normalization and duplicate policy.
+    const id = typeof s?.id === 'string' ? s.id.trim() : '';
+    if (id) byId.set(id, byId.has(id) ? null : s);
   }
   for (const s of shots) counts.set(s.id, (counts.get(s.id) ?? 0) + 1);
   for (const s of shots) {
