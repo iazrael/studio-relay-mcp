@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {chromium} from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {decodedMix,mixedVideo} from './playback-mix-evidence.mjs';
 
 const stem='第01期-轨道编辑';
 async function fixture(t,shots=[],captions=[]){
@@ -66,13 +67,18 @@ test('导入实音，波形忠于静音段；两条具有相同素材的重叠�
   assert.equal(await page.locator('.timeline-sfx [data-authored-id]').count(),2);
   assert.equal(await page.locator('.timeline-note--info').count(),0,'独立音效不应显示旧轨说明');
   await page.locator('.timeline-play').click();
-  await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio[data-clip-id]')].filter(a=>!a.paused&&a.currentTime>0).length===2);
-  const times=await page.locator('.timeline-preview audio').evaluateAll(ns=>ns.map(n=>n.currentTime).sort((a,b)=>a-b));
-  assert.ok(Math.abs(times[1]-times[0]-.3)<.1);
+  await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview--continuous video');return v&&!v.paused&&v.currentTime>0;},null,{timeout:30000});
+  const mix=await decodedMix(page);
+  // The first clip is silent until 1s; the second clip is trimmed by 0.3s
+  // and arrives at -6dB from 0.7s. At 1.2s, both physically overlap.
+  const quietBand=mix.amplitude(250,.2,.5),early=mix.amplitude(250,.8,.9),overlap=mix.amplitude(250,1.2,1.4);
+  assert.ok(quietBand<.0015&&early>.01,`静音区和第二条源入点: ${quietBand}, ${early}`);
+  assert.ok(overlap>early*1.4,`两条真实音效应叠加: ${overlap} vs ${early}`);
   await button(page,'缩放与监听').click();await button(page,'轨道监听').click();await button(page,'静音音效轨').click();
-  assert.equal(await page.locator('.timeline-preview audio[data-clip-id]').evaluateAll(ns=>ns.filter(a=>a.muted).length),2);
   await button(page.getByRole('dialog',{name:'轨道监听'}),'关闭').click();
-  await button(page,'收起').click();assert.equal(await page.locator('.timeline-preview audio').count(),0);
+  const silent=await decodedMix(page);assert.notEqual(silent.url,mix.url);
+  assert.ok(silent.amplitude(250,1.2,1.4)<.0015,'音效轨静音后混音不再包含任一音效');
+  await button(page,'收起').click();assert.equal(await mixedVideo(page).count(),0);
 });
 test('拖动在播放头附近吸附，取消不写入；键盘仍可精确设置边界',async t=>{
  const page=await fixture(t,[{id:'s1',start:0,end:5,duration:5}]);await page.setViewportSize({width:1000,height:800});

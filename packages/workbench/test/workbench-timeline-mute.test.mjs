@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {decodedMix,mixedVideo} from './playback-mix-evidence.mjs';
+import {execFileSync} from 'node:child_process';
 
-const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64');
+const image=(path,color='red')=>execFileSync(process.env.FFMPEG||'ffmpeg',['-v','error','-f','lavfi','-i',`color=${color}:s=108x192`,'-frames:v','1',path]);
 
-// 8000Hz 8bit 单声道静音 WAV（与 workbench-timeline-playback 同款手工封装）。
-function wav(seconds) {
+// Distinct calibration tones for the two tracks (not music).
+function wav(seconds,freq) {
   const data = Math.round(seconds * 8000);
   const audio = Buffer.alloc(44 + data, 128);
   audio.write('RIFF', 0);
@@ -24,6 +26,7 @@ function wav(seconds) {
   audio.writeUInt16LE(8, 34);
   audio.write('data', 36);
   audio.writeUInt32LE(data, 40);
+  for(let i=0;i<data;i++)audio[44+i]=128+Math.round(64*Math.sin(2*Math.PI*freq*i/8000));
   return audio;
 }
 
@@ -74,29 +77,18 @@ const waitPaused = page => page.waitForFunction(() => {
   return text.includes('播放') && !text.includes('暂停');
 }, null, {timeout: 4000, polling: 100});
 
-// 受管音轨状态：按素材编号找 .timeline-preview 里的 audio，核对 paused 与 muted。
-const audioState = (page, key) => page.evaluate(id => {
-  const el = [...document.querySelectorAll('.timeline-preview audio')].find(a => typeof a.src === 'string' && a.src.includes(id));
-  return el ? {paused: el.paused, muted: el.muted, time: el.currentTime} : null;
-}, key);
-
-async function expectPlaying(page, key, label) {
-  const state = await waitFor(() => audioState(page, key), state => state && !state.paused, `${label}应正在播放`);
-  return state;
-}
-
-async function waitFor(get, ok, message) {
-  for (let i = 0; i < 20; i++) {
-    const value = await get();
-    if (ok(value)) return value;
-    await new Promise(resolve => setTimeout(resolve, 150));
-  }
-  throw new Error(`${message}（最后状态 ${JSON.stringify(await get())}）`);
+// The unified player has one mixed video. Verify real decoded frequency bands
+// in its served bytes; the browser state alone cannot prove mute semantics.
+async function assertMix(page,voice,bgm){
+  const mix=await decodedMix(page),a=mix.amplitude(440,.2,.5),b=mix.amplitude(880,.2,.5);
+  assert.ok(voice?a>.008:a<.0015,`配音频段 ${a} vs expected ${voice}`);
+  assert.ok(bgm?b>.004:b<.0015,`配乐频段 ${b} vs expected ${bgm}`);
+  return mix.url;
 }
 
 const muteButton = (page, key) => page.locator(`[data-focus="mute-${key}"]`);
 
-test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定位、暂停恢复、缓冲保留静音且不影响其他轨', async t => {
+test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定位、暂停恢复、等待新混音保留静音且不影响其他轨', {timeout:90000}, async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-mute-fixture-'));
   t.after(() => rm(tmp, {recursive: true, force: true}));
   const projects = join(tmp, 'projects');
@@ -113,10 +105,10 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   const project = {shots: [{id: 's1', start: 0, end: 4}, {id: 's2', start: 4, end: 8}], voiceover: 'assets/voice.wav', bgm: 'assets/bgm.wav'};
   await writeFile(join(dir, 'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir, 'project.json'), JSON.stringify(project));
-  await writeFile(join(dir, 'assets', 'a.png'), PNG_1PX);
-  await writeFile(join(dir, 'assets', 'b.png'), PNG_1PX);
-  await writeFile(join(dir, 'assets', 'voice.wav'), wav(15));
-  await writeFile(join(dir, 'assets', 'bgm.wav'), wav(12));
+  image(join(dir, 'assets', 'a.png'));
+  image(join(dir, 'assets', 'b.png'),'blue');
+  await writeFile(join(dir, 'assets', 'voice.wav'), wav(15,440));
+  await writeFile(join(dir, 'assets', 'bgm.wav'), wav(12,880));
   const snapshots = new Map();
   for (const name of ['draft.json', 'project.json', 'assets/a.png', 'assets/b.png', 'assets/voice.wav', 'assets/bgm.wav']) {
     snapshots.set(name, await readFile(join(dir, name)));
@@ -128,12 +120,11 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   const page = await context.newPage();
   const writes = [];
   page.on('request', req => {
-    if (!['GET', 'HEAD'].includes(req.method())) writes.push(req.method());
+    const path=new URL(req.url()).pathname;
+    if (!['GET','HEAD'].includes(req.method())&&!((req.method()==='POST'&&/\/timeline-preview$/.test(path))||(req.method()==='DELETE'&&/\/timeline-preview\/[a-f0-9]{64}$/.test(path)))) writes.push(req.method());
     if (!req.url().startsWith(origin)) writes.push('外部请求');
   });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  const assetId = name => Buffer.from(`${issue}/制作/assets/${name}`, 'utf8').toString('base64url');
-  const voiceId = assetId('voice.wav'), bgmId = assetId('bgm.wav');
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`);
   await page.locator('#shot-list button').first().waitFor();
   await showTimeline(page);
@@ -161,69 +152,40 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   assert.equal(await muteButton(page, 'voice').getAttribute('aria-pressed'), 'true');
   await page.locator('.timeline-play').click();
   await waitForHead(page, 1, 2.4, 3, '应进入播放');
-  const voiceWhilePlaying = await expectPlaying(page, voiceId, '静音的配音仍应走时');
-  assert.equal(voiceWhilePlaying.muted, true, '配音元素应被静音');
-  const bgmState = await expectPlaying(page, bgmId, '静音配音不得影响配乐');
-  assert.equal(bgmState.muted, false, '配乐应保持有声');
-
-  // ── 3 · 切镜（下一镜）：静音保留 ──
-  await page.locator('.sb-transport').getByRole('button', {name: '下一镜'}).click();
-  await waitForHead(page, 4, 4.2, 2, '下一镜应定位到第 4 秒');
+  const url=await assertMix(page,false,true);
+  // ── 切镜、定位、暂停/恢复: the actual mix must remain the same.
+  await page.locator('.sb-transport').getByRole('button',{name:'下一镜'}).click();
+  await waitForHead(page,4,4.2,2,'下一镜定位');
   await page.locator('.timeline-play').click();
-  await waitForHead(page, 4.3, 5.6, 3, '切镜后应可续播');
-  assert.equal((await audioState(page, voiceId)).muted, true, '切镜后配音应保持静音');
-  assert.equal((await audioState(page, bgmId)).muted, false, '切镜后配乐应保持有声');
-
-  // ── 4 · 定位（方向键）：静音保留 ──
+  await waitForHead(page,4.3,5.6,3,'切镜续播');
+  assert.equal(await assertMix(page,false,true),url);
+  await page.locator('.timeline-play').click();await waitPaused(page);
+  assert.equal(await mixedVideo(page).evaluate(v=>v.paused),true);
+  await page.getByRole('slider',{name:'播放头'}).focus();await page.keyboard.press('Home');
+  assert.equal(await headOf(page),0);
   await page.locator('.timeline-play').click();
-  await waitPaused(page);
-  await page.getByRole('slider', {name: '播放头'}).focus();
-  await page.keyboard.press('Home');
-  assert.equal(await headOf(page), 0);
-  await page.locator('.timeline-play').click();
-  await waitForHead(page, 0.3, 1.6, 3, '回起点续播');
-  assert.equal((await audioState(page, voiceId)).muted, true, '定位后配音应保持静音');
-  assert.equal((await audioState(page, bgmId)).muted, false, '定位后配乐应保持有声');
-
-  // ── 5 · 暂停恢复：静音保留 ──
-  await page.locator('.timeline-play').click();
-  await waitPaused(page);
-  const pausedVoice = await audioState(page, voiceId);
-  assert.equal(pausedVoice.muted, true, '暂停时配音应保持静音');
-  assert.equal(pausedVoice.paused, true, '暂停应停声');
-  await page.locator('.timeline-play').click();
-  const resumedVoice = await expectPlaying(page, voiceId, '恢复后配音应继续');
-  assert.equal(resumedVoice.muted, true, '恢复后配音应保持静音');
-
-  // ── 6 · 缓冲：加载中保持静音，恢复后续播 ──
-  await page.evaluate(id => {
-    const el = [...document.querySelectorAll('.timeline-preview audio')].find(a => typeof a.src === 'string' && a.src.includes(id));
-    Object.defineProperty(el, 'readyState', {configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA});
-  }, voiceId);
-  await page.locator('.timeline-preview--loading .timeline-preview-note', {hasText: '加载中…'}).waitFor({timeout: 1500});
-  assert.equal((await audioState(page, voiceId)).muted, true, '缓冲中配音应保持静音');
-  const frozen = await headOf(page);
+  await waitForHead(page,.3,1.6,3,'定位后续播');
+  assert.equal(await assertMix(page,false,true),url);
+  // Mute while playing: the old mixed media must stop immediately; the replacement brings
+  // precisely the requested mix, not the previously cached one.
+  let release, requested;
+  const hold=new Promise(resolve=>{release=resolve;});t.after(release);
+  const requestSeen=new Promise(resolve=>{requested=resolve;});
+  const holdMix=async route=>{
+    if(route.request().method()!=='POST')return route.continue();
+    requested();await hold;await route.continue();
+  };
+  await page.route('**/timeline-preview?*',holdMix);
+  await muteButton(page,'bgm').click();
+  await requestSeen;
+  assert.ok(await mixedVideo(page).count()===0 || await mixedVideo(page).evaluate(v=>v.paused));
+  const frozen=await headOf(page);
   await page.waitForTimeout(400);
-  assert.equal(await headOf(page), frozen, '缓冲应停表');
-  await page.evaluate(id => {
-    const el = [...document.querySelectorAll('.timeline-preview audio')].find(a => typeof a.src === 'string' && a.src.includes(id));
-    delete el.readyState;
-  }, voiceId);
-  await waitForHead(page, frozen + 0.2, frozen + 2.4, 3, '缓冲恢复后应续播');
-  assert.equal((await audioState(page, voiceId)).muted, true, '缓冲恢复后配音应保持静音');
-
-  // ── 7 · 静音配乐：两轨互不影响，取消互不联动 ──
-  await page.locator('.timeline-play').click();
-  await waitPaused(page);
-  await muteButton(page, 'bgm').click();
-  assert.equal(await muteButton(page, 'bgm').getAttribute('aria-pressed'), 'true');
-  await page.locator('.timeline-play').click();
-  await waitForHead(page, frozen + 0.2, frozen + 2.4, 3, '两轨静音后应可播放');
-  assert.equal((await audioState(page, voiceId)).muted, true, '配音应保持静音');
-  assert.equal((await audioState(page, bgmId)).muted, true, '配乐应被静音');
-  await muteButton(page, 'voice').click(); // 取消配音静音
-  assert.equal((await audioState(page, voiceId)).muted, false, '取消配音静音应立即生效');
-  assert.equal((await audioState(page, bgmId)).muted, true, '取消配音静音不得联动配乐');
+  assert.equal(await headOf(page),frozen,'等待新静音混音时不能越过当前镜头');
+  release();await page.unroute('**/timeline-preview?*',holdMix);
+  const silent=await assertMix(page,false,false);assert.notEqual(silent,url);
+  await muteButton(page,'voice').click();
+  const voice=await assertMix(page,true,false);assert.notEqual(voice,silent);
   await page.screenshot({path: '/tmp/workbench-timeline-mute-desktop.png'});
 
   // ── 8 · 收起再展开：本页会话内保留；重载后还原（不持久化） ──
@@ -237,8 +199,7 @@ test('配音与配乐各有独立可键盘触达的静音按钮：切镜、定�
   await page.keyboard.press('Home'); // 重锚到片头，后续时间窗不依赖前段累计漂移
   await page.locator('.timeline-play').click();
   await waitForHead(page, 0.3, 1.8, 3, '再展开后应可播放');
-  assert.equal((await audioState(page, bgmId)).muted, true, '重开后配乐应仍静音');
-  assert.equal((await audioState(page, voiceId)).muted, false, '重开后配音应仍有声');
+  await assertMix(page,true,false);
   await page.locator('.timeline-play').click();
   await waitPaused(page);
   await page.reload();
@@ -280,9 +241,9 @@ test('静音按钮边界：无音轨禁用、片尾重播保留静音、只有�
     if (withBgm) project.bgm = 'assets/bgm.wav';
     await writeFile(join(dir, 'draft.json'), JSON.stringify(draft));
     await writeFile(join(dir, 'project.json'), JSON.stringify(project));
-    await writeFile(join(dir, 'assets', 'a.png'), PNG_1PX);
-    if (withVoice) await writeFile(join(dir, 'assets', 'voice.wav'), wav(2));
-    if (withBgm) await writeFile(join(dir, 'assets', 'bgm.wav'), wav(2));
+    image(join(dir, 'assets', 'a.png'));
+    if (withVoice) await writeFile(join(dir, 'assets', 'voice.wav'), wav(2,440));
+    if (withBgm) await writeFile(join(dir, 'assets', 'bgm.wav'), wav(2,880));
     return issue;
   };
   const full = await mk('第21期-双音轨', true, true);
@@ -317,8 +278,5 @@ test('静音按钮边界：无音轨禁用、片尾重播保留静音、只有�
   await page.keyboard.press('End');
   await page.locator('.timeline-play').click(); // 重播
   await waitForHead(page, 0.2, 1.2, 3, '重播应从零开始');
-  const voiceId = Buffer.from(`${full}/制作/assets/voice.wav`, 'utf8').toString('base64url');
-  const bgmId = Buffer.from(`${full}/制作/assets/bgm.wav`, 'utf8').toString('base64url');
-  assert.equal((await audioState(page, voiceId)).muted, true, '重播后配音应保持静音');
-  assert.equal((await audioState(page, bgmId)).muted, true, '重播后配乐应保持静音');
+  await assertMix(page,false,false);
 });
