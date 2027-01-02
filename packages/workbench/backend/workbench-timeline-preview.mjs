@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {realpath,lstat,mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {buildTimeline} from '../web/timeline-model.mjs';
+import {buildTimeline} from '../shared/timeline-model.mjs';
 import {playbackSnapshot} from './workbench-draft.mjs';
 import {timelineProjection} from './workbench-timeline.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';

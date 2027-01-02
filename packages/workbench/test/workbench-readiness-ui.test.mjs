@@ -46,8 +46,8 @@ test('旧 production 明确关联但无原始SHA的真实图片候选可审；�
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const {PNG}=await import('pngjs');
-  const {readProjectReviews}=await import('../server/workbench-reviews.mjs');
-  const {readProjectReadiness}=await import('../server/workbench-readiness.mjs');
+  const {readProjectReviews}=await import('../backend/workbench-reviews.mjs');
+  const {readProjectReadiness}=await import('../backend/workbench-readiness.mjs');
   const rootReal=await realpath(await mkdtemp(join(tmpdir(),'readiness-old-candidate-')));
   t.after(()=>rm(rootReal,{recursive:true,force:true}));
   const projectId='第01期-旧候选',dir=join(rootReal,projectId,'制作');

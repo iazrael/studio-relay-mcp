@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import {mkdir,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import { createDemo } from '../server/workbench-ai-demo.mjs';
+import { createDemo } from '../backend/workbench-ai-demo.mjs';
 
 async function openDemo(t,options){
   const demo=createDemo(options);await demo.start();
@@ -130,7 +130,7 @@ test('模拟异常：拒绝、中止、过期、额度暂停和断线后手动�
 });
 
 test('默认工作台不挂接 AI 路由，拒绝跨域模拟请求', async t => {
-  const { createWorkbench } = await import('../server/workbench.mjs');
+  const { createWorkbench } = await import('../backend/workbench.mjs');
   const collection=await mkdtemp(join(tmpdir(),'studio-no-ai-')),root=join(collection,'test');t.after(()=>rm(collection,{recursive:true,force:true}));await mkdir(root);
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'test',name:'测试'}));
   await writeFile(join(root,'AGENTS.md'),'# 测试');

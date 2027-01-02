@@ -1,6 +1,6 @@
 // Disposable, real workbench HTTP/UI with synthetic provider records and media.
 // No browser provider, account, real workspace or external network is used.
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
 import {mockMcp,makeRecord} from './mcp-fixture.mjs';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';

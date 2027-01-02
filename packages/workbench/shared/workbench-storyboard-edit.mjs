@@ -7,7 +7,7 @@
 // 解析器对无可用时间的镜头输出 start=end=duration=0 并告警：仅该占位形态允许载入，时长补正后可撤回到未知。
 
 import {validCandidatePath} from './workbench-storyboard.mjs';
-import {validateTimelineEdits,assertTimelineLocks} from '../web/timeline-model.mjs';
+import {validateTimelineEdits,assertTimelineLocks} from './timeline-model.mjs';
 const DOC_FIELDS = ['projectId', 'shots', 'warnings', 'timeline'];
 const SHOT_FIELDS = ['id', 'source', 'start', 'end', 'duration', 'captionTexts', 'narration', 'prompt', 'referenceIds', 'locked', 'candidateIds', 'adoptedCandidate','draftAdded'];
 export const EDITABLE_FIELDS = ['narration', 'prompt', 'referenceIds', 'duration'];

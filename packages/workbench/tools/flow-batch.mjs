@@ -1,5 +1,5 @@
 import { parseArgs,isDeepStrictEqual } from 'node:util';
-import { createMcpClient } from '../server/mcp-client.mjs';
+import { createMcpClient } from '../backend/mcp-client.mjs';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, unlinkSync, mkdirSync, writeFileSync, realpathSync, renameSync } from 'node:fs';

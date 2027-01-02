@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {chromium} from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
-import {cloudAgent} from '../server/workbench-cloudcli.mjs';
+import {cloudAgent} from '../backend/workbench-cloudcli.mjs';
 
 const session = {success:true, provider:'zcode', sessionId:'session'};
 const ref = {sessionId:'session', runId:'run'};
@@ -103,7 +103,7 @@ test('事件查询刚结束就完工，idle 后补查本轮终态',async()=>{
 });
 
 test('同项目不存在的镜头不影响已打开的建议',async()=>{
-  const {liveSuggestions}=await import('../server/workbench-cloudcli.mjs');
+  const {liveSuggestions}=await import('../backend/workbench-cloudcli.mjs');
   const handler=liveSuggestions({
     loadDraft:async()=>({version:0,storyboard:{shots:[{id:'s',prompt:'',narration:'',locked:false,referenceIds:[],duration:4}]}}),
     connect:async()=>async()=>({...session,run:{runId:'run'}}),

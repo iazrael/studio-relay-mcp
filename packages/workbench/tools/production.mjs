@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createMcpClient } from '../server/mcp-client.mjs';
+import { createMcpClient } from '../backend/mcp-client.mjs';
 import { readRemote,verifyBytes,projectAsset,storeAsset,artifactFormat,productionWire } from './production-wire.mjs';
 import { z } from 'zod';
 

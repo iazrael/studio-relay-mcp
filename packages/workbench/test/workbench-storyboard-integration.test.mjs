@@ -6,11 +6,11 @@
 // 不派发生成。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildStoryboard } from '../server/workbench-storyboard.mjs';
+import { buildStoryboard } from '../shared/workbench-storyboard.mjs';
 import {
   WorkbenchEditError, createSession, applyCommand,
   shotsFingerprint, sameFingerprint,
-} from '../server/workbench-storyboard-edit.mjs';
+} from '../shared/workbench-storyboard-edit.mjs';
 
 const throwsCode = (fn, code, note) => {
   assert.throws(fn, error => error instanceof WorkbenchEditError && error.code === code, `应抛出 ${code}：${note ?? ''}`);

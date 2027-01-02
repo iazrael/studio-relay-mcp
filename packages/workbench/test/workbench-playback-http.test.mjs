@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import http from 'node:http';
 import {EventEmitter} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {createWorkbench} from '../server/workbench.mjs';
-import {createPlaybackTraces} from '../server/playback-trace.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
+import {createPlaybackTraces} from '../backend/playback-trace.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 
 async function fixture(t){

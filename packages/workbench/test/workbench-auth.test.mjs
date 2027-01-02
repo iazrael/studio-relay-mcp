@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 const users=JSON.stringify({alice:'test-password-A',bob:'test-password-B'});
 const project='第01期-样片';

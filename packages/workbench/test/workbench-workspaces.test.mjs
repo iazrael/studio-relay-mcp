@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readdir,readFile,writeFile,rename,rm,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createWorkbench} from '../server/workbench.mjs';
-import {validateWorkspace} from '../server/workbench-workspaces.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
+import {validateWorkspace} from '../backend/workbench-workspaces.mjs';
 
 const project='第01期-相同';
 async function fixture(t,{writable=true,missing=false,media=[]}={}){

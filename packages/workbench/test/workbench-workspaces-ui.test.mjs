@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 
 test('工作区：同名项目的跨页隔离、切换和新建；离线书签绝不改投其他工作区',async t=>{

@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {existsSync,lstatSync,linkSync,mkdirSync,readFileSync,realpathSync,unlinkSync,writeFileSync} from 'node:fs';
 import {basename,dirname,extname,join,sep} from 'node:path';
-import {readArtifact,stageImage} from '../server/mcp-client.mjs';
+import {readArtifact,stageImage} from '../backend/mcp-client.mjs';
 
 export const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 export const readRemote=(call,id,result)=>readArtifact({call},id,result);

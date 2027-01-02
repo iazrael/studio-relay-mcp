@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {createWorkbench} from '../server/workbench.mjs';
+import {createWorkbench} from '../backend/workbench.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 const ff=process.env.FFMPEG||'ffmpeg';
 const episode='第01期-preview';

@@ -15,7 +15,7 @@ import { PNG } from 'pngjs';
 import { createWorkbench } from './workbench.mjs';
 import { createWorkbenchAI } from './workbench-ai.mjs';
 import { createMockCloudCLI } from './workbench-ai-mock.mjs';
-import { buildStoryboard } from './workbench-storyboard.mjs';
+import { buildStoryboard } from '../shared/workbench-storyboard.mjs';
 import * as context from './workbench-ai-context.mjs';
 
 export const DEMO_ALIAS = 'demo-ep90';
@@ -129,7 +129,7 @@ function toAiShot(shot) {
 const SHOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 // 隔离演示工厂。返回与 createDemo 同形的句柄：workbench 展开 + upstream/overrides/close。
-export function createStoryboardDemo() {
+export function createStoryboardDemo({staticDir}={}) {
   const root = mkdtempSync(join(tmpdir(), 'workbench-ai-sb-'));
   const dir = join(root, DEMO_ISSUE, '制作');
   mkdirSync(join(dir, 'assets'), { recursive: true });
@@ -232,7 +232,7 @@ export function createStoryboardDemo() {
   process.env.STUDIO_WORKBENCH_WRITE = '1';
   let workbench;
   try {
-    workbench = createWorkbench({ singleRootFixture:true,port: 0, aiDemo, projectsRoot: root, mcp: {call:async()=>{throw new McpOffline();}} });
+    workbench = createWorkbench({ singleRootFixture:true,staticDir,legacyFixtureStatic:!!staticDir,port: 0, aiDemo, projectsRoot: root, mcp: {call:async()=>{throw new McpOffline();}} });
   } finally {
     if (previous === undefined) delete process.env.STUDIO_WORKBENCH_WRITE;
     else process.env.STUDIO_WORKBENCH_WRITE = previous;

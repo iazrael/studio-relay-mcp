@@ -5,14 +5,14 @@ import {lstat,readdir,realpath} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-import {validateRenderJournal,JOURNAL_NAME} from '../server/workbench-render-jobs.mjs';
-import {sha} from '../server/workbench-generation-ledger.mjs';
+import {validateRenderJournal,JOURNAL_NAME} from '../backend/workbench-render-jobs.mjs';
+import {sha} from '../backend/workbench-generation-ledger.mjs';
 import {parseArgs} from 'node:util';
-import {safeBytes,once,validRecord,generationReceipt,migrationProof,hasMigrationProof} from '../server/workbench-generation-ledger.mjs';
-import {validFirstFrameRecord,verifiedFirstFrameOutput} from '../server/workbench-first-frame.mjs';
-import {validNarrationRecord,verifiedNarrationOutput} from '../server/workbench-narration.mjs';
-import {nativeCandidates} from '../server/workbench-shot-candidates.mjs';
-import {readWorkspaceManifest,validateWorkspace} from '../server/workbench-workspaces.mjs';
+import {safeBytes,once,validRecord,generationReceipt,migrationProof,hasMigrationProof} from '../backend/workbench-generation-ledger.mjs';
+import {validFirstFrameRecord,verifiedFirstFrameOutput} from '../backend/workbench-first-frame.mjs';
+import {validNarrationRecord,verifiedNarrationOutput} from '../backend/workbench-narration.mjs';
+import {nativeCandidates} from '../backend/workbench-shot-candidates.mjs';
+import {readWorkspaceManifest,validateWorkspace} from '../backend/workbench-workspaces.mjs';
 
 const formats=[
   {ledger:'.workbench-first-frames',kind:'draw',valid:validFirstFrameRecord,output:verifiedFirstFrameOutput},

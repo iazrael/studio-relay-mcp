@@ -7,9 +7,9 @@ import {tmpdir} from 'node:os';
 import {mkdtemp,rm,readFile,writeFile,mkdir,readdir,symlink} from 'node:fs/promises';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {PNG} from 'pngjs';
-import {timelineProjection} from '../server/workbench-timeline.mjs';
-import {exportTimeline,makeRenderPlan} from '../server/workbench-render.mjs';
-import {assertTimelineLocks,buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
+import {timelineProjection} from '../backend/workbench-timeline.mjs';
+import {exportTimeline,makeRenderPlan} from '../backend/workbench-render.mjs';
+import {assertTimelineLocks,buildTimeline,validateTimelineEdits} from '../shared/timeline-model.mjs';
 
 test('镜头范围、分割、绑定字幕和绝对字幕源于一个模型，音轨延后不变速',()=>{
   const shots=[{id:'a',start:0,end:4,duration:5,source:'a.mp4'},{id:'b',start:4,end:8,duration:4,source:'b.mp4'}];
@@ -118,7 +118,7 @@ test('作者轨是草稿绝对时间；独立素材 ID、字幕整轨替换、�
 });
 
 integrationTest('真实保存与解码：字幕切点/样式、同源多轨增益和渐变、撤换审计、资产边界', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
-  const {createWorkbench}=await import('../server/workbench.mjs');
+  const {createWorkbench}=await import('../backend/workbench.mjs');
   const {offlineMcp}=await import('./mcp-fixture.mjs');
   const collection=await mkdtemp(join(tmpdir(),'wb-authored-')),root=join(collection,'science'),id='第1期-多轨',base=join(root,id,'制作');
   t.after(()=>rm(collection,{recursive:true,force:true}));

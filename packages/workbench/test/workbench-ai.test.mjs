@@ -1,4 +1,4 @@
-import * as context from '../server/workbench-ai-context.mjs';
+import * as context from '../backend/workbench-ai-context.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -7,8 +7,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWorkbenchAI } from '../server/workbench-ai.mjs';
-import { createMockCloudCLI } from '../server/workbench-ai-mock.mjs';
+import { createWorkbenchAI } from '../backend/workbench-ai.mjs';
+import { createMockCloudCLI } from '../backend/workbench-ai-mock.mjs';
 
 const combo = { provider: 'mock', model: 'small', effort: 'high' };
 const original = { projectId: 'p1', shotId: 's1', prompt: '牧场', narration: '清晨',
@@ -254,7 +254,7 @@ test('耗尽冻结整队，不换档，手工核原单后复用迟到结果', as
 });
 
 test('Execution 独立分页，核对审批号后只拒绝，不以尾段或取消响应认定成功', async () => {
-  const { inspectMockExecution } = await import('../server/workbench-ai-mock.mjs');
+  const { inspectMockExecution } = await import('../backend/workbench-ai-mock.mjs');
   const cursors = [], approvals = [];
   let cancelled = 0;
   const status = { state: 'waiting_approval', approvalId: 'wrong', responsePreview: 'tail' };

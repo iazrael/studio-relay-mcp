@@ -9,7 +9,7 @@ import {PNG} from 'pngjs';
 import {config} from './mcp-fixture.mjs';
 import {resolveJobPlan} from './mcp-fixture.mjs';
 import {createWorkbench} from './workbench-fixture.mjs';
-import {sha} from '../server/workbench-generation-ledger.mjs';
+import {sha} from '../backend/workbench-generation-ledger.mjs';
 
 const shotId=id=>'shot-new-00000000-0000-4000-8000-00000000000'+id;
 const pic=(r=100)=>{const p=new PNG({width:64,height:96});for(let i=0;i<p.data.length;i+=4)p.data.set([r,30,70,255],i);return PNG.sync.write(p);};
@@ -155,7 +155,7 @@ test('合法首帧进入真实成片；原素材被换内容后禁止导出和�
  await f.complete(preview.requestId);
  const resp=await f.post({action:'collect',confirmed:true,requestId:preview.requestId});const {asset}=await resp.json();assert.equal(resp.status,200);
  assert.equal((await f.save(d=>{d.shots[0].source=asset.source;d.shots[1].source='assets/reference.png';})).status,200);
- const {exportTimeline,prepareRender}=await import('../server/workbench-render.mjs');
+ const {exportTimeline,prepareRender}=await import('../backend/workbench-render.mjs');
  const snapshot=await f.draft(),options={revision:snapshot.version,doc:snapshot.draft,sources:snapshot.sources};
  const out=await exportTimeline(f.root,f.projectId,options);assert.equal(out.duration,6);assert.equal(out.frames,144);
  const before=await readFile(join(f.root,f.projectId,out.file));

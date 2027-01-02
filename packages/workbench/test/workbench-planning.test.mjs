@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm,symlink,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createSession,applyCommand,diffShots,shotsFingerprint} from '../server/workbench-storyboard-edit.mjs';
-import {buildTimeline} from '../web/timeline-model.mjs';
+import {createSession,applyCommand,diffShots,shotsFingerprint} from '../shared/workbench-storyboard-edit.mjs';
+import {buildTimeline} from '../shared/timeline-model.mjs';
 import {createWorkbench} from './workbench-fixture.mjs';
 
 const make=(n,source=null)=>({id:'shot-new-00000000-0000-4000-8000-'+String(n).padStart(12,'0'),draftAdded:true,source,start:0,end:0,duration:4,captionTexts:[],candidateIds:[],referenceIds:[],narration:'旁白 '+n,prompt:'镜头 '+n,locked:false});

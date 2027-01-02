@@ -11,7 +11,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { createStoryboardDemo, DEMO_ISSUE } from '../server/workbench-ai-storyboard-demo.mjs';
+import { createStoryboardDemo, DEMO_ISSUE } from '../backend/workbench-ai-storyboard-demo.mjs';
 
 const SOURCE_FILES = ['draft.json', 'project.json', 'production.json'];
 const MEDIA_FILES = ['assets/shot-01.png', 'assets/shot-02.png', 'assets/shot-03.mp4', 'audio/bird.wav'];

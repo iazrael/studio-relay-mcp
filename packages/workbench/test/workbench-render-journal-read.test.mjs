@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createRenderJobs} from '../server/workbench-render-jobs.mjs';
+import {createRenderJobs} from '../backend/workbench-render-jobs.mjs';
 
 const projectId='第01期-原子日志';
 const row=()=>{const data={id:randomUUID(),projectId,status:'completed',stage:'done'};return {id:data.id,status:data.status,pid:process.pid,owner:'fixture',data};};

@@ -4,7 +4,7 @@ import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 
 const cookieName='studio_workbench_session';
 const lifetime=7*24*60*60*1000;
-const pages=new Set(['/','/index.html','/tasks.html','/storyboard.html','/ai.html']);
+const pages=new Set(['/','/index.html','/tasks.html','/storyboard.html','/ai.html','/projects','/editor','/tasks','/ai']);
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function localPage(value){
   if(typeof value!=='string'||value.length>4096||!value.startsWith('/')||value.startsWith('//')||value.includes('\\'))return '/';

@@ -3,7 +3,7 @@
 // GET|HEAD /media/:id（单段 Range），错误一律非 2xx + {error:中文}。
 // 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
 // workspaces/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
-// 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+// 静态文件生产只限 frontend/dist 的 SPA 与产物。Fastify 承担 HTTP 路由，保留既有流式业务处理。
 import {createPlaybackTraces,playbackId,errorClass} from './playback-trace.mjs';
 import {createTimelinePreviews,previewError} from './workbench-timeline-preview.mjs';
 import {createWorkbenchAuth} from './workbench-auth.mjs';
@@ -14,7 +14,7 @@ import {createPreviewCache, previewKey} from './workbench-preview.mjs';
 import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
 import { homedir, networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
-import { createServer } from 'node:http';
+import Fastify from 'fastify';
 import { Readable } from 'node:stream';
 import { constants, createReadStream, existsSync, realpathSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
@@ -90,12 +90,12 @@ const STATIC_TYPES = {
 // 分镜页直接依赖的两个浏览器纯模块（tools/ 下的只读纯函数）：按固定白名单从仓库根
 // 提供，文件名写死在此处，不开放整个 tools/ 目录，也没有路径拼接面。
 const STATIC_MODULES = new Map([
-  ['/tools/workbench-storyboard.mjs', 'server/workbench-storyboard.mjs'],
-  ['/tools/workbench-storyboard-edit.mjs', 'server/workbench-storyboard-edit.mjs'],
+  ['/tools/workbench-storyboard.mjs', 'shared/workbench-storyboard.mjs'],
+  ['/tools/workbench-storyboard-edit.mjs', 'shared/workbench-storyboard-edit.mjs'],
 ]);
 const MODULE_TYPES = {
-  'server/workbench-storyboard.mjs': 'text/javascript; charset=utf-8',
-  'server/workbench-storyboard-edit.mjs': 'text/javascript; charset=utf-8',
+  'shared/workbench-storyboard.mjs': 'text/javascript; charset=utf-8',
+  'shared/workbench-storyboard-edit.mjs': 'text/javascript; charset=utf-8',
 };
 const OFFLINE_MESSAGE = '外接盘未连接，请重新连接外接盘后刷新重试。';
 const UNKNOWN_MEDIA = '素材编号不存在或不可访问。';
@@ -964,9 +964,35 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth, buildLabel) {
+const SPA_PAGES=new Set(['/','/index.html','/storyboard.html','/tasks.html','/ai.html','/projects','/editor','/tasks','/ai']);
+const ASSET_TYPES={'.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.woff2':'font/woff2','.woff':'font/woff','.png':'image/png','.svg':'image/svg+xml','.webp':'image/webp','.jpg':'image/jpeg','.ico':'image/x-icon'};
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth, buildLabel,legacyFixtureStatic=false) {
+  if(!legacyFixtureStatic){
+    let name='index.html',type='text/html; charset=utf-8';
+    if(!SPA_PAGES.has(rawPathname)){
+      if(!/^\/assets\/[A-Za-z0-9_.-]+$/.test(rawPathname))return sendError(res,404,'未知路径。');
+      name=rawPathname.slice(1);type=ASSET_TYPES[extname(name)];
+      if(!type)return sendError(res,404,'未知路径。');
+    }
+    let data;
+    try{
+      const file=join(webDir,name);
+      if(!(await lstat(file)).isFile()||!(await realpath(file)).startsWith((await realpath(webDir))+'/'))throw Error('invalid static file');
+      data=await readFile(file);
+    }catch{return sendError(res,404,'页面文件缺失，请确认 frontend/dist 已构建。');}
+    if(name==='index.html'){
+      const flags=[['workbench-build',buildLabel],...(auth?[['workbench-auth','enabled']]:[]),...(registry?[['workspace-registry','v1']]:[]),...(remote?[['light-preview','enabled']]:[])];
+      let html=data.toString().replace('</head>',flags.map(([key,value])=>'<meta name="'+key+'" content="'+value+'">').join('')+'</head>');
+      if(liveAI)html=html.replace(/<html\b/,'<html data-cloudcli');
+      data=Buffer.from(html);
+      if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','no-cache');
+    }else if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','public, max-age=31536000, immutable');
+    res.writeHead(200,{'Content-Type':type,'Content-Length':String(data.length)});
+    return res.end(isHead?undefined:data);
+  }
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
+  if(name==='timeline-model.mjs'){base=join(PACKAGE_ROOT,'shared');}
   if (!name) {
     name = STATIC_MODULES.get(rawPathname);
     base = PACKAGE_ROOT;
@@ -994,7 +1020,7 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, reg
   res.end(isHead ? undefined : data);
 }
 
-async function handle(req, res, ctx) {
+async function prepareRequest(req, res, ctx) {
   if (ctx.closing) return sendError(res, 503, '服务正在关闭，请稍后重试。');
   const {localAddress, localPort, remoteAddress} = req.socket;
   const host = req.headers.host;
@@ -1013,15 +1039,7 @@ async function handle(req, res, ctx) {
   const isHead = req.method === 'HEAD';
 
 
-  if(ctx.registry && pathname==='/api/workspaces'){
-    res.setHeader('Cache-Control','no-store');
-    if(req.method==='GET')return sendJson(res,200,await ctx.registry.list(ctx.writeEnabled));
-    if(req.method!=='POST')return methodError(res,'GET, POST');
-    if(!validActionHeaders(req,res))return;
-    if(!ctx.writeEnabled)return sendError(res,403,'工作台处于只读模式。');
-    const data=await readActionJson(req,res);if(data===undefined)return;
-    return sendJson(res,201,{workspace:await ctx.registry.create(data)});
-  }
+  if(ctx.registry && pathname==='/api/workspaces')return {req,res,ctx,segments,url,pathname,isHead,remote};
   const reportRoute=pathname==='/api/playback-diagnostics';
   const mediaRoute=segments[0]==='media'&&segments.length===2;
   const unifiedRoute=segments[0]==='api'&&segments[1]==='projects'&&segments[3]==='timeline-preview';
@@ -1043,12 +1061,6 @@ async function handle(req, res, ctx) {
   }
 
   ctx=ctx.fixture??ctx;
-  if(reportRoute){
-    res.setHeader('Cache-Control','private, no-store');
-    if(req.method!=='GET')return methodError(res,'GET');
-    if(!pb)return sendError(res,400,'播放诊断编号无效。');
-    return sendJson(res,200,ctx.playback.read(ctx.manifest?.id??'',res.playbackOwner??'',pb));
-  }
   let trace=null;
   if(track){
     const mode=url.searchParams.get('preview');
@@ -1059,12 +1071,30 @@ async function handle(req, res, ctx) {
     trace('workspace-resolved',{available});
     if(!available)return sendError(res,503,'工作区未连接，请检查挂载和配置。');
   }
-  if (segments[0] === 'api' && segments[1] === 'ai' && (ctx.aiDemo || ctx.liveAI)) {
-    res.setHeader('Cache-Control', 'no-store');
-    return (ctx.aiDemo ?? ctx.liveAI)(req, res);
-  }
-  if (segments[0] === 'api') {
-    if (segments.length === 4 && segments[1] === 'tasks' && segments[3] === 'actions') {
+  return {req,res,ctx,segments,url,trace,pathname,isHead,remote,pb};
+}
+
+async function workspaceRoute(req,res,ctx,segments,url,trace) {
+
+    res.setHeader('Cache-Control','no-store');
+    if(req.method==='GET')return sendJson(res,200,await ctx.registry.list(ctx.writeEnabled));
+    if(req.method!=='POST')return methodError(res,'GET, POST');
+    if(!validActionHeaders(req,res))return;
+    if(!ctx.writeEnabled)return sendError(res,403,'工作台处于只读模式。');
+    const data=await readActionJson(req,res);if(data===undefined)return;
+    return sendJson(res,201,{workspace:await ctx.registry.create(data)});
+}
+
+async function diagnosticsRoute(req,res,ctx,segments,url,trace,pb=playbackId(url.searchParams)) {
+
+    res.setHeader('Cache-Control','private, no-store');
+    if(req.method!=='GET')return methodError(res,'GET');
+    if(!pb)return sendError(res,400,'播放诊断编号无效。');
+    return sendJson(res,200,ctx.playback.read(ctx.manifest?.id??'',res.playbackOwner??'',pb));
+}
+
+async function taskActionRoute(req,res,ctx,segments,url,trace) {
+
       if (req.method !== 'POST') return methodError(res, 'POST');
       if (!validActionHeaders(req, res)) return;
       const id = decodeSegment(segments[2]);
@@ -1102,20 +1132,10 @@ async function handle(req, res, ctx) {
         console.error('任务操作未完成：', err.name);
         return sendError(res, 409, '任务操作未完成，请刷新状态并检查原任务。');
       } finally { ctx.busy.delete(id.value); }
-    }
-    if (segments[1] === 'projects') {
-      if(unifiedRoute)return handleTimelinePreview(req,res,ctx,segments,url,trace);
-      if (segments.length === 4 && segments[3] === 'reviews') return handleReviewsRoute(req,res,ctx,segments,url);
-      if (segments.length === 4 && segments[3] === 'readiness') return handleReadiness(req,res,ctx,segments,url);
-      if (segments.length === 4 && segments[3] === 'narrations') return handleNarrations(req,res,ctx,segments,url);
-      if (segments.length >= 4 && segments[3] === 'renders') return handleRenders(req,res,ctx,segments);
-      if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'first-frame') return handleFirstFrameRoute(req,res,ctx,segments,url);
-      if (segments.length === 6 && segments[3] === 'shots' && segments[5] === 'generation') return handleGeneration(req,res,ctx,segments,url);
-      if (segments.length===2&&!['GET','POST'].includes(req.method))return methodError(res,'GET, POST');
-      if ((segments.length === 2 && req.method === 'POST') || (segments.length === 5 && segments[3] === 'assets' && segments[4] === 'import')) return handleProjectWrite(req,res,ctx,segments,url);
-    }
-    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'export') return handleExport(req,res,ctx,segments[2]);
-    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'storyboard-draft') {
+}
+
+async function draftRoute(req,res,ctx,segments,url,trace) {
+
       // 分镜草稿（第四批 4A3）：复用全局 Host/Origin 检查与项目白名单；写入仅认
       // STUDIO_WORKBENCH_WRITE=1（含解锁命令，语义见 tools/workbench-draft.mjs）。
       const id = decodeSegment(segments[2]);
@@ -1126,16 +1146,19 @@ async function handle(req, res, ctx) {
       const out = await handleStoryboardDraft(req, ctx.draft, rootReal, {projectId: id.value, knownProject});
       if (out.allow) res.setHeader('Allow', out.allow);
       return sendJson(res, out.status, out.body);
-    }
-    if (req.method !== 'GET') return methodError(res, 'GET');
-    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'timeline') {
+}
+
+async function timelineRoute(req,res,ctx,segments,url,trace) {
+
       const id = decodeSegment(segments[2]);
       if (!id.ok || !ISSUE_RE.test(id.value)) return sendError(res, 404, '项目不存在。');
       const rootReal = await openRoot(ctx.root);
       if (!(await listProjects(rootReal)).some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       return sendJson(res, 200, await readTimeline(rootReal, id.value));
-    }
-    if (segments.length === 2 && segments[1] === 'events') {
+}
+
+async function eventsRoute(req,res,ctx,segments,url,trace) {
+
       if(ctx.auth && !ctx.auth.trackEvent(req,res))return sendError(res,401,'请重新登录。');
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': ctx.auth ? 'no-store, no-transform' : 'no-cache, no-transform', Connection: 'keep-alive' });
@@ -1166,14 +1189,18 @@ async function handle(req, res, ctx) {
       const timer=setInterval(tick,2000);
       res.on('close',()=>{clearInterval(timer);ctx.eventStreams.delete(res);});
       return;
-    }
-    if (segments.length === 2 && segments[1] === 'projects') {
+}
+
+async function projectsRoute(req,res,ctx,segments,url,trace) {
+
       const rootReal = await openRoot(ctx.root);
       return sendJson(res, 200, {
         projects: await Promise.all((await listProjects(rootReal)).map(async ({ id }) => ({ id, name: id,...(ctx.manifest?{exportPreset:await projectPreset(rootReal,id)}:{}) }))), writable:ctx.draft.writeEnabled,
       });
-    }
-    if (segments.length === 4 && segments[1] === 'projects' && segments[3] === 'assets') {
+}
+
+async function assetsRoute(req,res,ctx,segments,url,trace) {
+
       const id = decodeSegment(segments[2]);
       if (!id.ok) return sendError(res, 400, '请求路径编码无效。');
       if (!ISSUE_RE.test(id.value)) return sendError(res, 404, '项目不存在。');
@@ -1199,8 +1226,10 @@ async function handle(req, res, ctx) {
         })).then(items => ctx.previews.warm(items.filter(Boolean))).catch(() => {});
       }
       return sendJson(res, 200, { assets });
-    }
-    if(segments.length===2&&segments[1]==='tasks'){
+}
+
+async function tasksRoute(req,res,ctx,segments,url,trace) {
+
       const {searchParams:q}=url,args={};
       for(const k of ['q','state','class']){
         const value=q.get(k)?.trim();if(value&&value.length>(k==='q'?80:40))return sendError(res,400,'筛选条件过长。');
@@ -1209,8 +1238,10 @@ async function handle(req, res, ctx) {
       for(const k of ['offset','limit']){const n=Number(q.get(k));if(Number.isSafeInteger(n)&&n>0)args[k]=k==='limit'?Math.min(n,2000):n;}
       const r=ctx.manifest?await scopedList(ctx.mcp,await ctx.owners(),args):await ctx.mcp.call('job_list',args);
       return sendJson(res,200,{...r,tasks:r.tasks.map(taskListItem)});
-    }
-    if(segments.length===3&&segments[1]==='tasks'){
+}
+
+async function taskDetailRoute(req,res,ctx,segments,url,trace) {
+
       const id=decodeSegment(segments[2]);
       if(!id.ok||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value))return sendError(res,400,'任务编号无效。');
       const owners=ctx.manifest?await ctx.owners():null;
@@ -1249,40 +1280,96 @@ async function handle(req, res, ctx) {
         else task.unavailable='工程当前只读，启用写入后可收录产物。';
       }
       return sendJson(res,200,{task,meta:owners?publicMeta(meta):meta});
-    }
-    if(segments.length===2&&segments[1]==='slots'){
+}
+
+async function slotsRoute(req,res,ctx,segments,url,trace) {
+
       const [{tabs,legacy},{meta}]=await Promise.all([ctx.mcp.call('browser_tabs',{}),ctx.mcp.call('job_revision',{})]);
       const owners=ctx.manifest?await ctx.owners():null;
       const visible=t=>!owners||ownerSource(owners,{id:t.request_id,retryRootId:t.retryRootId});
       const ids=owners&&tabs.some(t=>visible(t)&&blockerTextIds(t.reason).length)?new Set((await scopedList(ctx.mcp,owners,{limit:Number.MAX_SAFE_INTEGER})).tasks.map(t=>t.id)):new Set();
       const slots=tabs.filter(visible).map(({request_id,state,reason,...v})=>({...v,reason:owners?redactBlockerText(ids,reason):reason,jobId:request_id,jobState:state??null}));
       return sendJson(res,200,{slots,legacy:legacy.filter(visible),meta:owners?publicMeta(meta):meta});
-    }
-    return sendError(res, 404, '未知路径。');
-  }
-  if (segments[0] === 'media' && segments.length === 2) {
+}
+
+async function mediaRoute(req,res,ctx,segments,url,trace,isHead=req.method==='HEAD') {
+
     if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
     const rootReal = await openRoot(ctx.root);
     return serveMedia(req, res, rootReal, segments[1], url.searchParams.get('preview'),
       ctx.previews, url.searchParams.get('sha256'),trace);
-  }
-  if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
-  if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth, ctx.playback.buildLabel);
+}
+
+const getOnly = fn => (req,res,...args) => req.method==='GET'?fn(req,res,...args):methodError(res,'GET');
+const unknownRoute=(req,res,ctx,segments)=>{
+  if(segments[0]==='api'&&req.method!=='GET')return methodError(res,'GET');
+  return sendError(res,404,'未知路径。');
+};
+const aiRoute=(req,res,ctx,segments)=>{
+  if(!ctx.aiDemo&&!ctx.liveAI)return unknownRoute(req,res,ctx,segments);
+  res.setHeader('Cache-Control','no-store');
+  return (ctx.aiDemo??ctx.liveAI)(req,res);
+};
+const pageRoute=(req,res,ctx,segments,url,trace)=>{
+  if(!['GET','HEAD'].includes(req.method))return methodError(res,'GET, HEAD');
+  return serveStatic(res,ctx.webDir,url.pathname,req.method==='HEAD',ctx.liveAI||ctx.cloudCLI,
+    req.socket.deviceAllowed!==undefined,ctx.registry,ctx.auth,ctx.playback.buildLabel,ctx.legacyFixtureStatic);
+};
+
+// Each public endpoint is registered explicitly. The raw HTTP reply is intentional:
+// existing streaming, JSON size limits, range responses and SSE retain their contracts.
+function createRouter(onRequest,legacyFixtureStatic) {
+  const app=Fastify({logger:false,exposeHeadRoutes:false,routerOptions:{ignoreTrailingSlash:true,ignoreDuplicateSlashes:true,maxParamLength:4096}});
+  const route=(path,handler)=>app.all(path,{onRequest:async(request,reply)=>{
+    reply.hijack();await onRequest(request.raw,reply.raw,handler);
+  }},()=>{});
+  route('/api/workspaces',(req,res,ctx,...args)=>ctx.registry?workspaceRoute(req,res,ctx,...args):unknownRoute(req,res,ctx,...args));
+  route('/api/playback-diagnostics',diagnosticsRoute);
+  route('/api/tasks',getOnly(tasksRoute));
+  route('/api/tasks/:id',getOnly(taskDetailRoute));
+  route('/api/tasks/:id/actions',taskActionRoute);
+  route('/api/slots',getOnly(slotsRoute));
+  route('/api/events',getOnly(eventsRoute));
+  route('/api/projects',(req,res,...args)=>req.method==='POST'?handleProjectWrite(req,res,...args):req.method==='GET'?projectsRoute(req,res,...args):methodError(res,'GET, POST'));
+  route('/api/projects/:id/assets',getOnly(assetsRoute));
+  route('/api/projects/:id/assets/import',handleProjectWrite);
+  route('/api/projects/:id/storyboard-draft',draftRoute);
+  route('/api/projects/:id/timeline',getOnly(timelineRoute));
+  for(const suffix of ['', '/:previewId','/:previewId/media'])route('/api/projects/:id/timeline-preview'+suffix,handleTimelinePreview);
+  route('/api/projects/:id/reviews',handleReviewsRoute);
+  route('/api/projects/:id/readiness',handleReadiness);
+  route('/api/projects/:id/narrations',handleNarrations);
+  route('/api/projects/:id/export',(req,res,ctx,segments)=>handleExport(req,res,ctx,segments[2]));
+  for(const suffix of ['', '/preflight','/:renderId','/:renderId/cancel'])route('/api/projects/:id/renders'+suffix,handleRenders);
+  route('/api/projects/:id/shots/:shotId/first-frame',handleFirstFrameRoute);
+  route('/api/projects/:id/shots/:shotId/generation',handleGeneration);
+  for(const path of ['/capabilities','/suggestions','/suggestions/:id','/suggestions/:id/abort','/suggestions/:id/reject','/suggestions/:id/events','/demo-shot','/demo-scenario','/shot'])
+    route('/api/ai'+path,aiRoute);
+  route('/media/:id',mediaRoute);
+  for(const path of ['/auth/login','/auth/logout'])route(path,unknownRoute);
+  for(const path of SPA_PAGES)route(path,pageRoute);
+  if(legacyFixtureStatic){
+    for(const path of [...STATIC_FILES.keys(),...STATIC_MODULES.keys()])if(!SPA_PAGES.has(path))route(path,pageRoute);
+  }else route('/assets/:file',pageRoute);
+  app.all('/*',{onRequest:async(request,reply)=>{
+    reply.hijack();await onRequest(request.raw,reply.raw,unknownRoute);
+  }},()=>{});
+  return app;
 }
 
 export function createWorkbench(options = {}) {
   const workspacesRoot = resolve((options.workspacesRoot ?? process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT) || join(REPO_ROOT, 'workspaces'));
   const root = options.singleRootFixture && options.projectsRoot ? resolve(options.projectsRoot) : workspacesRoot;
-  const webDir = resolve(options.staticDir ?? join(PACKAGE_ROOT, 'web'));
+  const webDir = resolve(options.staticDir ?? join(PACKAGE_ROOT, 'frontend/dist'));
+  const legacyFixtureStatic=options.legacyFixtureStatic===true;
   const host = options.host ?? '127.0.0.1';
   // 端口由进程环境（PM2 通过 env 提供 STUDIO_WORKBENCH_PORT）决定，非法值回退 6888。
   const envPort = Number(process.env.STUDIO_WORKBENCH_PORT);
   const port = options.port ?? (Number.isInteger(envPort) && envPort >= 0 && process.env.STUDIO_WORKBENCH_PORT?.trim() && envPort <= 65535 ? envPort : 6888);
   // 分镜草稿写入默认关闭（4A2 方案）：仅 STUDIO_WORKBENCH_WRITE=1 启用，不接受选项覆盖。
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
-  const onRequest = (req, res) => {
-    const accepted=handle(req, res, ctx).catch(err => {
+  const onRequest = (req, res, handler) => {
+    const accepted=prepareRequest(req,res,ctx).then(prepared=>prepared&&handler(req,res,prepared.ctx,prepared.segments,prepared.url,prepared.trace)).catch(err => {
       const code=err instanceof DriveOfflineError?'DRIVE_OFFLINE':err instanceof McpOffline?'MCP_OFFLINE':
         err instanceof WorkspaceError?'WORKSPACE_ERROR':errorClass(err);
       res.playbackTrace?.('handler-error',{code});
@@ -1300,10 +1387,12 @@ export function createWorkbench(options = {}) {
     // Track handlers separately from socket activity: a disconnected client does not cancel a write.
     ctx.requests.add(accepted);
     accepted.then(()=>ctx.requests.delete(accepted),()=>ctx.requests.delete(accepted));
+    return accepted;
   };
-  const server = createServer(onRequest);
-  const lan = options.lanAddress ? createServer(onRequest) : null;
-  const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
+  const app=createRouter(onRequest,legacyFixtureStatic);
+  const server=app.server;
+  const lan=options.lanAddress?createRouter(onRequest,legacyFixtureStatic):null;
+  const ctx = {root,webDir,legacyFixtureStatic,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
     auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),timelinePreviews:createTimelinePreviews({renderTimeoutMs:options.timelinePreviewTimeoutMs}),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
   const contexts=new Map();
   function scoped(entry){
@@ -1353,24 +1442,17 @@ export function createWorkbench(options = {}) {
   return {
     server, root, webDir, host, port, writeEnabled,
     async start() {
-      const listen = (listener, address, number) => new Promise((done, fail) => {
-        listener.once('error', fail);
-        listener.listen(number, address, () => {
-          listener.removeListener('error', fail);
-          done();
-        });
-      });
-      await listen(server, host, port);
+      await app.listen({host,port});
       if (options.iosId) {
         try {
           const readStatus = options.tailnetStatus ?? tailnetStatus;
           const pair = {...tailnetPair(await readStatus(), options.iosId), deviceId: options.iosId};
           const number = server.address().port;
-          ctx.tailnet = createServer(onRequest);
-          ctx.tailnet.on('connection', socket => {
+          ctx.tailnet = createRouter(onRequest,legacyFixtureStatic);
+          ctx.tailnet.server.on('connection', socket => {
             socket.deviceAllowed = allowTailnet(socket, pair, readStatus);
           });
-          await listen(ctx.tailnet, pair.local, number);
+          await ctx.tailnet.listen({host:pair.local,port:number});
           console.log('工作台 Tailscale 入口：http://' + pair.local + ':' + number);
         } catch (err) {
           console.error('Tailscale 入口未启用，请检查设备和本机服务。', err.name);
@@ -1379,7 +1461,7 @@ export function createWorkbench(options = {}) {
       if (lan) {
         try {
           ctx.lanPeers = lanPeers(ctx.lanAddress);
-          await listen(lan, ctx.lanAddress, server.address().port);
+          await lan.listen({host:ctx.lanAddress,port:server.address().port});
           console.log('工作台局域网入口：http://' + ctx.lanAddress + ':' + server.address().port);
         } catch (err) {
           console.error('局域网入口启动失败，仅本机可用：', err.message);
@@ -1402,9 +1484,9 @@ export function createWorkbench(options = {}) {
         for(const c of contexts.values())await c.draft.whenDrained().catch(err => console.error('等待在途草稿写入结束失败：', err.name));
         // 客户端断线不能当作本地 FFmpeg 已停止，释放锁前仍等已接受的导出。
         for(const c of contexts.values())await Promise.allSettled(c.exports.values());
-        if (ctx.tailnet?.listening) await new Promise(done => ctx.tailnet.close(done));
-        if (lan?.listening) await new Promise(done => lan.close(() => done()));
-        await new Promise(done => server.close(() => done()));
+        if(ctx.tailnet)await ctx.tailnet.close();
+        if(lan)await lan.close();
+        await app.close();
         for(const c of contexts.values())await Promise.resolve(c.draft.releaseAll())
           .catch(err => console.error('释放草稿写锁失败：', err.name));
       })();

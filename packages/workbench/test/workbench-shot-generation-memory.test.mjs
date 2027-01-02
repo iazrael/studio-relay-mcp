@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createShotGeneration, shotVersion, diffInputs, ShotGenerationError } from '../server/workbench-shot-generation-memory.mjs';
+import { createShotGeneration, shotVersion, diffInputs, ShotGenerationError } from '../backend/workbench-shot-generation-memory.mjs';
 
 const baseline = { id: 'shot-01', locked: false, prompt: '保留奶牛造型', narration: '清晨的牧场',
   referenceIds: ['ref-1'], duration: 5 };
