@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   useInfiniteQuery,
@@ -6,9 +6,9 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useWorkbench, useGuard } from "../context";
-import { post, lightPreview } from "../scope";
+import { post, lightPreview, copyText } from "../scope";
 import { NativeMedia } from "../media/NativeMedia";
-import { BodyMode, Dialog, State } from "../ui";
+import { BodyMode, Dialog, State, useMobilePane } from "../ui";
 import css from "../styles/tasks.css?inline";
 const classes: Record<string, string> = {
   todo: "待处理",
@@ -76,6 +76,63 @@ type Task = {
   error?: unknown;
   [key: string]: unknown;
 };
+
+function TaskDiagnostics({
+  task,
+  meta,
+}: {
+  task: Task;
+  meta?: Record<string, unknown>;
+}) {
+  const plan = task.plan as Record<string, unknown> | undefined;
+  const fields: Record<string, unknown> = {
+    工具: task.kindLabel,
+    状态: task.recoveryLabel + "（" + String(task.state ?? "—") + "）",
+    创建时间: task.created,
+    会话: plan?.sessionKey,
+    模型: plan?.modelId,
+    思考等级: plan?.thinkingLevel,
+    生成超时: plan?.timeoutMs,
+  };
+  const sections = [
+    ["关联槽位", task.slots],
+    ["生成参数", task.args],
+    ["执行选项", plan?.options],
+    ["执行结果", task.result],
+    ["错误信息", task.error],
+  ];
+  return (
+    <details className="job-diagnostics">
+      <summary>技术详情</summary>
+      <dl className="kv detail__meta">
+        {Object.entries(fields)
+          .filter(([, v]) => v != null)
+          .map(([k, v]) => (
+            <Fragment key={k}>
+              <dt>{k}</dt>
+              <dd>{String(v)}</dd>
+            </Fragment>
+          ))}
+      </dl>
+      {sections
+        .filter(([, v]) => v != null)
+        .map(([k, v]) => (
+          <section className="detail__section" key={String(k)}>
+            <h3 className="detail__heading">{String(k)}</h3>
+            <pre className="kv__pre">
+              {typeof v === "string" ? v : JSON.stringify(v, null, 2)}
+            </pre>
+          </section>
+        ))}
+      {meta && (
+        <p className="detail__foot">
+          数据截至 {String(meta.readAt ?? "—")} · 来源{" "}
+          {String(meta.source ?? "—")}
+        </p>
+      )}
+    </details>
+  );
+}
 function TaskMedia({ item }: { item: NonNullable<Task["media"]>[number] }) {
   const { scope } = useWorkbench(),
     [zoom, setZoom] = useState(false),
@@ -94,7 +151,12 @@ function TaskMedia({ item }: { item: NonNullable<Task["media"]>[number] }) {
   return (
     <div className="media-item">
       <p className="media-item__head">
-        <span className="media-item__role">
+        <span
+          className={
+            "media-item__role" +
+            (item.role === "result" ? " media-item__role--result" : "")
+          }
+        >
           {item.role === "result" ? "产物" : "参考图"}
         </span>
         <span>{item.name ?? item.role}</span>
@@ -155,11 +217,13 @@ export function Tasks() {
     qc = useQueryClient();
   const selected = new URLSearchParams(loc.search).get("task"),
     storageKey = "workbench:spa:tasks:" + scope.id + ":" + (project ?? "all");
-  const [filter, setFilter] = useState(
-      () => sessionStorage.getItem(storageKey + ":filter") ?? "todo",
+  const [filter, setFilter] = useState(() =>
+      selected
+        ? "all"
+        : (sessionStorage.getItem(storageKey + ":filter") ?? "todo"),
     ),
     [q, setQ] = useState(
-      () => sessionStorage.getItem(storageKey + ":query") ?? "",
+      () => selected ?? sessionStorage.getItem(storageKey + ":query") ?? "",
     ),
     [filters, setFilters] = useState(false),
     [showSlots, setShowSlots] = useState(false);
@@ -198,7 +262,7 @@ export function Tasks() {
   const rows: Task[] = list.data?.pages.flatMap((p) => p.tasks) || [],
     counts = list.data?.pages[0]?.classCounts || {},
     meta = list.data?.pages[0]?.meta;
-  const detail = useQuery<{ task: Task }>({
+  const detail = useQuery<{ task: Task; meta?: Record<string, unknown> }>({
     queryKey: [scope.id, "task", selected],
     enabled: !!selected,
     queryFn: ({ signal }) =>
@@ -236,6 +300,12 @@ export function Tasks() {
     else p.delete("task");
     return "/tasks.html?" + p;
   };
+  useMobilePane(
+    "detail",
+    !!selected,
+    () => navigate(href(null)),
+    ".spa-topbar,.board",
+  );
   const task = detail.data?.task,
     actions = [...(task?.actions || [])].sort(
       (a, b) => order.indexOf(a) - order.indexOf(b),
@@ -327,10 +397,11 @@ export function Tasks() {
                 </button>
               ))}
           </div>
-          <div className="segmented" id="task-filters">
+          <div className="segmented" id="state-filter">
             {["todo", "all", "active", "done", "history"].map((k) => (
               <button
                 key={k}
+                data-class={k}
                 aria-pressed={filter === k}
                 onClick={() => setFilter(k)}
               >
@@ -554,7 +625,7 @@ export function Tasks() {
                                   .filter(Boolean)
                                   .join("\n");
                                 try {
-                                  await navigator.clipboard.writeText(text);
+                                  await copyText(text);
                                   setStatus({ id: task.id, title: "已复制" });
                                 } catch {
                                   setStatus({
@@ -588,23 +659,50 @@ export function Tasks() {
                           )}
                       </div>
                       {task.externalBlockers && (
-                        <p>另有任务占用执行资源，需等待其完成。</p>
+                        <p className="task-action-note">
+                          另有任务占用执行资源，需等待其完成。
+                        </p>
                       )}
-                      {task.unavailable && <p>{task.unavailable}</p>}
+                      {task.unavailable && (
+                        <p className="task-action-note">{task.unavailable}</p>
+                      )}
                       {status?.id === task.id && (
-                        <p role="status" id="action-status">
+                        <p
+                          role="status"
+                          id="action-status"
+                          className={
+                            "action-status action-status--" +
+                            (status.error ? "error" : busy ? "pending" : "ok")
+                          }
+                        >
                           {status.title}
                         </p>
                       )}
                     </section>
-                    {task.media?.map((m, i) => (
-                      <TaskMedia key={m.url + ":" + i} item={m} />
-                    ))}
-                    <details>
-                      <summary>任务参数与运行详情</summary>
-                      <pre>{JSON.stringify(task.args, null, 2)}</pre>
-                      {task.error != null && <p>{String(task.error)}</p>}
-                    </details>
+                    {task.error != null &&
+                      ["review", "download", "resubmit", "resume"].includes(
+                        task.recovery,
+                      ) && (
+                        <details className="task-error-details">
+                          <summary>查看具体中断原因</summary>
+                          <p className="kv__pre">{String(task.error)}</p>
+                        </details>
+                      )}
+                    {task.media?.length ? (
+                      <section className="detail__section detail__media">
+                        <h3 className="detail__heading">产物与参考图</h3>
+                        {task.media.map((m) => (
+                          <TaskMedia key={m.url + ":" + m.role} item={m} />
+                        ))}
+                      </section>
+                    ) : (
+                      task.recovery === "done" && (
+                        <p className="detail-media-note">
+                          此任务已完成，没有可直接预览的本机媒体。
+                        </p>
+                      )
+                    )}
+                    <TaskDiagnostics task={task} meta={detail.data?.meta} />
                   </div>
                 )
               )}
@@ -620,10 +718,19 @@ export function Tasks() {
           title="任务筛选"
           onClose={() => setFilters(false)}
         >
+          <label>
+            搜索任务编号
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
           <div className="segmented">
             {Object.entries(classes).map(([k, label]) => (
               <button
                 key={k}
+                data-class={k}
                 aria-pressed={filter === k}
                 onClick={() => {
                   setFilter(k);

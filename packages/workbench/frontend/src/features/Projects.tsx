@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkbench, useGuard } from "../context";
 import { projectPath, post, lightPreview } from "../scope";
 import { NativeMedia } from "../media/NativeMedia";
-import { BodyMode, Dialog, State } from "../ui";
+import { BodyMode, Dialog, State, useMobilePane } from "../ui";
 type Asset = {
   id: string;
   name: string;
@@ -272,13 +272,28 @@ export function Projects() {
   }, [context, key]);
   const update = (patch: Partial<typeof context>) =>
     setContext((c) => ({ ...c, ...patch }));
+  const setView = (view: string) => {
+    update({ view, q: "", kind: "all", version: "all", selected: "" });
+    const params = new URLSearchParams(location.search);
+    if (view === "outputs") params.set("view", view);
+    else params.delete("view");
+    navigate(location.pathname + (params.size ? "?" + params : ""), {
+      replace: true,
+    });
+  };
   const route = (p: string | null, r = "/", hash = "") =>
     scope.url(projectPath(p, r, hash));
   const goProject = (id: string | null) => navigate(route(id));
   const current = all.find((a) => a.id === context.selected);
+  useMobilePane(
+    "preview",
+    !!current,
+    () => update({ selected: "" }),
+    ".spa-topbar,.projects,.library",
+  );
   const filtered = all.filter(
     (a) =>
-      (context.view === "outputs" ? output(a) : !output(a)) &&
+      (context.view === "outputs" ? output(a) : true) &&
       (context.kind === "all" || a.kind === context.kind) &&
       (context.version === "all" || version(a.path) === context.version) &&
       (!context.q || a.path.toLowerCase().includes(context.q.toLowerCase())),
@@ -300,6 +315,10 @@ export function Projects() {
       pending: ["生成任务进行中", "查看任务", "#generation"],
     };
   const nextAction = next ? actions[next.state] : null;
+  const outputReady =
+    !next && ready?.delivery?.state === "current" && all.some(output);
+  const exporting = !next && ready?.delivery?.state === "in_progress";
+
   return (
     <>
       <BodyMode
@@ -461,40 +480,68 @@ export function Projects() {
                   </nav>
                 </div>
               </section>
-              {ready?.writable && writable && (
-                <section className="project-next-card" aria-label="下一步">
-                  <div className="project-next-card__body">
-                    <strong>
-                      {ready.conflict
-                        ? "草稿来源有变化"
-                        : (nextAction?.[0] ??
-                          (!shots.length ? "尚未编排镜头" : "画面已就绪"))}
-                    </strong>
-                    <span>
-                      {shots.filter((s: any) => s.adopted).length}/
-                      {shots.length} 镜画面就绪
-                    </span>
-                  </div>
-                  <Link
-                    className="btn btn--primary project-next-card__action"
-                    to={scope.url(
-                      projectPath(project) +
-                        (next
-                          ? "&shot=" + encodeURIComponent(next.shotId)
-                          : "") +
-                        (ready.conflict
-                          ? ""
-                          : (nextAction?.[2] ??
-                            (!shots.length ? "#plan" : "#timeline"))),
+              {ready?.writable &&
+                writable &&
+                !(outputReady && context.view === "outputs") &&
+                !(
+                  !shots.length &&
+                  !all.length &&
+                  context.view === "library"
+                ) && (
+                  <section className="project-next-card" aria-label="下一步">
+                    <div className="project-next-card__body">
+                      <strong>
+                        {ready.conflict
+                          ? "草稿来源有变化"
+                          : (nextAction?.[0] ??
+                            (!shots.length
+                              ? "尚未编排镜头"
+                              : outputReady
+                                ? "当前成片已完成"
+                                : exporting
+                                  ? "正在导出成片"
+                                  : ready?.render?.state === "ready"
+                                    ? "画面已就绪"
+                                    : "剪辑待核对"))}
+                      </strong>
+                      <span>
+                        {shots.filter((s: any) => s.adopted).length}/
+                        {shots.length} 镜画面就绪
+                      </span>
+                    </div>
+                    {outputReady ? (
+                      <button
+                        className="btn btn--primary project-next-card__action"
+                        onClick={() => setView("outputs")}
+                      >
+                        查看成片
+                      </button>
+                    ) : (
+                      <Link
+                        className="btn btn--primary project-next-card__action"
+                        to={scope.url(
+                          projectPath(project) +
+                            (next
+                              ? "&shot=" + encodeURIComponent(next.shotId)
+                              : "") +
+                            (ready.conflict
+                              ? ""
+                              : (nextAction?.[2] ??
+                                (!shots.length ? "#plan" : "#timeline"))),
+                        )}
+                      >
+                        {ready.conflict
+                          ? "核对草稿"
+                          : (nextAction?.[1] ??
+                            (!shots.length
+                              ? "写分镜"
+                              : exporting
+                                ? "查看导出"
+                                : "进入剪辑"))}
+                      </Link>
                     )}
-                  >
-                    {ready.conflict
-                      ? "核对草稿"
-                      : (nextAction?.[1] ??
-                        (!shots.length ? "写分镜" : "进入剪辑"))}
-                  </Link>
-                </section>
-              )}
+                  </section>
+                )}
               <div className="asset-tabs" id="asset-tabs">
                 {["library", "outputs"].map((v) => (
                   <button
@@ -502,27 +549,41 @@ export function Projects() {
                     key={v}
                     data-view={v}
                     aria-pressed={context.view === v}
-                    onClick={() =>
-                      update({
-                        view: v,
-                        q: "",
-                        kind: "all",
-                        version: "all",
-                        selected: "",
-                      })
-                    }
+                    onClick={() => setView(v)}
                   >
                     {v === "library" ? "素材库" : "成片"}
                   </button>
                 ))}
+                {context.view === "library" && (
+                  <div
+                    className="mobile-inline-kinds"
+                    role="group"
+                    aria-label="按类型筛选"
+                  >
+                    {Object.entries(labels).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={context.kind === k}
+                        data-kind={k}
+                        onClick={() => update({ kind: k })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="mobile-filter"
                   aria-label="搜索与筛选"
-                  data-glyph="search"
                   onClick={() => setFilter(true)}
                 >
-                  筛选
+                  <svg className="icon" aria-hidden="true" viewBox="0 0 24 24">
+                    <circle cx="10.5" cy="10.5" r="6" />
+                    <path d="M15 15l5 5" />
+                  </svg>
+                  <span className="visually-hidden">筛选</span>
                 </button>
               </div>
               <div className="toolbar">
@@ -557,7 +618,7 @@ export function Projects() {
                   筛选
                 </button>
               </div>
-              <p id="import-status" role="status">
+              <p id="import-status" role="status" hidden={!importStatus}>
                 {importStatus}
               </p>
               <div id="stage" className="stage">

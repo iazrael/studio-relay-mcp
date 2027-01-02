@@ -49,3 +49,20 @@ export const projectPath = (
   route = "/storyboard.html",
   hash = "",
 ) => route + (id ? "?project=" + encodeURIComponent(id) : "") + hash;
+export async function copyText(text: string) {
+  if (navigator.clipboard?.writeText)
+    return navigator.clipboard.writeText(text);
+  const previous = document.activeElement as HTMLElement | null;
+  const field = document.createElement("textarea");
+  field.readOnly = true;
+  field.value = text;
+  field.style.cssText = "position:fixed;top:0;opacity:0";
+  document.body.append(field);
+  try {
+    field.select();
+    if (!document.execCommand("copy")) throw Error("浏览器拒绝复制");
+  } finally {
+    field.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}

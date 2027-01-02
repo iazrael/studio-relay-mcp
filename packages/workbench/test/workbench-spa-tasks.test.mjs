@@ -69,8 +69,7 @@ browserTest('production SPA: retry, explicit collect, reconcile fingerprint, wor
   await page.getByRole('button',{name:'返回',exact:true}).click();
   await page.getByRole('button',{name:'切换工作区：创作演示'}).click();
   await page.getByRole('button',{name:/独立工作区/}).click();
-  await page.waitForURL('**/?workspace=other');
-  await page.locator('#project-tasks').click();
+  await page.waitForURL('**/tasks.html?workspace=other');
   await page.locator('.task-row[data-id="other-workspace-job"]').waitFor();
   assert.equal(await page.locator('.task-row[data-id="scene-07-not-sent"]').count(),0);
   assert.equal(await page.evaluate(()=>window.__workbenchBootId),nonce);

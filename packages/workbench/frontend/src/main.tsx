@@ -247,10 +247,12 @@ function App() {
       next.url(
         preserve
           ? path + location.search + location.hash
-          : projectPath(
-              storage(sessionStorage, "workbench:last-project:" + dest),
-              "/",
-            ),
+          : route === "tasks"
+            ? "/tasks.html"
+            : projectPath(
+                storage(sessionStorage, "workbench:last-project:" + dest),
+                "/",
+              ),
       ),
     );
   };
@@ -346,7 +348,7 @@ function App() {
                 }
                 className="btn btn--ghost compact-action"
                 data-glyph="library"
-                
+
                 to={scope.url(projectPath(project, "/"))}
               >
                 素材库

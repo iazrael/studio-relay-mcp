@@ -192,3 +192,97 @@
     min-height: 44px;
   }
 }
+.mobile-inline-kinds {
+  display: none;
+}
+@media (max-width: 767px) {
+  .spa-content .asset-tabs {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    padding: 0 4px;
+    min-height: 44px;
+  }
+  .spa-content .asset-tabs > button[data-view] {
+    min-width: 44px;
+    padding-inline: 5px;
+    font-size: 13px;
+    min-height: 44px;
+  }
+  .spa-content .asset-tabs .mobile-inline-kinds {
+    display: flex;
+    flex: 1;
+    justify-content: center;
+    align-items: center;
+    min-width: 0;
+  }
+  .spa-content .asset-tabs .mobile-inline-kinds button {
+    position: relative;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 2px;
+    font-size: 12px;
+    border: 0;
+    color: var(--text-2);
+  }
+  .spa-content .asset-tabs .mobile-inline-kinds button[aria-pressed="true"] {
+    color: var(--accent);
+    font-weight: 650;
+    background: var(--accent-fill);
+    border-radius: 8px;
+  }
+  .spa-content
+    .asset-tabs
+    .mobile-inline-kinds
+    button[aria-pressed="true"]::after {
+    display: none;
+  }
+  .spa-content .asset-tabs .mobile-filter {
+    padding: 0;
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    margin: 0;
+    flex-shrink: 0;
+  }
+  .spa-content .asset-tabs .mobile-filter .icon {
+    stroke: currentColor;
+    stroke-width: 1.8;
+    fill: none;
+    width: 20px;
+    height: 20px;
+  }
+  .spa-content .library > .toolbar {
+    display: none;
+  }
+  .spa-content .task-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(80px, auto);
+    gap: 5px;
+    align-items: center;
+    padding: 7px 10px;
+    min-height: 64px;
+  }
+  .spa-content .task-row__title {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .spa-content .task-row__id {
+    max-width: 100%;
+  }
+  .spa-content .task-row__side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .spa-content .task-row__error {
+    font-size: 11px;
+  }
+  .spa-content .task-row__side time {
+    font-size: 10px;
+  }
+}

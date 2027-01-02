@@ -174,7 +174,7 @@ if (MODE === 'sim') {
   timeline = {open() {}, setSource() {}, setProjection() {}, setError() {}, setAssets() {}, update() {}, reset() {}};
 } else {
   try {
-    
+
     const { createTimeline } = libs.timeline;
     timeline = createTimeline($('timeline'), {project:{
       import:async file=>{if(file.size>100*1024*1024)throw Error('文件超过 100 MiB');const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets/import?name=${encodeURIComponent(file.name)}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});await loadAssets(timelineDataEpoch);return out;},
