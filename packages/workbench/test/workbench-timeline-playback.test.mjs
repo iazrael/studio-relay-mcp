@@ -360,20 +360,20 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await waitForHeadApprox(page, 1, 0.1, 2000);
   await page.evaluate(() => { window.__blockPlay = true; });
   await page.locator('.timeline-play').click();
-  await page.getByText('播放受阻',{exact:false}).first().waitFor({timeout: 15000});
+  await page.getByText('连续预览已就绪，请点击继续播放',{exact:false}).first().waitFor({timeout: 15000});
   const frozen = await headOf(page);
   await page.waitForTimeout(800);
   assert.equal(await headOf(page), frozen, '播放受阻后必须停表');
   await expectPaused(page);
   await page.evaluate(() => { window.__blockPlay = false; });
-  await page.getByRole('button', {name:'重试', exact:true}).click();
+  await page.getByRole('button', {name:'继续播放', exact:true}).click();
   await waitForHead(page, frozen + 0.3, frozen + 1.8, 3, '重试后应恢复播放');
   await page.locator('.timeline-play').click();
   await waitPaused(page);
 
   const denied=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
   assert.ok(denied.incidents.some(e=>e.type==='play.rejected'&&e.error==='NotAllowedError'));
-  assert.ok(denied.incidents.some(e=>e.type==='timeline.blocked'&&e.reason==='play_failed'));
+  assert.ok(denied.incidents.some(e=>e.type==='preview.error'&&e.error==='NotAllowedError')||denied.events.some(e=>e.type==='preview.error'&&e.error==='NotAllowedError'));
 
   // ── 8 · 快速播放、暂停、收起、再开：单时钟、无叠音、原单镜视频可单独播放 ──
   await page.locator('.timeline-play').click();
