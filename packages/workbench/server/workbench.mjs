@@ -8,17 +8,18 @@ import {createPlaybackTraces,playbackId,errorClass} from './playback-trace.mjs';
 import {createTimelinePreviews,previewError} from './workbench-timeline-preview.mjs';
 import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
-import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
-import {safeBytes} from './workbench-generation-ledger.mjs';
+import {projectOwners,ownerSource,redactBlockerText,scopedList,publicMeta} from './workbench-ownership.mjs';
+import {safeBytes,safeDir,once} from './workbench-generation-ledger.mjs';
 import {createPreviewCache, previewKey} from './workbench-preview.mjs';
 import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
 import { homedir, networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
 import { constants, createReadStream, existsSync, realpathSync } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import {createMcpClient,McpOffline,getJob} from './mcp-client.mjs';
+import {createMcpClient,McpOffline,getJob,readArtifact} from './mcp-client.mjs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDraftStore, handleStoryboardDraft } from './workbench-draft.mjs';
@@ -182,7 +183,7 @@ const KIND_LABELS = {
 };
 const RECOVERY_LABELS = {
   review: '待核对', download: '下载失败', resubmit: '待人工确认',
-  resume: '已挂起', active: '进行中', done: '已完成',
+  resume: '已挂起', active: '进行中', done: '已完成',history:'已重试',
 };
 
 const truncate = (text, limit) => (text.length > limit ? `${text.slice(0, limit)}…（已截断）` : text);
@@ -206,7 +207,8 @@ function redactValue(value, depth = 0) {
 function taskListItem(row){
   const {id,kind,state,recovery,created,downloadRetryable=false,error}=row;
   return {id,kind,state,recovery,created,downloadRetryable,kindLabel:KIND_LABELS[kind]??kind,
-    recoveryLabel:RECOVERY_LABELS[recovery],error:error?truncate(error,LIST_ERROR_LIMIT):null};
+    recoveryLabel:RECOVERY_LABELS[recovery],
+    ...Object.fromEntries(['replacementId','previousRequestId','retryRootId'].filter(k=>row[k]).map(k=>[k,row[k]])),error:error?truncate(error,LIST_ERROR_LIMIT):null};
 }
 function publicTask(row){
   const p=row.plan??{};
@@ -216,7 +218,7 @@ function publicTask(row){
       downloadTimeoutMs:p.downloadTimeoutMs??null,temporaryChat:p.temporaryChat===true,
       sessionKey:p.sessionKey??null,options:redactValue(p.options??{})},
     args:redactValue(row.args??{}),result:row.state==='complete'?redactValue(row.result??{}):null,
-    error:row.error?truncate(row.error,ERROR_LIMIT):null,slots:row.slots??[],actions:row.actions??[],media:[]};
+    unavailable:row.unavailable??null,error:row.error?truncate(row.error,ERROR_LIMIT):null,slots:row.slots??[],actions:[...(row.actions??[])],media:[]};
 }
 
 // 只为大小相符的候选文件计算指纹。缓存限本次服务，文件替换后重新计算。
@@ -260,7 +262,7 @@ async function collectMediaLinks(ctx, rootReal, projects, request_id, remaining,
     for(const x of reply.links){
       if((request_id&&request_id!==x.request_id)||!['reference','result'].includes(x.role)||!bySize.has(x.bytes))continue;
       for(const {file,asset,projectId} of bySize.get(x.bytes)){
-        if(owners&&owners.get(x.request_id)!==projectId)continue;
+        if(owners&&ownerSource(owners,{id:x.request_id,retryRootId:x.retryRootId})?.projectId!==projectId)continue;
         if(remaining()<=0||signal.aborted)return new Map();
         try{
           const info=await lstat(file);
@@ -284,6 +286,44 @@ async function taskMedia(ctx,row){
   return [...links.values()].flat().map(({asset,role})=>({...asset,role}));
 }
 
+function sourceLink(source){
+  if(!source)return null;
+  const p=new URLSearchParams({project:source.projectId});
+  if(source.shotId)p.set('shot',source.shotId);
+  const hash={generation:'#generation',firstFrame:'#first-frame',narration:'#timeline',native:'#generation'}[source.type];
+  if(hash)return {url:'/storyboard.html?'+p+hash,label:source.type==='narration'?'打开旁白编辑':'打开原镜头'};
+  return {url:'/?'+new URLSearchParams({project:source.projectId}),label:'打开工程素材'};
+}
+const collectFormat=job=>job.state==='complete'&&/^[a-f0-9]{64}$/.test(job.result?.sha256??'')&&
+  ['png','jpg','webp','wav','mp3','mp4'].includes(job.result?.format??'')?job.result.format:null;
+async function collectStudioRetry(ctx,job,source){
+  const fmt=collectFormat(job);
+  if(!ctx.writeEnabled||source?.type!=='studio'||!job.retryRootId||!fmt)throw Error('本任务不能直接收录。');
+  const root=await openRoot(ctx.root),dir=join(root,source.projectId,'制作');
+  if(await realpath(dir)!==dir)throw Error('制作目录未连接。');
+  const name=job.id+'.'+fmt;
+  const bytes=await readArtifact(ctx.mcp,job.id,job.result,{expectedName:new RegExp('^'+job.id+'\\.'+fmt+'$')});
+  const current=await getJob(ctx.mcp,job.id);
+  if(!current||current.state!=='complete'||current.result?.sha256!==job.result.sha256||
+    ownerSource(await ctx.owners(),current)?.projectId!==source.projectId)throw Error('任务或工程状态已改变，请刷新。');
+  // Reuse the workbench import path's media decoding, same-directory
+  // checks and exclusive link. Identical previously collected bytes are a
+  // successful idempotent result, never overwrite an existing different file.
+  await safeDir(dir,'jobs/studio-retries');
+  // A portable intent records the exact MCP lineage and hash, even if a
+  // subsequent copy fails. The presence of the hash-matched asset, not this
+  // record alone, means collection succeeded.
+  await once(dir,'jobs/studio-retries/'+job.id+'.json',Buffer.from(JSON.stringify({
+    schemaVersion:1,requestId:job.id,previousRequestId:job.previousRequestId,
+    retryRootId:job.retryRootId,kind:job.kind,asset:'assets/'+name,sha256:job.result.sha256,bytes:job.result.bytes,
+  })));
+  const stored=await safeBytes(dir,'assets/'+name);
+  if(stored?.equals(bytes))return {message:'产物已收录到工程素材库。'};
+  const stream=Readable.from([bytes]);stream.headers={'content-type':'application/octet-stream','content-length':String(bytes.length)};stream.complete=true;
+  const {importAsset}=await import('./workbench-projects.mjs');
+  await importAsset(stream,root,source.projectId,name);
+  return {message:'已收录到工程素材库。'};
+}
 const sendJson = (res, status, body) => {
   const data = Buffer.from(JSON.stringify(body,res.workspaceId?((key,value)=>{
     if(!['url','mediaUrl'].includes(key)||typeof value!=='string'||!/^\/media\/[A-Za-z0-9_-]+(?:\?|$)/.test(value))return value;
@@ -916,17 +956,31 @@ async function handle(req, res, ctx) {
       if (!id.ok || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value)) return sendError(res, 400, '任务编号无效。');
       const body = await readActionJson(req, res);
       if (body === undefined) return;
-      const names = ['studio_reconcile', 'flow_reconcile', 'job_retry_download', 'flow_download', 'resume'];
+      const names = ['studio_reconcile', 'flow_reconcile', 'job_retry_download', 'flow_download', 'resume','resubmit','collect_retry'];
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action','confirmed','fingerprint'].includes(k)) ||
           !names.includes(body.action) || body.confirmed !== true ||
           (body.fingerprint !== undefined && (body.action !== 'studio_reconcile' || typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(body.fingerprint)))) return sendError(res, 400, '操作参数无效。');
-      if(ctx.manifest&&!(await ctx.owners()).get(id.value))return sendError(res,404,'任务不属于此工作区。');
+      let source=null,job=null;
+      if(ctx.manifest){
+        const owners=await ctx.owners();
+        // Fetch the owner's public row only for lineage verification; no
+        // detail, action or path is returned unless the root claim is unique.
+        job=await getJob(ctx.mcp,id.value);
+        source=ownerSource(owners,job);
+        if(!source)return sendError(res,404,'任务不属于此工作区。');
+        if(body.action==='resubmit'&&source.type!=='studio')return sendError(res,409,'请回到原制作流程重新确认。');
+      }
+      if(body.action==='collect_retry'&&!writeAllowed(req,res,ctx))return;
+      if(body.action==='collect_retry'&&(!job||source?.type!=='studio'||!job.retryRootId))return sendError(res,409,'此任务不支持直接收录。');
       if (ctx.busy.has(id.value)) return sendError(res, 409, '该任务正在处理，请稍后刷新。');
       ctx.busy.add(id.value);
       try {
+        if(body.action==='collect_retry')return sendJson(res,200,await collectStudioRetry(ctx,job,source));
         return sendJson(res, 200, await ctx.mcp.call('job_action',{request_id:id.value,action:body.action,...(body.fingerprint?{fingerprint:body.fingerprint}:{})}));
       } catch (err) {
         if(err instanceof McpOffline)return sendError(res,503,err.message);
+        if(body.action==='resubmit'&&err.code==='RETRY_PLAN_CHANGED')return sendError(res,409,'当前生成配置与原任务不同，未重新提交。请回到原制作流程确认参数。');
+        if(body.action==='resubmit'&&err.code==='RETRY_NOT_READY')return sendError(res,409,'原任务已变化，或生成服务尚未就绪。请刷新处理条件。');
         if (body.action === 'studio_reconcile' && body.fingerprint && err.code === 'RECONCILE_CHANGED') {
           return sendJson(res, 409, {error:'任务或网页产物已变化，请重新核对。',code:'RECONCILE_CHANGED'});
         }
@@ -1044,20 +1098,42 @@ async function handle(req, res, ctx) {
       const id=decodeSegment(segments[2]);
       if(!id.ok||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(id.value))return sendError(res,400,'任务编号无效。');
       const owners=ctx.manifest?await ctx.owners():null;
-      if(owners&&!owners.get(id.value))return sendError(res,404,'任务不属于此工作区。');
+
       const {job,meta}=await ctx.mcp.call('job_detail',{request_id:id.value});
       if(!job||job.id!==id.value)return sendError(res,404,'任务编号不存在。');
+      const source=owners?ownerSource(owners,job):null;
+      if(owners&&!source)return sendError(res,404,'任务不属于此工作区。');
       const task=publicTask(job);
-      if(owners&&task.blockingRequestIds)task.blockingRequestIds=task.blockingRequestIds.filter(other=>owners.get(other));
+      if(owners&&task.blockingRequestIds){
+        // Only link blockers explicitly owned by this workspace. Other
+        // workspace IDs must not leak; still retain a generic blocker hint.
+        const n=task.blockingRequestIds.length;
+        task.blockingRequestIds=task.blockingRequestIds.filter(other=>owners.get(other));
+        if(task.blockingRequestIds.length<n)task.externalBlockers=true;
+        task.error=redactBlockerText(owners,task.error);
+      }
+      if(owners)task.slots=task.slots.map(s=>({...s,reason:redactBlockerText(owners,s.reason)}));
+      if(source){
+        task.sourceLink=sourceLink(source);
+        if(source.type!=='studio'&&task.actions.includes('resubmit')){
+          task.actions=task.actions.filter(a=>a!=='resubmit');
+          task.unavailable='请在原制作流程确认参数后重新提交。';
+        }
+      }
       if(ctx.busy.has(id.value))task.actions=[];
       task.media=await taskMedia(ctx,job);
+      if(source?.type==='studio'&&job.retryRootId&&collectFormat(job)&&!task.media.some(m=>m.role==='result')){
+        if(ctx.writeEnabled&&!ctx.busy.has(id.value))task.actions.push('collect_retry');
+        else task.unavailable='工程当前只读，启用写入后可收录产物。';
+      }
       return sendJson(res,200,{task,meta:owners?publicMeta(meta):meta});
     }
     if(segments.length===2&&segments[1]==='slots'){
       const [{tabs,legacy},{meta}]=await Promise.all([ctx.mcp.call('browser_tabs',{}),ctx.mcp.call('job_revision',{})]);
       const owners=ctx.manifest?await ctx.owners():null;
-      const slots=tabs.filter(t=>!owners||owners.get(t.request_id)).map(({request_id,state,...v})=>({...v,jobId:request_id,jobState:state??null}));
-      return sendJson(res,200,{slots,legacy:legacy.filter(t=>!owners||owners.get(t.request_id)),meta:owners?publicMeta(meta):meta});
+      const visible=t=>!owners||ownerSource(owners,{id:t.request_id,retryRootId:t.retryRootId});
+      const slots=tabs.filter(visible).map(({request_id,state,reason,...v})=>({...v,reason:owners?redactBlockerText(owners,reason):reason,jobId:request_id,jobState:state??null}));
+      return sendJson(res,200,{slots,legacy:legacy.filter(visible),meta:owners?publicMeta(meta):meta});
     }
     return sendError(res, 404, '未知路径。');
   }
@@ -1126,7 +1202,7 @@ export function createWorkbench(options = {}) {
         for(const w of await ctx.registry.available()){
           if(w.manifest.id===c.manifest.id)continue;
           const other=w.root;
-          for(const id of (await projectOwners(other,await listProjects(other))).keys())mine.delete(id);
+          for(const id of (await projectOwners(other,await listProjects(other))).keys()){mine.delete(id);mine.excluded.add(id);}
         }
       }
       return mine;

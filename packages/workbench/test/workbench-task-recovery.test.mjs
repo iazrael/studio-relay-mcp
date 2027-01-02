@@ -1,0 +1,74 @@
+import {testFor} from './suite-profile.mjs';
+import assert from 'node:assert/strict';
+import {readFile,mkdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {startRecoveryFixture} from './task-recovery-fixture.mjs';
+const test=testFor('unit'),browserTest=testFor('workbench'),mediaTest=testFor('media');
+
+test('real HTTP: retry follows explicit lineage, rejects stale/foreign and keeps history',async t=>{
+  const f=await startRecoveryFixture();t.after(f.close);
+  const api=(id,ws='demo')=>f.base+'/api/tasks/'+id+'?workspace='+ws;
+  const list=async(ws)=>await(await fetch(f.base+'/api/tasks?workspace='+ws)).json();
+  const act=(id,action,ws='demo')=>f.post('/api/tasks/'+id+'/actions?workspace='+ws,{action,confirmed:true});
+  assert.equal((await fetch(api('scene-01-replacement'))).status,200);
+  assert.equal((await fetch(api('scene-01-replacement','other'))).status,404);
+  const current=await list('demo');assert.ok(current.tasks.some(x=>x.id==='scene-01-replacement'));assert.ok(!current.tasks.some(x=>x.id==='other-workspace-job'));
+  assert.equal(current.classCounts.history,1);
+  const paused=await(await fetch(api('voice-paused'))).json();assert.deepEqual(paused.task.actions,[]);assert.ok(paused.task.unavailable);
+  assert.equal((await act('voice-paused','resubmit')).status,409);
+  assert.equal((await act('scene-06-unknown','resubmit')).status,409);
+  const blocked=await(await fetch(api('scene-03-held'))).json();assert.deepEqual(blocked.task.blockingRequestIds,['scene-02-earlier']);assert.equal(blocked.task.externalBlockers,true);
+  assert.ok(!JSON.stringify(blocked).includes('other-workspace-job'));
+  const [a,b]=await Promise.all([act('scene-07-not-sent','resubmit'),act('scene-07-not-sent','resubmit')]);assert.deepEqual([a.status,b.status].sort(),[200,409]);
+  const {replacementId}=await(a.ok?a:b).json();
+  const after=await list('demo');assert.equal(after.classCounts.history,2);assert.equal(after.classCounts.resubmit,1);
+  assert.ok(after.tasks.some(x=>x.id===replacementId));assert.equal((await act(replacementId,'collect_retry','other')).status,404);
+  assert.equal(f.calls.filter(x=>x[1]==='resubmit').length,1);
+});
+
+mediaTest('real HTTP: completed retry explicitly collects decoded hash-matched media and portable lineage',async t=>{
+  const f=await startRecoveryFixture();t.after(f.close);
+  const api=id=>f.base+'/api/tasks/'+id+'?workspace=demo';
+  const act=(id,action)=>f.post('/api/tasks/'+id+'/actions?workspace=demo',{action,confirmed:true});
+  const sent=await act('scene-07-not-sent','resubmit');assert.equal(sent.status,200);
+  const {replacementId}=await sent.json();
+  for(let i=0;i<40&&f.rows.get(replacementId).state!=='complete';i++)await new Promise(r=>setTimeout(r,50));
+  assert.equal(f.rows.get(replacementId).state,'complete');
+  const before=await(await fetch(api(replacementId))).json();assert.ok(before.task.actions.includes('collect_retry'));
+  assert.equal((await act(replacementId,'collect_retry')).status,200);
+  const saved=await readFile(join(f.workspaces,'demo',f.project,'制作','assets',replacementId+'.png'));
+  assert.deepEqual(saved,f.output);
+  const receipt=JSON.parse(await readFile(join(f.workspaces,'demo',f.project,'制作','jobs','studio-retries',replacementId+'.json'),'utf8'));
+  assert.equal(receipt.retryRootId,'scene-07-not-sent');assert.equal(receipt.previousRequestId,'scene-07-not-sent');
+  assert.equal(receipt.asset,'assets/'+replacementId+'.png');
+  const result=await(await fetch(api(replacementId))).json();assert.ok(result.task.media.some(x=>x.role==='result'));assert.ok(!result.task.actions.includes('collect_retry'));
+  assert.equal(f.calls.filter(x=>x[1]==='resubmit').length,1);
+});
+browserTest('phone: visible recovery choice above references, cancellation, replacement and collect, blocker navigation',async t=>{
+  const f=await startRecoveryFixture();t.after(f.close);
+  const {chromium}=await import('playwright');
+  const browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(10000);
+  await page.goto(f.url);
+  await page.locator('.task-row[data-id="scene-07-not-sent"]').click();
+  const retry=page.locator('[data-action=resubmit]');await retry.waitFor();
+  assert.ok((await retry.boundingBox()).y<(await page.locator('.detail__media').boundingBox()).y);
+  assert.ok(await retry.isVisible());
+  if(process.env.WORKBENCH_SHOTS){await mkdir(process.env.WORKBENCH_SHOTS,{recursive:true});await page.screenshot({path:join(process.env.WORKBENCH_SHOTS,'task-recovery-phone.png'),animations:'disabled'});}
+  await retry.click();await page.locator('#action-dialog-cancel').click();assert.equal(f.calls.length,0);
+  await retry.click();await page.locator('#action-dialog-confirm').click();
+  await page.locator('.action-status--ok').waitFor();
+  await page.getByRole('link',{name:'查看新任务',exact:true}).first().click();
+  await page.locator('[data-action=collect_retry]').waitFor({timeout:15000});
+  await page.locator('[data-action=collect_retry]').click();
+  await page.locator('#action-dialog-confirm').click();
+  await page.locator('.media-item__role--result').waitFor();
+  assert.equal(f.calls.filter(x=>x[1]==='resubmit').length,1);
+  await page.goto(f.url);
+  await page.locator('.task-row[data-id="scene-03-held"]').click();
+  await page.getByRole('link',{name:'处理阻塞任务：scene-02-earlier'}).click();
+  await page.locator('[data-action=resume]').waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false);
+});

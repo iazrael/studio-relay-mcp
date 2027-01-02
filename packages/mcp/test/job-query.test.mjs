@@ -123,7 +123,7 @@ test('owner task projection: pagination, recovery classification, proof redactio
     const {job}=await call('job_detail',{request_id:id});assert.equal(job.downloadRetryable,retry);assert.equal(job.result,null);
   }
   const held=(await call('job_detail',{request_id:'t-held-capacity'})).job;
-  assert.deepEqual(held.blockingRequestIds,['blocker-9','blocker-8']);assert.match(held.recoveryHint,/不会自动恢复/);
+  assert.deepEqual(held.blockingRequestIds,['t-held','blocker-9','blocker-8']);assert.match(held.recoveryHint,/不会自动恢复/);
   const complete=(await call('job_detail',{request_id:'t-complete'})).job;
   assert.equal(complete.result.clip_id,'clip-1');assert.equal(complete.result.timings_ms.generate,5);
   assert.equal(complete.slots[0].instance,hashEpoch(SECRET_EPOCH));assert.equal(complete.slots[0].jobState,'complete');

@@ -521,3 +521,13 @@ body[data-native-tasks=true] .task-service-state:active{background:var(--orange-
 @media (max-width: 1119px) {
   .state-block > .btn, .task-actions__row > .btn { min-height: 44px; min-width: 44px; }
 }
+
+/* Make recovery the first operation, not metadata below reference images. */
+.chip--resume { --tone:var(--yellow); --tint:var(--yellow-fill) }
+.task-actions__row > .btn { min-height:44px; text-decoration:none; justify-content:center; overflow-wrap:anywhere; max-width:100%; white-space:normal }
+.task-actions__row > .btn--primary { flex:1 1 100% }
+.task-action-note { color:var(--text-2); font-size:13px; line-height:1.5; overflow-wrap:anywhere }
+.task-row__error { color:var(--accent); font-weight:500 }
+.task-reference-preview .media-item__zoom img { max-height:144px; object-fit:contain }
+.task-error-details { padding-block:0; }
+.task-actions .action-status > a { align-self:start; min-height:44px; text-decoration:none }

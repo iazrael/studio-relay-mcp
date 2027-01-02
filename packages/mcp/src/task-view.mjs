@@ -11,7 +11,7 @@ const KIND_LABELS = {
 };
 const RECOVERY_LABELS = {
   review: '待核对', download: '下载失败', resubmit: '待人工确认',
-  resume: '已挂起', active: '进行中', done: '已完成',
+  resume: '已挂起', active: '进行中', done: '已完成', history:'已重试',
 };
 
 
@@ -36,7 +36,8 @@ function hasDownloadProof(kind, result) {
 // 状态 → 恢复分类。语义与 src/queue.mjs 的 view()/pump()/submit() 一致：
 // held 靠原工具原编号同参重提恢复（重启不会自动恢复），download_queued 属进行中，
 // download_held / held 可能因标签页容量挂起（result.capacity 为阻塞任务编号）。
-function recoveryOf(kind, state, result) {
+function recoveryOf(kind, state, result, replacementId) {
+  if(replacementId)return {class:'history',hint:'已重新提交新任务，保留本次记录。'};
   const capacity = Array.isArray(result?.capacity) && result.capacity.length ? result.capacity : null;
   switch (state) {
     case 'complete':
@@ -63,7 +64,7 @@ function recoveryOf(kind, state, result) {
     case 'blocked':
       return {
         class: 'resubmit',
-        hint: '中断发生在点击提交之前，本单未提交。请人工检查平台与页面状态后，用新的请求编号重新提交。',
+        hint: '本次未提交，不会产生新的生成结果。',
       };
     case 'held':
       return {
@@ -87,14 +88,15 @@ function taskListItem(job, recovery) {
     recoveryLabel: RECOVERY_LABELS[recovery.class],
     downloadRetryable: recovery.downloadRetryable === true,
     created: job.created,
+    ...Object.fromEntries(['replacementId','previousRequestId','retryRootId'].filter(k=>job[k]).map(k=>[k,job[k]])),
     error: job.error ? truncate(job.error, LIST_ERROR_LIMIT) : null,
   };
 }
 
 export function listTasks(db, query) {
-  const rows = db.prepare('SELECT id, kind, state, result, error, created FROM jobs ORDER BY created DESC, rowid DESC').all()
+  const rows = db.prepare('SELECT j.id, j.kind, j.state, j.result, j.error, j.created, outgoing.retry_id AS replacementId, incoming.original_id AS previousRequestId, incoming.root_id AS retryRootId FROM jobs j LEFT JOIN job_retries outgoing ON outgoing.original_id=j.id LEFT JOIN job_retries incoming ON incoming.retry_id=j.id ORDER BY j.created DESC, j.rowid DESC').all()
     .map(row => {
-      const recovery = recoveryOf(row.kind, row.state, parseJson(row.result));
+      const recovery = recoveryOf(row.kind, row.state, parseJson(row.result),row.replacementId);
       return { row, recovery };
     });
   const counts = {};
@@ -134,10 +136,24 @@ export function taskMeta(queue){
   return meta;
 }
 export function taskDetail(queue,id){
-  const row=queue.db.get(id);
-  if(!row)return null;
+  const raw=queue.db.get(id);
+  if(!raw)return null;
+  const row={...raw,...queue.db.retryLink(id)};
   const result=parseJson(row.result);
-  const recovery=recoveryOf(row.kind,row.state,result);
+  const recovery=recoveryOf(row.kind,row.state,result,row.replacementId);
+  const earlier=row.state==='held'&&queue.db.earlierHold(row.kind,parseJson(row.plan)?.sessionKey,id);
+  if(earlier)recovery.blockingRequestIds=[...new Set([earlier.id,...(recovery.blockingRequestIds??[])])];
+  const provider=row.kind.startsWith('flow_')?'Flow':'AI Studio';
+  const actions=availableActions(row,queue);
+  let unavailable=null;
+  if(!actions.length&&['resubmit','review','download','resume'].includes(recovery.class)){
+    if(queue.closing||queue.browserClosing)unavailable='服务正在关闭，请重启后刷新。';
+    else if(queue.paused.has(provider)&&['resubmit','resume'].includes(recovery.class))unavailable='生成服务已暂停。请先恢复平台状态并重启 MCP，再刷新。';
+    else if(recovery.blockingRequestIds?.length)unavailable='先处理阻塞任务。';
+    else if(row.state==='uncertain'&&(result?.pending||result?.browserResult)&&queue.worker)unavailable='等待当前生成任务结束，再刷新核对。';
+    else if(row.state==='uncertain')unavailable='没有可自动核对的原网页凭证，无法安全重发。请核实原平台是否已有结果。';
+    else unavailable='当前不满足安全操作条件。请查看错误后刷新。';
+  }
   const {browserResult,recoveryFile,capacity,pending,path,...publicResult}=result??{};
   const proof=browserResult&&Object.fromEntries(['imageKey','audioKey','clip_id','image_id','kind'].filter(k=>browserResult[k]!==undefined).map(k=>[k,browserResult[k]]));
   const slots=queue.db.tabDiagnostics().tabs.filter(t=>t.request_id===id).map(({request_id,state,...t})=>({...t,jobState:state??null}));
@@ -145,5 +161,5 @@ export function taskDetail(queue,id){
     ...(recovery.blockingRequestIds ? {blockingRequestIds:recovery.blockingRequestIds}:{}),
     args:parseJson(row.args),plan:parseJson(row.plan),timings_ms:result?.timings_ms??null,
     result:row.state==='complete'?{...publicResult,...(typeof path==='string'?{filename:basename(path)}:{}),...(proof?{browserResult:proof}:{})}:null,
-    actions:availableActions(row,queue),slots,error:row.error?truncate(row.error,ERROR_LIMIT):null};
+    actions,unavailable,slots,error:row.error?truncate(row.error,ERROR_LIMIT):null};
 }

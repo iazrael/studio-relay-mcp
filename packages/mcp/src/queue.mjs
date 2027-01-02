@@ -1,6 +1,7 @@
 import { ProviderError, isSafeError } from './errors.mjs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import { flowRecipe } from './flow.mjs';
 import { artifactFingerprint } from './artifact.mjs';
 import { acquire, Store } from './store.mjs';
@@ -47,7 +48,7 @@ export class JobQueue {
     this.studio=new Studio(root,config,open,this.db);
     this.closing=false;
   }
-  submit(kind,args) {
+  submit(kind,args,{schedule=true}={}) {
     if (this.closing) throw new Error('MCP 正在关闭。');
     if (this.browserClosing) throw new Error('Chrome 正在关闭，请等关闭完成后再提交新任务。');
     const paused=this.paused.get(service(kind));
@@ -74,8 +75,39 @@ export class JobQueue {
       this.db.set(job.id,'queued');
       job=this.db.get(job.id);
     }
-    this.schedule();
+    if(schedule)this.schedule();
     return view(job);
+  }
+  canRetryBlocked(job){
+    if(!job || job.state!=='blocked' || this.closing || this.browserClosing ||
+      this.paused.has(service(job.kind)) || this.db.retryLink(job.id)?.replacementId) return false;
+    try{
+      const result=JSON.parse(job.result??'{}');
+      const args=JSON.parse(job.args),plan=JSON.parse(job.plan);
+      // blocked is the queue's durable pre-submit state; any evidence of a
+      // submission boundary or previous rerun disqualifies an anomalous row.
+      return !!(result && typeof result==='object' && !Array.isArray(result) &&
+        !result.browserResult && !result.pending && !result.rerun && !result.recoveryFile &&
+        args?.request_id===job.id && plan && typeof plan==='object' && !Array.isArray(plan));
+    }catch{return false;}
+  }
+  retryBlocked(id){
+    const next=this.db.transaction(()=>{
+      const original=this.db.get(id);
+      if(!this.canRetryBlocked(original))throw Object.assign(Error('原任务不再具备重新提交资格，请刷新。'),{code:'RETRY_NOT_READY'});
+      const request_id='retry-'+randomUUID();
+      const args={...JSON.parse(original.args),request_id};
+      const receipt=this.submit(original.kind,args,{schedule:false});
+      const created=this.db.get(request_id);
+      if(!isDeepStrictEqual(JSON.parse(created.plan),JSON.parse(original.plan)))
+        throw Object.assign(Error('生成计划已变化，请回到原制作流程重新确认。'),{code:'RETRY_PLAN_CHANGED'});
+      // Queue insertion and lineage are one transaction. Lost HTTP replies,
+      // double-clicks and process restarts cannot spawn two replacements.
+      this.db.linkRetry(id,request_id);
+      return receipt;
+    });
+    this.schedule();
+    return next;
   }
   status(id,expectedFlow,expectedStudio) {
     const job=this.db.get(id);
