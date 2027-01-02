@@ -621,7 +621,7 @@ function clearFilters() {
   scheduleList();
 }
 
-function selectTask(id, opener) {
+function selectTask(id, opener, {withinDetail=false}={}) {
   state.selectedId = id;
   for (const row of document.querySelectorAll('.task-row[data-id]')) {
     const selected = row.dataset.id === id;
@@ -629,7 +629,7 @@ function selectTask(id, opener) {
     row.setAttribute('aria-pressed', String(selected));
   }
   loadDetail(id);
-  if (!mqDesktop.matches) openDetail(opener);
+  if (!mqDesktop.matches && (!withinDetail || document.body.dataset.detail !== 'open')) openDetail(opener);
 }
 
 /* ── 详情渲染 ─────────────────────────────────────────── */
@@ -736,6 +736,13 @@ function taskLink(id,label,primary=false){
   q.set('task',id);
   const a=el('a',`btn ui-press${primary?' btn--primary':''}`,label);
   a.href=workspaceUrl('/tasks.html?'+q);
+  // A normal click stays in this task-center view. The href is intentionally
+  // retained for copying, modified clicks and genuine external deep links.
+  a.addEventListener('click',e=>{
+    if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    selectTask(id,null,{withinDetail:true});
+  });
   return a;
 }
 
@@ -1140,6 +1147,7 @@ function renderDetail({ keepMedia = false } = {}) {
 /* ── 详情浮层（窄屏 / 中屏） ───────────────────────────── */
 
 let detailOpener = null;
+let detailListOrigin=null;
 let cancelPendingDetailClose = null;   // 未决关闭回调的清理句柄（animationend + 兜底 timer）
 function syncDetailIsolation() {
   const modal = !mqDesktop.matches && document.body.dataset.detail !== 'closed';
@@ -1159,6 +1167,8 @@ function openDetail(opener) {
   cancelPendingDetailClose?.();        // 关闭动画期间重开：撤销旧回调，防止把新详情关掉
   cancelPendingDetailClose = null;
   detailOpener = opener ?? null;
+  const stage=$('#stage'), rows=[...stage.querySelectorAll('.task-row[data-id]')];
+  detailListOrigin={id:opener?.dataset?.id??null,index:Math.max(0,rows.indexOf(opener)),scrollTop:stage.scrollTop};
   document.body.dataset.detail = 'open';
   syncDetailIsolation();
   $('#scrim').hidden = false;
@@ -1171,12 +1181,19 @@ function closeDetail({ immediate = false, skipFocus = false, pauseMedia = true }
     document.body.dataset.detail = 'closed';
     syncDetailIsolation();
     $('#scrim').hidden = true;
-    if (!skipFocus && detailOpener) {
-      // 实时刷新可能已经替换了打开详情时的那一行。
-      const row = detailOpener.isConnected ? detailOpener : $('#stage .task-row.is-selected');
-      (row ?? $('#task-search')).focus();
+    // The list may have refreshed while a replacement completed. Return to
+    // the original filter/search/viewport, not a new one-item ID search.
+    if(detailListOrigin){
+      const stage=$('#stage'),rows=[...stage.querySelectorAll('.task-row[data-id]')];
+      const origin=detailListOrigin;
+      if(!skipFocus){
+        const row=(detailOpener?.isConnected?detailOpener:rows.find(r=>r.dataset.id===origin.id))
+          ??rows[Math.min(origin.index,rows.length-1)];
+        (row??$('#task-view-toggle')).focus({preventScroll:true});
+        stage.scrollTop=origin.scrollTop;
+      }
     }
-    detailOpener = null;
+    detailOpener = null;detailListOrigin=null;
   };
   if (immediate || reduceMotion.matches) { finish(); return; }
   document.body.dataset.detail = 'closing';

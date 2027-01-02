@@ -81,6 +81,8 @@ browserTest('phone: visible recovery choice above references, cancellation, repl
   await page.locator('.task-row[data-id="scene-01-old"]').waitFor();
   await page.getByRole('button',{name:'查看待处理任务',exact:true}).click();
   assert.equal(await page.locator('.task-row[data-id="scene-01-old"]').count(),0);
+  await page.locator('.task-row[data-id="scene-07-not-sent"]').scrollIntoViewIfNeeded();
+  const listScrollBefore=await page.locator('#stage').evaluate(n=>n.scrollTop);
   await page.locator('.task-row[data-id="scene-07-not-sent"]').click();
   const retry=page.locator('[data-action=resubmit]');await retry.waitFor();
   assert.ok((await retry.boundingBox()).y<(await page.locator('.detail__media').boundingBox()).y);
@@ -95,9 +97,35 @@ browserTest('phone: visible recovery choice above references, cancellation, repl
   await page.locator('#action-dialog-confirm').click();
   await page.locator('.media-item__role--result').waitFor();
   assert.equal(f.calls.filter(x=>x[1]==='resubmit').length,1);
-  await page.goto(f.url);
+  assert.equal(page.url(),f.url,'internal replacement navigation does not replace queue context');
+  await page.locator('.detail__close').click();
+  await page.waitForFunction(()=>document.body.dataset.detail==='closed');
+  assert.equal(await page.locator('#state-filter [data-class=todo]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#task-search').inputValue(),'');
+  assert.equal(await page.locator('.task-row').count(),6);
+  const scrollAfter=await page.locator('#stage').evaluate(n=>({top:n.scrollTop,max:n.scrollHeight-n.clientHeight}));
+  assert.ok(Math.abs(scrollAfter.top-Math.min(listScrollBefore,scrollAfter.max))<2,'keeps previous list scroll, clamped only when a row disappears');
+  // A blocker outside the user's current search can be inspected without
+  // replacing that search. Closing comes back to the exact same filtered list.
+  await page.locator('#task-filter-toggle').click();
+  await page.locator('#task-search').fill('scene-03-held');
+  await page.locator('#task-filter-done').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.task-row').length===1);
   await page.locator('.task-row[data-id="scene-03-held"]').click();
   await page.getByRole('link',{name:'处理阻塞任务：scene-02-earlier'}).click();
   await page.locator('[data-action=resume]').waitFor();
+  assert.equal(page.url(),f.url);
+  await page.locator('.detail__close').click();await page.waitForFunction(()=>document.body.dataset.detail==='closed');
+  assert.equal(await page.locator('#task-search').inputValue(),'scene-03-held');
+  assert.equal(await page.locator('#state-filter [data-class=todo]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('.task-row').count(),1);
+  assert.equal(await page.locator('.task-row[data-id="scene-03-held"]').evaluate(n=>document.activeElement===n),true);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1),false);
+  // Bookmarked/copied route still opens a historical task without the new
+  // default pending filter hiding it.
+  await page.goto(f.url+'&task=scene-01-old');
+  await page.getByRole('link',{name:'查看新任务',exact:true}).waitFor();
+  assert.equal(await page.locator('#state-filter [data-class=all]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('#task-search').inputValue(),'scene-01-old');
+
 });
