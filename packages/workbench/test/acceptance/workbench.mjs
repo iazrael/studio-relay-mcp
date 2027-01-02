@@ -194,9 +194,11 @@ try {
     const receipt=await result.json();
     assert.equal(result.status(),200,JSON.stringify(receipt)); assert.equal(receipt.duration,41);
     assert.equal(receipt.shots,10);
-    const openFilm=page.getByRole('link',{name:'打开成片',exact:true});
+    const openFilm=page.getByRole('link',{name:'打开校样',exact:true});
     await openFilm.waitFor();
     assert.equal(await openFilm.getAttribute('href'),receipt.mediaUrl);
+    assert.match(await page.locator('.timeline-export-status').innerText(),/校样完成/);
+    assert.equal(await page.getByRole('link',{name:'打开成片',exact:true}).count(),0,'同步 720p 校样不是正式成片');
     const [playback]=await Promise.all([page.waitForEvent('popup'),openFilm.click()]);
     try {
       await playback.waitForURL(origin+receipt.mediaUrl);
