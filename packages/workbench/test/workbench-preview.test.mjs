@@ -35,3 +35,36 @@ test('真实缩略图和代理保留原件、支持 Range、条件缓存与失�
   await writeFile(path,'broken');
   assert.equal((await fetch(proxy,{headers})).status,503);
 });
+
+test('持久化缩略图缓存跨重启命中，且缩略图返回私有缓存头', async t=>{
+  const root=await mkdtemp(join(tmpdir(),'preview-persist-'));
+  const cacheDir=await mkdtemp(join(tmpdir(),'preview-cache-'));
+  const project='第02期-持久缓存/制作/assets';
+  await mkdir(join(root,project),{recursive:true});
+  t.after(async()=>{await rm(root,{recursive:true,force:true});await rm(cacheDir,{recursive:true,force:true});});
+  const path=join(root,project,'clip.mp4');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=s=640x360:r=10:d=1','-c:v','libx264',path]);
+  const id=Buffer.from(project+'/clip.mp4').toString('base64url');
+
+  const app1=createWorkbench({projectsRoot:root,previewCacheDir:cacheDir,port:0});
+  await app1.start();
+  const r1=await fetch('http://127.0.0.1:'+app1.server.address().port+'/media/'+id+'?preview=thumb');
+  assert.equal(r1.status,200);
+  assert.equal(r1.headers.get('content-type'),'image/jpeg');
+  assert.match(r1.headers.get('cache-control')||'',/max-age=3600/);
+  const firstBytes=Buffer.from(await r1.arrayBuffer());
+  await app1.close();
+
+  // Disable ffmpeg on second boot to prove disk cache hit without regeneration.
+  const prevFfmpeg=process.env.FFMPEG;
+  process.env.FFMPEG='/nonexistent-ffmpeg-binary';
+  const app2=createWorkbench({projectsRoot:root,previewCacheDir:cacheDir,port:0});
+  t.after(async()=>{
+    if(prevFfmpeg===undefined)delete process.env.FFMPEG;else process.env.FFMPEG=prevFfmpeg;
+    await app2.close();
+  });
+  await app2.start();
+  const r2=await fetch('http://127.0.0.1:'+app2.server.address().port+'/media/'+id+'?preview=thumb');
+  assert.equal(r2.status,200);
+  assert.deepEqual(Buffer.from(await r2.arrayBuffer()),firstBytes);
+});

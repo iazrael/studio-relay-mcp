@@ -218,11 +218,18 @@ test('切换项目：loading 同步清空数量与版本，失败不残留且重
 });
 
 // Mobile size gate: a usable feed, not just hidden labels or smaller tap targets.
-test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛选', async () => {
+test('320px 素材顶部快捷按类型筛选可见且触区达标，搜索范围可展开且保留筛选', async () => {
   const page = await openPage();
   try {
     await page.setViewportSize({width:320,height:640});
-    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
+    assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=500);
+    assert.equal(await page.locator('#mobile-kind-bar').isVisible(),true);
+    const kindBox=await page.locator('#mobile-kind-bar [data-kind="image"]').boundingBox();
+    assert.ok(kindBox.width>=44&&kindBox.height>=44,'快捷类型筛选触区应达到44px');
+    await page.locator('#mobile-kind-bar [data-kind="image"]').click();
+    assert.equal(await page.locator('#stage .card').count(),1);
+    await page.locator('#mobile-kind-bar [data-kind="all"]').click();
+    assert.equal(await page.locator('#stage .card').count(),4);
     assert.equal(await page.locator('#mobile-project-mode').isVisible(),true);
     assert.match(await page.locator('#mobile-project-mode').textContent(),/只读/);
     await page.getByRole('button',{name:'搜索与筛选'}).click();
@@ -236,6 +243,7 @@ test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛�
     await page.locator('#version').selectOption('source');
     await page.getByRole('button',{name:'完成筛选'}).click();
     await page.waitForFunction(()=>document.querySelector('#asset-filter-toggle').dataset.filterCount==='3');
+    assert.equal(await page.locator('#mobile-kind-bar [data-kind=image]').getAttribute('aria-pressed'),'true');
     assert.equal(await page.locator('#stage .card').count(),1);
     await page.getByRole('button',{name:'搜索与筛选'}).click();
     assert.equal(await page.locator('#search').inputValue(),'pic');
@@ -255,11 +263,13 @@ test('320px 素材默认只两行工具栏，搜索范围可展开且保留筛�
     await page.getByRole('button',{name:'清除筛选'}).click();await page.getByRole('button',{name:'完成筛选'}).click();
     assert.equal(await page.locator('#stage .card').count(),4);
     await page.locator('#asset-tabs [data-view=outputs]').click();
+    assert.equal(await page.locator('#mobile-kind-bar').isVisible(),false);
     await page.getByRole('button',{name:'搜索与筛选'}).click();
     assert.equal(await page.locator('#kind-filter').isVisible(),false);
     await page.getByRole('button',{name:'完成筛选'}).click();
     assert.equal(await page.locator('#stage .card').count(),1);
     await page.locator('#asset-tabs [data-view=library]').click();
+    assert.equal(await page.locator('#mobile-kind-bar').isVisible(),true);
     await page.getByRole('button',{name:'更多项目操作'}).click();
     assert.ok(await page.getByRole('link',{name:'AI 助手'}).isVisible());
     await page.getByRole('button',{name:'关闭更多项目操作'}).click();

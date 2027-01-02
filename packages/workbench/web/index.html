@@ -68,6 +68,12 @@
       <button type="button" aria-pressed="false" data-view="outputs" data-glyph="film">成片</button>
     </div>
     <nav id="mobile-library-context" class="mobile-native-context" aria-label="素材操作" hidden></nav>
+    <div id="mobile-kind-bar" class="mobile-kind-bar" role="group" aria-label="按类型筛选" hidden>
+      <button type="button" aria-pressed="true" data-kind="all">全部</button>
+      <button type="button" aria-pressed="false" data-kind="image">图片</button>
+      <button type="button" aria-pressed="false" data-kind="video">视频</button>
+      <button type="button" aria-pressed="false" data-kind="audio">音频</button>
+    </div>
     <button type="button" class="native-icon-action" id="asset-filter-toggle" aria-label="搜索与筛选" title="搜索与筛选" aria-haspopup="dialog" aria-controls="asset-filter-dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="native-filter-badge" aria-hidden="true" hidden></span></button>
     <button type="button" class="native-icon-action" id="project-more-toggle" aria-label="更多项目操作" title="更多项目操作" aria-haspopup="dialog" aria-controls="project-more-dialog" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></button>
     <form class="toolbar" id="toolbar">

@@ -58,6 +58,13 @@ export function previewUrl(value, mode = 'proxy') {
   url.searchParams.set('preview',mode);
   return url.pathname + url.search + url.hash;
 }
+export function thumbUrl(value) {
+  const scoped = workspaceUrl(value);
+  if (!isMediaUrl(scoped)) return scoped;
+  const url = new URL(scoped, location.origin);
+  url.searchParams.set('preview', 'thumb');
+  return url.pathname + url.search + url.hash;
+}
 
 // Pure dismissal of a dialog: one familiar X, named for assistive technology.
 // Confirmation, cancellation of a job and undoable editing remain text actions.

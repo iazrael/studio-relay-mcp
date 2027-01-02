@@ -1,4 +1,4 @@
-import {workspaceUrl,workspaceFetch,workspaceId,previewUrl} from './browser.mjs';
+import {workspaceUrl,workspaceFetch,workspaceId,previewUrl,thumbUrl} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
    核心约束：切换项目不显示旧请求的结果（序号守卫 + abort）；
@@ -366,32 +366,24 @@ function buildCard(asset) {
   card.addEventListener('click', () => selectAsset(asset.id, card));
 
   const thumb = el('div', 'card__thumb');
-  if (asset.kind === 'image' || (lightPreview && asset.kind === 'video')) {
+  if (asset.kind === 'image' || asset.kind === 'video') {
     const img = el('img');
-    img.src = previewUrl(asset.url, 'thumb');
     img.alt = '';
     img.loading = 'lazy';
     img.decoding = 'async';
     img.addEventListener('load', () => img.classList.add('is-loaded'));
     img.addEventListener('error', () => {
+      if (asset.kind === 'image' && !img.dataset.fallback) {
+        img.dataset.fallback = '1';
+        img.src = workspaceUrl(asset.url);
+        return;
+      }
       img.replaceWith(buildThumbFallback(asset.kind, '无法预览'));
     });
+    img.src = thumbUrl(asset.url);
+    if (img.complete && img.naturalWidth > 0) img.classList.add('is-loaded');
     thumb.append(img);
-  } else if (asset.kind === 'video') {
-    const video = el('video');
-    video.src = workspaceUrl(`${asset.url}#t=0.1`);
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    video.setAttribute('tabindex', '-1');
-    video.addEventListener('loadedmetadata', () => {
-      if (Number.isFinite(video.duration) && video.duration > 0) addDuration(thumb, video.duration);
-    }, { once: true });
-    video.addEventListener('loadeddata', () => video.classList.add('is-loaded'));
-    video.addEventListener('error', () => {
-      video.replaceWith(buildThumbFallback('video', '无法预览'));
-    });
-    thumb.append(video);
+    if (Number.isFinite(asset.duration)) addDuration(thumb, asset.duration);
   } else {
     thumb.append(buildThumbFallback('audio', null));
     if (Number.isFinite(asset.duration)) addDuration(thumb, asset.duration);
@@ -576,6 +568,7 @@ function syncMediaTabs() {
   $('#import-status').hidden = state.mediaView !== 'library' || !$('#import-status').textContent;
   $('#asset-tabs').hidden = false;
   $('#kind-filter').hidden = state.mediaView === 'outputs';
+  syncMobileKindBar();
   for (const button of $('#asset-tabs').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(state.mediaView === button.dataset.view));
   }
@@ -612,7 +605,7 @@ function updateOverview() {
   const assets = state.assets;
   const coverAsset = assets.find(asset => asset.kind === 'image');
   if (coverAsset) {
-    const img = el('img'); img.alt = ''; img.src = previewUrl(coverAsset.url, 'thumb');
+    const img = el('img'); img.alt = ''; img.src = thumbUrl(coverAsset.url);
     img.addEventListener('error', () => img.remove(), { once: true }); cover.append(img);
   }
   const outputs = assets.filter(isOutput).length;
@@ -894,28 +887,39 @@ $('#search').addEventListener('input', (e) => {
 });
 
 const segmented = $('#kind-filter');
+const mobileKindBar = $('#mobile-kind-bar');
+function syncMobileKindBar() {
+  if (!mobileKindBar) return;
+  mobileKindBar.hidden = body.dataset.nativeLibrary !== 'true' || state.mediaView !== 'library';
+}
 function setKind(kind) {
   state.kind = kind;
-  for (const btn of segmented.querySelectorAll('button')) {
-    btn.setAttribute('aria-pressed', String(btn.dataset.kind === kind));
+  for (const container of [segmented, mobileKindBar]) {
+    if (!container) continue;
+    for (const btn of container.querySelectorAll('button')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.kind === kind));
+    }
   }
   placeSegmentedIndicator(false);
 }
-segmented.addEventListener('click', (e) => {
-  const btn = e.target.closest('button[data-kind]');
-  if (btn) { setKind(btn.dataset.kind); renderGrid(); }
-});
-segmented.addEventListener('keydown', (e) => {
-  const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-  if (!dir) return;
-  const buttons = [...segmented.querySelectorAll('button[data-kind]')];
-  const current = buttons.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
-  const next = buttons[(current + dir + buttons.length) % buttons.length];
-  e.preventDefault();
-  setKind(next.dataset.kind);
-  renderGrid();
-  next.focus();
-});
+for (const container of [segmented, mobileKindBar]) {
+  if (!container) continue;
+  container.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-kind]');
+    if (btn) { setKind(btn.dataset.kind); renderGrid(); }
+  });
+  container.addEventListener('keydown', (e) => {
+    const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!dir) return;
+    const buttons = [...container.querySelectorAll('button[data-kind]')];
+    const current = buttons.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+    const next = buttons[(current + dir + buttons.length) % buttons.length];
+    e.preventDefault();
+    setKind(next.dataset.kind);
+    renderGrid();
+    next.focus();
+  });
+}
 function placeSegmentedIndicator(animate) {
   const indicator = segmented.querySelector('.segmented__indicator');
   const current = segmented.querySelector('button[aria-pressed="true"]') || segmented.querySelector('button');
@@ -1032,6 +1036,7 @@ function syncNativeLibrary(){
   }
   if(active)$('#current-project').after($('#mobile-project-mode'));
   for(const id of ['mobile-library-nav','mobile-library-context','asset-filter-toggle','project-more-toggle'])$('#'+id).hidden=!active;
+  syncMobileKindBar();
   placeSegmentedIndicator(false);
 }
 function updateAssetFilterBadge(){

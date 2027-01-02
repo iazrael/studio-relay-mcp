@@ -930,6 +930,21 @@ body[data-native-library=true] .mobile-native-context .project-action{
 }
 body[data-native-library=true] .mobile-native-context .project-action::before{width:21px;height:21px}
 body[data-native-library=true] .mobile-native-context .project-action:active{background:var(--accent-fill)}
+body[data-native-library=true] .mobile-kind-bar:not([hidden]){
+  display:flex;align-items:center;flex:none;min-height:44px;
+  padding:0 max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));gap:4px;
+  border-bottom:1px solid var(--hairline);background:var(--surface);overflow-x:auto;scrollbar-width:none;
+}
+body[data-native-library=true] .mobile-kind-bar::-webkit-scrollbar{display:none}
+body[data-native-library=true] .mobile-kind-bar button{
+  flex:none;min-width:52px;height:44px;padding:0 10px;border:6px solid transparent;border-radius:14px;
+  background:transparent;background-clip:padding-box;color:var(--text-2);font:500 13px/1 var(--font-ui);
+  white-space:nowrap;cursor:pointer;touch-action:manipulation;transition:background-color 140ms ease,color 140ms ease;
+}
+body[data-native-library=true] .mobile-kind-bar button[aria-pressed=true]{
+  background-color:var(--accent-fill);color:var(--accent);font-weight:600;
+}
+body[data-native-library=true] .mobile-kind-bar button:focus-visible{outline:2px solid var(--accent);outline-offset:-4px}
 /* When horizontal space permits, name the distinct editing actions. */
 .mobile-project-action-label{display:none}
 @media(min-width:375px){
