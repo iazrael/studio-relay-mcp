@@ -346,7 +346,7 @@ function App() {
                 }
                 className="btn btn--ghost compact-action"
                 data-glyph="library"
-                aria-current={route === "projects" ? "page" : undefined}
+                
                 to={scope.url(projectPath(project, "/"))}
               >
                 素材库
