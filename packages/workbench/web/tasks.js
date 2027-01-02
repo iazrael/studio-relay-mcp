@@ -1038,7 +1038,9 @@ function renderDetail({ keepMedia = false } = {}) {
   const paneHadFocus = pane.contains(document.activeElement);
   const same = pane.dataset.owner === state.selectedId;
   const diagnosticsOpen = same && pane.querySelector('.job-diagnostics')?.open;
+  const errorDetailsOpen = same && pane.querySelector('.task-error-details')?.open;
   const restoreSummary = same && document.activeElement?.matches('.job-diagnostics > summary');
+  const restoreErrorSummary = same && document.activeElement?.matches('.task-error-details > summary');
   const previousMedia = keepMedia && same && state.detailStatus === 'ready' && Array.isArray(state.detail?.media) && state.detail.media.length
     ? pane.querySelector('.detail__media') : null;
   const previousBar = previousMedia && pane.querySelector('.detail__bar');
@@ -1077,7 +1079,8 @@ function renderDetail({ keepMedia = false } = {}) {
     if(next)scroll.append(next);
     if(task.actions?.length)noteActionsAvailable();
     if(task.error && ['review','download','resubmit','resume'].includes(task.recovery)){
-      const why=el('details','job-diagnostics task-error-details');
+      const why=el('details','task-error-details');
+      why.open=Boolean(errorDetailsOpen);
       why.append(el('summary',null,'查看具体中断原因'),el('p','kv__pre',task.error));
       scroll.append(why);
     }
@@ -1140,7 +1143,7 @@ function renderDetail({ keepMedia = false } = {}) {
   } else pane.append(scroll);
   // 重建会丢焦点：浮层开着、或焦点本来就在详情里（如操作后被重建），放回关闭按钮
   if (!pane.contains(document.activeElement) && (paneHadFocus || document.body.dataset.detail === 'open')) {
-    (restoreSummary ? pane.querySelector('.job-diagnostics > summary') : $('.detail__close'))?.focus();
+    ((restoreSummary ? pane.querySelector('.job-diagnostics > summary') : restoreErrorSummary ? pane.querySelector('.task-error-details > summary') : null) ?? $('.detail__close'))?.focus();
   }
 }
 

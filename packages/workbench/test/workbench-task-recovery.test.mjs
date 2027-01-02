@@ -85,6 +85,14 @@ browserTest('phone: visible recovery choice above references, cancellation, repl
   const listScrollBefore=await page.locator('#stage').evaluate(n=>n.scrollTop);
   await page.locator('.task-row[data-id="scene-07-not-sent"]').click();
   const retry=page.locator('[data-action=resubmit]');await retry.waitFor();
+  const tech=page.locator('.job-diagnostics'),reason=page.locator('.task-error-details');
+  assert.equal(await tech.count(),1);
+  assert.equal(await reason.count(),1);
+  await reason.locator('summary').click();
+  assert.equal(await reason.evaluate(n=>n.open),true);
+  assert.equal(await tech.evaluate(n=>n.open),false);
+  await reason.locator('summary').click();
+
   assert.ok((await retry.boundingBox()).y<(await page.locator('.detail__media').boundingBox()).y);
   assert.ok(await retry.isVisible());
   if(process.env.WORKBENCH_SHOTS){await mkdir(process.env.WORKBENCH_SHOTS,{recursive:true});await page.screenshot({path:join(process.env.WORKBENCH_SHOTS,'task-recovery-phone.png'),animations:'disabled'});}
