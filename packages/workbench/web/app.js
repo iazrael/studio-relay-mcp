@@ -1,4 +1,4 @@
-import {watch, unwatch, mediaUrl, reportControls} from './playback-diagnostics.mjs';
+import {watch, unwatch, mediaUrl, reportControls, indexUrl} from './playback-diagnostics.mjs';
 import {workspaceUrl,workspaceFetch,workspaceId,previewUrl} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
@@ -464,7 +464,7 @@ async function loadAssets(projectId, restored = null) {
   renderGrid();
   renderPreview();
   try {
-    const data = await fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets`, assetsAbort.signal);
+    const data = await fetchJson(indexUrl(`/api/projects/${encodeURIComponent(projectId)}/assets`), assetsAbort.signal);
     if (token !== assetsToken) return;              // 快速切换：旧响应不落地
     state.assets = Array.isArray(data.assets) ? data.assets : [];
     state.assetsStatus = 'ready';

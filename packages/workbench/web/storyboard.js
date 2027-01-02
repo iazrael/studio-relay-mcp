@@ -1,4 +1,4 @@
-import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
+import {watch, unwatch, reportControls, indexUrl} from './playback-diagnostics.mjs';
 import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
@@ -606,7 +606,7 @@ async function initAi() {
 // 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
 async function loadAssets(ticket) {
   try {
-    const body = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`);
+    const body = await api(indexUrl(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`));
     if (ticket !== timelineDataEpoch) return;
     state.assets = new Map((Array.isArray(body.assets) ? body.assets : []).map(asset => [asset.path, asset]));
     state.assetsReady = true;

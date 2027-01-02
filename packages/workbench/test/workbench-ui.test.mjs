@@ -338,6 +338,7 @@ test('从手机素材预览导出音频诊断：关联同一次媒体请求，�
   assert.equal(report.pb, tagged.searchParams.get('pb'));
   assert.ok(report.events.some(e => e.type === 'media.playing' && e.surface === 'asset' && e.role === 'audio'));
   assert.ok(report.server.events.some(e => e.type === 'request' && e.clientAssetTag === tagged.searchParams.get('pa')));
+  assert.ok(report.server.events.some(e => e.type === 'request' && e.resource === 'asset-index'), '真实素材清单 GET 和播放请求共享同一诊断号');
   assert.ok(!raw.includes('voice.wav') && !raw.includes(ISSUE_A) && !raw.includes(tagged.pathname));
   assert.deepEqual(requests.filter(req => req.url.pathname === '/api/playback-diagnostics').map(req => req.method), ['GET']);
 });
