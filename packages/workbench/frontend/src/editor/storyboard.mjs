@@ -6,6 +6,15 @@ import {
 export async function makeStoryboard(host,scope,life,libs){
 const find=id=>host.querySelector("#"+CSS.escape(id));
 const {listen,observeMutation,observeResize,observePerformance}=life;
+// A late aborted read may still render its detached error panel. Never let
+// that route overwrite the next page's document-level CSS mode.
+const bodyMode={
+  get view(){return document.body.dataset.view},
+  set view(value){if(!life.signal.aborted&&host.isConnected)document.body.dataset.view=value},
+  set normalWrite(value){if(!life.signal.aborted&&host.isConnected)document.body.dataset.normalWrite=value}
+};
+const routeLocation=new URL(window.location.href);
+
 const {watch, unwatch, reportControls, indexUrl, previewRequestUrl, observePromise, releaseObservedMedia:releaseMedia}=libs["playback-diagnostics"];
 const {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, thumbUrl, displaySeconds}=libs["browser"];
 const {openPlanning,openSourceBinding}=libs["storyboard-planning"];
@@ -101,13 +110,13 @@ const textNode = value => document.createTextNode(value);
 const arrayEq = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 // ── 模式与请求 ────────────────────────────────────────────
-const requestedProject = new URLSearchParams(window.location.search).get('project');
+const requestedProject = routeLocation.searchParams.get('project');
 const MODE = requestedProject && requestedProject.trim() ? 'real' : 'sim';
 const PROJECT_ID = MODE === 'real' ? requestedProject.trim() : null;
 const DRAFT_URL = MODE === 'real' ? `/api/projects/${encodeURIComponent(PROJECT_ID)}/storyboard-draft` : null;
 // AI 建议面板（4AI1）只在真实模式 + 显式 ?ai=1 时加载；正常分镜页不带该参数，行为不变。
 const LIVE_AI = MODE === 'real' && document.documentElement.hasAttribute('data-cloudcli');
-const AI_DEMO = MODE === 'real' && new URLSearchParams(window.location.search).get('ai') === '1';
+const AI_DEMO = MODE === 'real' && routeLocation.searchParams.get('ai') === '1';
 
 class ApiError extends Error {
   constructor(message, status, body) {
@@ -176,7 +185,9 @@ if (MODE === 'sim') {
         request:(body,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview'),
           {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal}),
         status:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{signal}),
-        cancel:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{method:'DELETE',headers:{'Content-Type':'application/json'},signal}),
+        // A retired route releases only its own preview owner (immutable
+        // workspace, project and per-route playback id), even after read abort.
+        cancel:(id,signal)=>fetch(workspaceUrl(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id)),{method:'DELETE',headers:{'Content-Type':'application/json'},signal}),
       },
       narrations:body=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/narrations`,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined),
     },onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
@@ -229,7 +240,7 @@ function updateEditShotLine() {
 }
 function saveTimelineEntry() {
   if (timelineEntry || !phoneMedia.matches) return;
-  const fromList = document.body.dataset.view !== 'detail';
+  const fromList = bodyMode.view !== 'detail';
   const scroller = host.querySelector(fromList ? '.sb-shots' : '.sb-workspace');
   const active = document.activeElement;
   timelineEntry = {
@@ -275,7 +286,7 @@ const progressRoot=$('production-readiness'),progressDialog=$('readiness-dialog'
 const progressBefore=$('shot-list');
 const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=host.querySelector('.topbar');
 function updateMobileNav(){
-  const compact=mobileNav.matches,detail=compact&&document.body.dataset.view==='detail'&&!timelineOpen();
+  const compact=mobileNav.matches,detail=compact&&bodyMode.view==='detail'&&!timelineOpen();
   // A page-mode badge is useful context, not another mobile navigation action.
   const note=$('top-note'),noteHome=compact?more.querySelector('.sb-nav-menu'):navBar;
   if(note.parentElement!==noteHome)noteHome.insertBefore(note,compact?null:$('timeline-open'));
@@ -297,12 +308,12 @@ function openProgress(){
 }
 $('progress-open').onclick=openProgress;
 $('readiness-close').onclick=()=>progressDialog.close();
-progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&document.body.dataset.view==='list')progressReturn?.focus({preventScroll:true});progressReturn=null;});
+progressDialog.addEventListener('close',()=>{if(mobileNav.matches&&bodyMode.view==='list')progressReturn?.focus({preventScroll:true});progressReturn=null;});
 more.addEventListener('toggle',()=>{if(more.open)$('progress-open').disabled=progressRoot.hidden;});
 listen(document,'pointerdown',e=>{if(more.open&&!e.target.closest?.('#storyboard-more'))more.open=false;},true);
 more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
 listen(mobileNav,'change',()=>{
-  if(mobileNav.matches&&$('shot-review').querySelector('details.sb-review[open]'))document.body.dataset.view='detail';
+  if(mobileNav.matches&&$('shot-review').querySelector('details.sb-review[open]'))bodyMode.view='detail';
   updateMobileNav();
 });
 observeMutation(updateMobileNav).observe($('timeline'),{attributes:true,attributeFilter:['hidden']});
@@ -500,7 +511,7 @@ function showLoadError(title, detail) {
   host.querySelector('.sb-shell').hidden = true;
   host.querySelector('.sb-statusbar').hidden = true;
   $('state-banner').hidden = true;
-  document.body.dataset.normalWrite='false';
+  bodyMode.normalWrite='false';
   $('top-note').textContent = MODE === 'real' ? '载入失败 · 内容未展示' : $('top-note').textContent;
   $('load-state-title').textContent = title;
   $('load-state-detail').textContent = detail;
@@ -533,6 +544,7 @@ async function initReal() {
   let body;
   try { body = await api(DRAFT_URL); }
   catch (err) {
+    if(life.signal.aborted)return;
     // 404 但附服务端快照：尚无草稿（首存基线）或草稿损坏/路径不安全，快照仍可只读展示
     if (err.status === 404 && err.body?.storyboard) body = err.body;
     else {
@@ -540,18 +552,19 @@ async function initReal() {
         `${err.message}${err.status === 404 ? '请从素材库重新进入当期分镜。' : '请检查服务与外接盘连接后点击「重试」。'}`);
     }
   }
+  if(life.signal.aborted)return;
   try { applyDraftResponse(body); }
   catch (err) { return showLoadError('分镜载入失败', `${err.message}`); }
   applyModeChrome();
   const firstVisit=!initialIntentConsumed;
-  const requestedShot=firstVisit?new URLSearchParams(location.search).get('shot'):null;
-  const intent=firstVisit?location.hash:'';
+  const requestedShot=firstVisit?routeLocation.searchParams.get('shot'):null;
+  const intent=firstVisit?routeLocation.hash:'';
   const matches=requestedShot?state.session.doc.shots.map((shot,index)=>({shot,index})).filter(x=>x.shot.id===requestedShot):[];
   const exact=matches.length===1?matches[0]:null;
   if(exact){
     state.selectedKey=rowKeyOf(exact.shot,exact.index);
-    if(phoneMedia.matches)document.body.dataset.view='detail';
-  }else if(requestedShot)document.body.dataset.view='list';
+    if(phoneMedia.matches)bodyMode.view='detail';
+  }else if(requestedShot)bodyMode.view='list';
   initialIntentConsumed=true;
   renderAll();
   announce(state.disk.doc
@@ -560,14 +573,14 @@ async function initReal() {
   $('timeline-open').hidden = !timeline.close;
   if(requestedShot&&!exact)announce('关联镜头不在当前草稿中，已返回分镜列表。',true);
   const focusedIntent=['#plan','#prepare','#first-frame','#generation','#review'].includes(intent)||Boolean(requestedShot);
-  if (!$('timeline-open').hidden && (location.hash === '#timeline' || (!focusedIntent&&matchMedia('(min-width: 1000px) and (min-height: 700px)').matches))) timeline.open(false);
+  if (!$('timeline-open').hidden && (routeLocation.hash === '#timeline' || (!focusedIntent&&matchMedia('(min-width: 1000px) and (min-height: 700px)').matches))) timeline.open(false);
   const ticket = resetTimelineData();
   const assetsLoading=loadAssets(ticket);
   if(firstVisit&&intent==='#plan'&&!requestedShot&&canPlan())$('plan-shots').click();
   else if(exact&&['#prepare','#first-frame'].includes(intent)){
     const key=state.selectedKey;
     void assetsLoading.then(()=>{
-      if(ticket!==timelineDataEpoch||key!==state.selectedKey||host.querySelector('dialog[open]')||timelineOpen()||formDirty()||(phoneMedia.matches&&document.body.dataset.view!=='detail'))return;
+      if(ticket!==timelineDataEpoch||key!==state.selectedKey||host.querySelector('dialog[open]')||timelineOpen()||formDirty()||(phoneMedia.matches&&bodyMode.view!=='detail'))return;
       if(canBind(currentShot()))startBinding(currentShot(),{openGeneration:intent==='#first-frame'});
       else announce('当前镜头不可绑定画面，请核对镜头锁定或草稿状态。',true);
     });
@@ -658,8 +671,8 @@ async function initAi() {
   try {
     const { initAiPanel } = libs['storyboard-ai'];
     const ready = initAiPanel(aiBridge(), PROJECT_ID, LIVE_AI);
-    if (LIVE_AI && location.hash === '#suggestions') {
-      if (phoneMedia.matches) document.body.dataset.view = 'detail';
+    if (LIVE_AI && routeLocation.hash === '#suggestions') {
+      if (phoneMedia.matches) bodyMode.view = 'detail';
       $('ai-intent').focus({preventScroll:true});
       const scroller = host.querySelector(matchMedia('(max-width: 999px)').matches
         ? '.sb-workspace' : '.sb-detail__scroll');
@@ -744,10 +757,10 @@ function bind() {
   $('shot-review').addEventListener('toggle',event=>{
     const d=event.target;if(!phoneMedia.matches||!d.matches('details.sb-review'))return;
     if(d.open){host.querySelectorAll('#media video,#media audio').forEach(m=>m.pause());if(!timelineOpen())life.requestAnimationFrame(()=>{if(d.open){const sc=host.querySelector('.sb-workspace');const summary=d.querySelector('summary');if(summary&&matchMedia('(max-height:500px) and (orientation:landscape)').matches)sc.scrollTop+=summary.getBoundingClientRect().top-sc.getBoundingClientRect().top;else summary?.scrollIntoView({block:'nearest'});}});}
-    else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&document.body.dataset.view==='detail')life.requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())host.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
+    else {const ret=reviewReturn;reviewReturn=null;if(ret?.key===state.selectedKey&&!timelineOpen()&&bodyMode.view==='detail')life.requestAnimationFrame(()=>{if(!d.open&&ret.key===state.selectedKey&&!timelineOpen())host.querySelector('.sb-workspace').scrollTop=ret.scroll;});}
   },true);
   $('back-to-list').addEventListener('click', () => {
-    closeMobileReview();document.body.dataset.view = 'list'; // 返回列表层不动数据，输入自然保留
+    closeMobileReview();bodyMode.view = 'list'; // 返回列表层不动数据，输入自然保留
     $('shot-list').querySelector(`[data-row-key="${CSS.escape(state.selectedKey ?? '')}"]`)?.focus();
   });
   $('editor').addEventListener('submit', onSave);
@@ -813,7 +826,7 @@ async function selectShot(key) {
     aiNotify?.(); // AI 演示面板：切镜后旧建议不再适用，由面板自行作废准备状态
   }
   if (phoneMedia.matches) {
-    document.body.dataset.view = 'detail';
+    bodyMode.view = 'detail';
     // 手机展开时切镜成功（画面片段/编辑此镜）：收起后直接落在新镜表单，入口记录让位；
     // 取消确认时不会走到这里，编辑镜、游标和输入全部保留，仍在原播放位置。
     if (timelineOpen()) {
@@ -847,9 +860,9 @@ function formDirty() {
 
 function showSaveError(message,field=null){
   showFormError(message);announce(message,true);
-  if(phoneMedia.matches&&(timelineOpen()||document.body.dataset.view!=='detail')){
+  if(phoneMedia.matches&&(timelineOpen()||bodyMode.view!=='detail')){
     if(timelineOpen())timeline.close();
-    document.body.dataset.view='detail';
+    bodyMode.view='detail';
   }
   life.requestAnimationFrame(()=>{if(field&&!field.disabled)field.focus();else $('form-error').scrollIntoView({block:'nearest'});});
 }
@@ -1323,7 +1336,7 @@ function renderExceptForm() {
 // 真实模式状态横幅：冲突指引 → 只读原因 → 首存基线说明，互斥取最要紧的一条。
 function renderBanner() {
   const banner = $('state-banner');
-  document.body.dataset.normalWrite=String(MODE==='real'&&state.writable.enabled&&!state.readonly&&!state.lastConflict&&!AI_DEMO&&!LIVE_AI);
+  bodyMode.normalWrite=String(MODE==='real'&&state.writable.enabled&&!state.readonly&&!state.lastConflict&&!AI_DEMO&&!LIVE_AI);
   if (MODE !== 'real' || !state.session) { banner.hidden = true; return; }
   let kind = null;
   let text = null;
@@ -1446,7 +1459,7 @@ $('plan-shots').onclick=()=>{
       const position=state.session.doc.shots.length;
       const out=applyCommand(state.session,{type:'insertMany',shots,toIndex:position,baseRevision:revision});
       state.session=out.session;state.selectedKey=rowKeyOf(shots[0],position);state.formRevision=out.session.revision;renderAll();
-      if(phoneMedia.matches)document.body.dataset.view='list';
+      if(phoneMedia.matches)bodyMode.view='list';
       announce('已追加 '+shots.length+' 个待准备镜头，保存后保留。');return true;
     }catch(e){handleCommandError(e);throw e;}
   }});
@@ -1500,7 +1513,7 @@ $('add-shot-form').onsubmit=async e=>{
     const result=applyCommand(state.session,{type:'insert',shot,toIndex:position,baseRevision:state.session.revision});
     state.session=result.session;state.selectedKey=rowKeyOf(shot,position);state.formRevision=result.session.revision;
     renderAll();
-    if(phoneMedia.matches){document.body.dataset.view='detail';}
+    if(phoneMedia.matches){bodyMode.view='detail';}
     if($('timeline').hidden===false)timeline.selectFromList(state.selectedKey);
     announce('已添加镜头，保存后保留草稿。');
   }catch(error){handleCommandError(error);}
@@ -1929,7 +1942,7 @@ return {
     if(!state.session)return null;
     return (formDirty()||(MODE==='real'?unsavedDiffCount()>0:diffShots(state.originalDoc.shots,state.session.doc.shots).length>0))?'存在未保存修改，确认离开并放弃？':null;
   },
-  dispose(){readiness?.dispose();review?.destroy();timeline?.dispose?.();releaseMedia(host);}
+  dispose(){timelineDataEpoch++;if(discardResolve){discardResolve(false);discardResolve=null;}if(unlockResolve){unlockResolve(false);unlockResolve=null;}readiness?.dispose();review?.destroy();timeline?.dispose?.();releaseMedia(host);}
 };
 
 }

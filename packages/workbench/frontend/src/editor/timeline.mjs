@@ -1121,7 +1121,7 @@ function createContinuousPlayer({preview,onBlocked}){
   }
   let state=null,view=null,modelSeen=null,modeSeen=null,assetsSeen=null,key='',body=null,muteSeen='',desired=false,lastArgs=null;
   let cancelBarrier=Promise.resolve();
-  let delay=0,observer=null,captionKey='',pendingSeek=null,seekTimer=0,loadTimer=0,waitingAt=null,playPending=false,attempted=false,freshStart=false,selectedSegment=-2,requestSeq=0;
+  let delay=0,observer=null,captionKey='',pendingSeek=null,nativeSeek=null,seekTimer=0,loadTimer=0,waitingAt=null,playPending=false,attempted=false,freshStart=false,selectedSegment=-2,requestSeq=0;
   function waitEnd(reason){
     if(waitingAt===null)return;
     diag.note('timeline.wait.end',{reason,durationMs:Math.round(performance.now()-waitingAt)});waitingAt=null;
@@ -1131,7 +1131,7 @@ function createContinuousPlayer({preview,onBlocked}){
     waitingAt=performance.now();diag.note('timeline.wait.begin',{head,picture:true,audio:true});
   }
   function disposeView(){
-    waitEnd('reset');clearTimeout(seekTimer);clearTimeout(loadTimer);pendingSeek=null;
+    waitEnd('reset');clearTimeout(seekTimer);clearTimeout(loadTimer);pendingSeek=null;nativeSeek=null;
     if(view){diag.releaseObservedMedia(view.root);observer?.disconnect();view.root.remove();view=null;}
     observer=null;captionKey='';playPending=false;attempted=false;
   }
@@ -1142,7 +1142,9 @@ function createContinuousPlayer({preview,onBlocked}){
       // previous DELETE is dispatched and settled before registering new A.
       // Timeout/abort keeps preview usable on a disconnected server.
       cancelBarrier=cancelBarrier.then(async()=>{
-        const controller=new AbortController(),timer=life.setTimeout(()=>controller.abort(),1800);
+        // This one bounded DELETE may run after the route's ordinary effects
+        // have been disposed. Its owner is scoped by the route playback id.
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1800);
         try{await preview.cancel(job.id,controller.signal);}catch{}finally{clearTimeout(timer);}
       });
     }
@@ -1231,27 +1233,47 @@ function createContinuousPlayer({preview,onBlocked}){
           desired=false;onBlocked('连续预览已就绪，请点击继续播放');}
       });
   }
+  // Keep exactly one native seek in flight. Rapid timeline key presses or
+  // dragging only replace the desired target until the decoder settles; some
+  // native H.264 pipelines stall forever if currentTime is assigned again
+  // while seeking. The clock continues reporting the user-requested position.
   function settleSeek(v){
+    if(v.seeking)return false;
+    if(nativeSeek!==null){
+      nativeSeek=null;clearTimeout(seekTimer);
+    }
     if(pendingSeek===null)return true;
-    if(v.seeking||Math.abs(v.currentTime-pendingSeek)>.08)return false;
-    pendingSeek=null;clearTimeout(seekTimer);return true;
+    if(Math.abs(v.currentTime-pendingSeek)<=.08){
+      pendingSeek=null;clearTimeout(seekTimer);return true;
+    }
+    if(v.readyState<1)return false;
+    const target=pendingSeek;
+    nativeSeek=target;
+    diag.seekRequest(v,target,'position');
+    v.currentTime=target;
+    if(!v.seeking&&Math.abs(v.currentTime-target)<=.08){
+      nativeSeek=null;pendingSeek=null;return true;
+    }
+    clearTimeout(seekTimer);
+    seekTimer=life.setTimeout(()=>{
+      if(view?.video!==v)return;
+      if(!v.seeking&&settleSeek(v))return;
+      // A genuinely stuck decoder can be discarded without regenerating the
+      // already-prepared MP4. A paused user stays paused; an explicit retry
+      // attaches one new decoder to the same cached media at the current head.
+      diag.note('preview.error',{error:'PREVIEW_TIMEOUT'});
+      disposeView();desired=false;onBlocked('定位超时，请点击继续播放');
+    },10000);
+    return false;
   }
   function position(v,head){
     if(!Number.isFinite(head)||v.readyState<1)return;
     const target=Math.max(0,Math.min(head,Number.isFinite(v.duration)?v.duration:head));
-    // Native media may accept an equal/clamped seek without emitting seeked.
-    // Keep only the latest desired target, and settle using observed time as
-    // well as seek events. Never enter pending on a no-op assignment.
-    if(!v.seeking&&Math.abs(v.currentTime-target)<=.04){
-      pendingSeek=null;clearTimeout(seekTimer);return;
-    }
-    if(pendingSeek!==null&&Math.abs(pendingSeek-target)<.04){settleSeek(v);return;}
-    pendingSeek=target;clearTimeout(seekTimer);diag.seekRequest(v,target,'position');
-    v.currentTime=target;
-    if(settleSeek(v))return;
-    seekTimer=life.setTimeout(()=>{
-      if(view?.video===v&&!settleSeek(v))fail('PREVIEW_TIMEOUT','定位超时，请点击重试');
-    },10000);
+    pendingSeek=target;
+    // Even if native currentTime already reports the last assigned number,
+    // it is not usable until the in-flight decoder seek has completed.
+    if(v.seeking)return;
+    settleSeek(v);
   }
   function attach(){
     if(!desired||state?.status!=='ready'||!view||view.video)return;
