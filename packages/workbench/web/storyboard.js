@@ -616,7 +616,7 @@ async function loadAssets(ticket) {
     timeline.setError('素材列表读取失败，时间轴媒体不可用，请重读页面。');
   }
   refreshMedia();
-  timeline.setAssets(state.assets);
+  timeline.setAssets(state.assets, state.assetsReady);
 }
 
 // 素材到达后只刷媒体相关区域，不重绘表单（避免清掉用户正在输入的内容）。

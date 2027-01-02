@@ -29,7 +29,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   document.addEventListener('pointerdown',e=>{
     if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, .timeline-editor, dialog[open]'))setSettingsOpen(false);
   },true);
-  let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
+  let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map(), assetStatus = 'loading';
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
   const mute = {voice:false,bgm:false,sfx:false};
@@ -75,7 +75,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   function syncPlayer() {
     if (root.hidden) return;
     updateTransport();
-    player.sync({model: view || model(), assets, head, playing, mode, mute});
+    player.sync({model: view || model(), assets, assetStatus, head, playing, mode, mute});
   }
   const setMuted = (key, value) => {
     mute[key] = value;
@@ -509,7 +509,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
           else{media.muted=true;media.playsInline=true;media.preload='metadata';media.setAttribute('aria-hidden','true');media.src=workspaceUrl(asset.url+'#t=0.1');}
           face.append(media);
         }
-        face.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        face.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset || assetStatus !== 'ready' ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && item.draftAdded && !item.source)clip.classList.add('timeline-clip--planned');
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
           attachTrimHandles(clip,item,{scale,pause,snapping:()=>snap,anchors:edgesFor(item),getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
@@ -595,7 +595,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       if (resume && (key === 'voice' ? voice : bgm).length) continue;
       const path = projection[field]; if (!path) continue;
       const asset = assets.get(`制作/${path}`);
-      if (!asset || asset.kind !== 'audio') { audioStatus[key] = '指定媒体缺失或尚未收录'; continue; }
+      if (!asset || asset.kind !== 'audio') { if (assetStatus === 'ready') audioStatus[key] = '指定媒体缺失或尚未收录'; continue; }
       audioStatus[key] = '时长未知';
       const audio = document.createElement('audio');
       pendingAudio.add(audio);
@@ -651,10 +651,10 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       if (shot) { head = shot.start; render(); }
     },
     setSource(data) { source = data.shots; projection = {...projection, captions:data.captions}; },
-    reset() { document.querySelector('dialog.timeline-track-sheet[open]')?.close();pause(); player.reset(); cancelMetadata(); projection = {captions:[]}; assets = new Map(); voice = []; bgm = []; audioStatus = {}; error = ''; blocked = ''; render(); },
+    reset() { document.querySelector('dialog.timeline-track-sheet[open]')?.close();pause(); player.reset(); cancelMetadata(); projection = {captions:[]}; assets = new Map(); assetStatus = 'loading'; voice = []; bgm = []; audioStatus = {}; error = ''; blocked = ''; render(); },
     setProjection(data) { projection = data; loadAudio(); },
     setError(message) { error = message; render(); },
-    setAssets(data) { assets = data; loadAudio(); },
+    setAssets(data, ready = true) { assets = data; assetStatus = ready ? 'ready' : 'error'; loadAudio(); },
     update(shots, key, options={}) {
       editHost=options;
       const changed = selected !== key;
@@ -960,7 +960,7 @@ function createPlayer({onBlocked} = {}) {
   }
 
   // 每帧调用：换画面、跟字幕、走声音只在这一处；模型与素材不变时不重建媒体节点。
-  function sync({model, assets, head = 0, playing = false, mode = 'original', mute} = {}) {
+  function sync({model, assets, assetStatus, head = 0, playing = false, mode = 'original', mute} = {}) {
     if (!ensureDom() || !model || !Array.isArray(model.picture)) return;
     if (mute) { muted.voice = Boolean(mute.voice); muted.bgm = Boolean(mute.bgm); muted.sfx=Boolean(mute.sfx); }
     const ticket = gen;
@@ -1009,7 +1009,9 @@ function createPlayer({onBlocked} = {}) {
     if (blocked) parts.push(blockedMsg);
     else if (decodeBroken && media) parts.push(`${media.shotId} 无法解码`);
     else if (plannedMissing) parts.push('待准备 · 绑定画面后预览');
-    else if (missingSeg) parts.push(`${missingSeg} 缺少素材`);
+    else if (missingSeg && assetStatus === 'loading') parts.push('正在读取素材…');
+    else if (missingSeg && assetStatus === 'error') parts.push('素材列表读取失败');
+    else if (missingSeg) parts.push(seg?.source ? `${missingSeg} 缺少素材：${seg.source}` : `${missingSeg} 未指定画面来源`);
     else if (!seg && !beyond) parts.push('此处无画面');
     if (stalled && playing && !blocked) parts.push('加载中…');
     parts.push(...audioNotes(active));

@@ -560,8 +560,13 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   const snap=await (await fetch(origin+'/api/projects/'+encodeURIComponent(issue)+'/storyboard-draft'+qs)).json();
   assert.deepEqual(snap.storyboard.shots.map(s=>s.source),['assets/slate.png','assets/ep11-take.webm','assets/removed.mp4','assets/shot-04.mp4','assets/shot-05.mp4','assets/shot-06.mp4']);
   const page=await browser.newPage({viewport:{width:393,height:852}});
+  let unblock;
+  const hold=new Promise(resolve=>{unblock=resolve;});t.after(unblock);
+  await page.route('**/assets?workspace=science',async route=>{await hold;await route.continue();},{times:1});
   await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(issue)+'&workspace=science#timeline');
   await page.locator('#shot-list button').first().waitFor({state:'attached'});await showTimeline(page);
+  assert.match(await previewText(page),/正在读取素材/);
+  assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);unblock();
   await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
   await page.locator('.timeline-play').click();
   await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>0 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
@@ -570,5 +575,9 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   assert.equal(await page.locator('.timeline-preview video').evaluate(v=>new URL(v.currentSrc).searchParams.get('workspace')),id);
   const key=Buffer.from(issue+'/制作/assets/voice.wav').toString('base64url');
   await expectPlaying(page,key,'同工作区旁白');
+  await page.route('**/assets?workspace=science',route=>route.fulfill({status:503,json:{error:'素材目录暂不可用'}}));
+  await page.reload();
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview-note')?.textContent.includes('素材列表读取失败'));
+  assert.doesNotMatch(await page.locator('.timeline-picture').innerText(),/缺媒体/);
   for(const [k,v] of Object.entries({draft,project}))assert.equal(await readFile(join(dir,k+'.json'),'utf8'),JSON.stringify(v));
 });
