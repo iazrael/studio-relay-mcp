@@ -1104,6 +1104,7 @@ function createContinuousPlayer({preview,onBlocked}){
     for(const code of job.warnings??[])diag.note('preview.warning',{warning:code});
   }
   let state=null,view=null,modelSeen=null,modeSeen=null,assetsSeen=null,key='',body=null,muteSeen='',desired=false,lastArgs=null;
+  let cancelBarrier=Promise.resolve();
   let delay=0,observer=null,captionKey='',pendingSeek=null,seekTimer=0,loadTimer=0,waitingAt=null,playPending=false,attempted=false,freshStart=false,selectedSegment=-2,requestSeq=0;
   function waitEnd(reason){
     if(waitingAt===null)return;
@@ -1120,7 +1121,14 @@ function createContinuousPlayer({preview,onBlocked}){
   }
   function cancelRemote(job){
     if(job?.id&&!['ready','failed','cancelled'].includes(job.serverStatus)&&!job.cancelRequested){
-      job.cancelRequested=true;void preview.cancel(job.id).catch(()=>{});
+      job.cancelRequested=true;
+      // An A→B→A edit can address the same deterministic cache id. Ensure
+      // previous DELETE is dispatched and settled before registering new A.
+      // Timeout/abort keeps preview usable on a disconnected server.
+      cancelBarrier=cancelBarrier.then(async()=>{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),1800);
+        try{await preview.cancel(job.id,controller.signal);}catch{}finally{clearTimeout(timer);}
+      });
     }
   }
   function stopPreparation(){
@@ -1237,6 +1245,7 @@ function createContinuousPlayer({preview,onBlocked}){
     const job={status:'queued',serverStatus:null,controller:new AbortController(),started:performance.now(),id:null};state=job;delay=0;
     const live=()=>state===job&&seq===requestSeq&&!job.controller.signal.aborted;
     try{
+      await cancelBarrier;if(!live())return;
       let r=await preview.request(payload,job.controller.signal);
       if(!live())return;
       const start=performance.now();

@@ -88,8 +88,12 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   assert.ok(jobs.some(j=>j.mode==='draft'&&j.doc?.shots?.length===2),'草稿通过内存文档构建预览，不需要先保存');
   // Losing a status response after accepted preparation must release the
   // known server owner rather than strand the single queue on the old mix.
-  await page.route(u=>/\/timeline-preview\/[a-f0-9]{64}$/.test(u.pathname),route=>{
-    if(route.request().method()==='GET')return route.fulfill({status:503,json:{error:{code:'PREVIEW_UNAVAILABLE',message:'模拟状态读取中断'}}});
+  let cancelReleased=false,failPoll=true;
+  await page.route(u=>/\/timeline-preview\/[a-f0-9]{64}$/.test(u.pathname),async route=>{
+    if(route.request().method()==='DELETE'){
+      await new Promise(r=>setTimeout(r,350));cancelReleased=true;return route.continue();
+    }
+    if(failPoll&&route.request().method()==='GET')return route.fulfill({status:503,json:{error:{code:'PREVIEW_UNAVAILABLE',message:'模拟状态读取中断'}}});
     return route.continue();
   });
   if(await settings.getAttribute('aria-expanded')!=='true')await settings.click();
@@ -101,6 +105,13 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   assert.match(await page.locator('.timeline-note--alert').innerText(),/预览服务暂不可用/);
   const failedTrace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
   assert.ok(failedTrace.incidents.some(e=>e.type==='preview.error'&&e.error==='PREVIEW_UNAVAILABLE'));
+  // Same content cache id can be re-registered immediately; wait for the
+  // old DELETE before POST, or its delayed cancellation may cancel the new run.
+  failPoll=false;
+  const retryPost=page.waitForRequest(r=>r.method()==='POST'&&r.url().includes('/timeline-preview?'));
+  await page.getByRole('button',{name:'重试',exact:true}).click();await retryPost;
+  assert.equal(cancelReleased,true,'retry waits for pending DELETE');
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.readyState>=2,{},{timeout:30000});
   assert.deepEqual(unexpected,[]);
   assert.equal(await readFile(join(base,'project.json'),'utf8'),original);assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
   assert.deepEqual((await readdir(base)).sort(),['assets','draft.json','project.json']);

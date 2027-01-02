@@ -164,7 +164,7 @@ if (MODE === 'sim') {
         request:(body,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview'),
           {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal}),
         status:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{signal}),
-        cancel:id=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{method:'DELETE',headers:{'Content-Type':'application/json'}}),
+        cancel:(id,signal)=>api(previewRequestUrl('/api/projects/'+encodeURIComponent(PROJECT_ID)+'/timeline-preview/'+id),{method:'DELETE',headers:{'Content-Type':'application/json'},signal}),
       },
       narrations:body=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/narrations`,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined),
     },onEdit:next=>editDraft({type:'timeline',value:next},'时间轴变更已带入草稿，可撤回。'),onExport:async()=>{
