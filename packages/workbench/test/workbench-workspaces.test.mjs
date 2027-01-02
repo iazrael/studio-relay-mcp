@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readdir,readFile,writeFile,rename,rm,symlink} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -7,7 +8,7 @@ import {createWorkbench} from '../server/workbench.mjs';
 import {validateWorkspace} from '../server/workbench-workspaces.mjs';
 
 const project='第01期-相同';
-async function fixture(t,{writable=true,missing=false}={}){
+async function fixture(t,{writable=true,missing=false,media=[]}={}){
   const parent=await mkdtemp(join(tmpdir(),'studio-ws-http-'));t.after(()=>rm(parent,{recursive:true,force:true}));
   const collection=join(parent,'workspaces');if(!missing)await mkdir(collection);
   const calls=[],rows=['global','b','orphan','a2','a1'].map(id=>({id,kind:'tts',state:'held',recovery:'resume',created:1}));
@@ -21,7 +22,7 @@ async function fixture(t,{writable=true,missing=false}={}){
     if(name==='job_action')return {message:'OK'};
     if(name==='browser_tabs')return {tabs:rows.map(r=>({request_id:r.id,state:'held'})),legacy:rows.map(r=>({request_id:r.id}))};
     if(name==='job_revision')return {revision:2,meta:{}};
-    if(name==='job_media')return {links:[]};throw Error(name);
+    if(name==='job_media')return {links:media};throw Error(name);
   }};
   let server,origin;
   async function start(){
@@ -87,6 +88,28 @@ test('分页、统计、详情、占槽和补救均从本工作区的项目台�
   assert.equal((await attempt('a1')).status,200);
   await ledger('bb','a1');assert.equal((await attempt('a1')).status,404);
   assert.equal(calls.filter(([n])=>n==='job_action').length,1);
+});
+test('素材内容即使完全相同，也只返回本区本项目的产出和引用记录',async t=>{
+  const bytes=Buffer.from('shared'),sha256=createHash('sha256').update(bytes).digest('hex');
+  const media=['out','reader','otherWs','otherProject','untracked'].map((request_id,i)=>({
+    request_id,role:i===0?'result':'reference',bytes:bytes.length,sha256,
+  }));
+  const {get,post,collection}=await fixture(t,{media});
+  for(const [ws,number,ids] of [['aa',1,['out','reader']],['bb',1,['otherWs']],['aa',2,['otherProject']]]){
+    if(number===1)await post('/api/workspaces',{id:ws,name:ws});
+    await post('/api/projects?workspace='+ws,{number,name:'相同'});
+    const dir=join(collection,ws,`第0${number}期-相同`,'制作');
+    await writeFile(join(dir,'assets','sample.png'),bytes);
+    const ledger=join(dir,'jobs','studio');await mkdir(ledger,{recursive:true});
+    for(const id of ids)await writeFile(join(ledger,id+'.json'),JSON.stringify({request_id:id,shot:'s1',digest:'a'.repeat(64)}));
+  }
+  for(const [ws,number,expected] of [['aa',1,['out','reader']],['bb',1,['otherWs']],['aa',2,['otherProject']]]){
+    const r=await get('/api/projects/'+encodeURIComponent(`第0${number}期-相同`)+'/assets?workspace='+ws);
+    assert.equal(r.status,200);
+    const asset=(await r.json()).assets.find(a=>a.name==='sample.png');
+    assert.deepEqual(asset.taskIds,expected);
+    assert.deepEqual(asset.taskLinks,expected.map(id=>({id,role:id==='out'?'result':'reference'})));
+  }
 });
 test('无挂载、只读或目录冲突不自动新建、不覆盖、不跟随工作区子目录链接',async t=>{
   const {get,post,collection}=await fixture(t,{missing:true});
