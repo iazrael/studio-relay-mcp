@@ -27,9 +27,16 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   const page=await browser.newPage({viewport:{width:393,height:852}}),origin='http://127.0.0.1:'+wb.server.address().port;
   const jobs=[],unexpected=[];
   page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/timeline-preview?'))jobs.push(r.postDataJSON());else if(!['GET','HEAD','DELETE'].includes(r.method()))unexpected.push(r.url());});
+  await page.route(u=>u.pathname.endsWith('/timeline-preview'),async route=>{
+    if(route.request().method()==='POST'&&jobs.length===1){const response=await route.fetch();await new Promise(r=>setTimeout(r,700));return route.fulfill({response});}
+    return route.continue();
+  });
   await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(project)+'#timeline');
   await page.locator('.timeline-play').waitFor();await page.locator('.timeline-voice .timeline-clip').waitFor();
   const play=page.locator('.timeline-play'),video=page.locator('.timeline-preview--continuous video'),head=()=>page.locator('.timeline-ruler').evaluate(x=>+x.getAttribute('aria-valuenow'));
+  await play.click();await page.waitForTimeout(150);await play.click();
+  await page.waitForTimeout(1200);
+  assert.equal(await page.locator('.timeline-preview--continuous video').count(),0,'准备期间点击暂停，迟到的任务完成不能自动播放');
   await play.click();await video.waitFor({timeout:60000});
   await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview--continuous video');return v?.currentTime>.35&&!v.paused;},{},{timeout:30000});
   const firstUrl=await video.evaluate(v=>v.currentSrc),firstNode=await video.elementHandle();
@@ -39,7 +46,7 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   // Pause from the actual toolbar and seek using the existing accessibility path.
   await play.click();const paused=await head();await page.waitForTimeout(400);
   assert.ok(Math.abs(await head()-paused)<.06);assert.equal(await video.evaluate(v=>v.paused),true);
-  await page.locator('.timeline-ruler').focus();await page.keyboard.press('ArrowRight');
+  await page.locator('.timeline-ruler').focus();await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowLeft');
   const sought=await head();assert.ok(sought>=paused+.8);
   await play.click();await page.waitForFunction(n=>document.querySelector('.timeline-preview--continuous video')?.currentTime>n+.12,sought);
   assert.equal(await firstNode.evaluate(x=>x===document.querySelector('.timeline-preview--continuous video')),true,'暂停和定位复用一条媒体流');
@@ -62,7 +69,7 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   assert.match(await report.locator('.playback-summary').innerText(),/连续视频/);
   const dl=page.waitForEvent('download');await report.getByRole('button',{name:'下载诊断'}).click();
   const trace=JSON.parse(await readFile(await (await dl).path(),'utf8'));
-  assert.ok(trace.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified'&&Number.isFinite(e.video?.current)));
+  assert.ok(trace.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&Number.isFinite(e.video?.current)));
   assert.ok(trace.events.some(e=>e.type==='preview.ready'));
   if(process.env.PREVIEW_REPORT_SCREENSHOT)await page.screenshot({path:process.env.PREVIEW_REPORT_SCREENSHOT});
   await page.getByRole('button',{name:'草稿预排',exact:true}).click();

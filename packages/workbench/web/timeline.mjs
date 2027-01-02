@@ -1119,7 +1119,7 @@ function createContinuousPlayer({preview,onBlocked}){
   function begin(){
     desired=true;selectedSegment=-2;attempted=false;freshStart=true;
     if(state?.status==='failed'){stopPreparation();disposeView();}
-    diag.note('preview.backend',{backend:'unified'});
+    diag.note('preview.backend',{backend:'unified-mp4'});
     if(state?.status==='ready')diag.note('preview.ready',{durationMs:0,cached:true});
   }
   function setMuted(){
@@ -1174,7 +1174,7 @@ function createContinuousPlayer({preview,onBlocked}){
     try{const u=new URL(value,location.href);return u.origin===location.origin&&/^\/api\/projects\/[^/]+\/timeline-preview\/[a-f0-9]{64}\/media$/.test(u.pathname);}catch{return false;}
   }
   function startNode(v){
-    if(!desired||state?.status!=='ready'||view?.video!==v||playPending||attempted||!v.paused)return;
+    if(!desired||state?.status!=='ready'||view?.video!==v||playPending||attempted||!v.paused||pendingSeek!==null||v.seeking)return;
     if(v.readyState<1)return;
     playPending=true;attempted=true;
     const seq=requestSeq;
@@ -1185,7 +1185,7 @@ function createContinuousPlayer({preview,onBlocked}){
       });
   }
   function position(v,head){
-    if(!Number.isFinite(head)||Math.abs(v.currentTime-head)<.04)return;
+    if(!Number.isFinite(head)||(pendingSeek===null&&Math.abs(v.currentTime-head)<.04)||(pendingSeek!=null&&Math.abs(pendingSeek-head)<.04))return;
     pendingSeek=head;clearTimeout(seekTimer);diag.seekRequest(v,head,'position');
     v.currentTime=Math.min(head,Number.isFinite(v.duration)?v.duration:head);
     seekTimer=setTimeout(()=>{if(view?.video===v&&v.seeking){if(desired)fail('PREVIEW_FAILED','定位超时，请点击重试');}},10000);
@@ -1196,7 +1196,13 @@ function createContinuousPlayer({preview,onBlocked}){
     view.video=v;attempted=false;freshStart=false;pendingSeek=lastArgs.head;loadTimer=setTimeout(()=>{if(view?.video===v&&v.readyState<1&&desired)fail('PREVIEW_FAILED','视频加载超时，请点击重试');},12000);
     const alive=()=>view?.video===v;
     v.addEventListener('loadedmetadata',()=>{if(!alive())return;clearTimeout(loadTimer);const target=pendingSeek??lastArgs.head;pendingSeek=null;position(v,target);alignCaption();startNode(v);});
-    v.addEventListener('seeked',()=>{if(alive()){pendingSeek=null;clearTimeout(seekTimer);}});
+    v.addEventListener('seeked',()=>{
+      if(!alive()||v.seeking)return;
+      const target=pendingSeek;pendingSeek=null;clearTimeout(seekTimer);
+      // Old seek completion must not win over the latest user scrub.
+      if(target!==null&&Math.abs(v.currentTime-Math.min(target,v.duration))>.08){position(v,target);return;}
+      if(!desired){position(v,lastArgs.head);return;}startNode(v);
+    });
     v.addEventListener('playing',()=>{if(alive()&&desired)waitEnd('ready');});
     v.addEventListener('waiting',()=>{if(alive()&&desired)waitBegin(lastArgs.head);});
     v.addEventListener('error',()=>{if(alive())fail('PREVIEW_FAILED','连续预览无法解码，请点击重试');});
@@ -1241,7 +1247,9 @@ function createContinuousPlayer({preview,onBlocked}){
       const data=preview?.payload(mode,mute);
       // Index may be reloaded by SSE with equivalent content. Reprepare only
       // when the selected sources/size or actual draft payload changed.
-      const assetKey=assets instanceof Map?[...assets.values()].map(a=>[a.id,a.bytes,a.mtime??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))):[];
+      const paths=new Set([...model.picture.map(s=>s.source),...['voice','bgm','sfx'].flatMap(role=>(model[role]??[]).map(s=>s.source))].filter(Boolean).map(path=>'制作/'+path));
+      const urls=new Set(['voice','bgm','sfx'].flatMap(role=>(model[role]??[]).map(s=>s.url)).filter(Boolean));
+      const assetKey=assets instanceof Map?[...assets.values()].filter(a=>paths.has(a.path)||urls.has(a.url)).map(a=>[a.id,a.bytes,a.mtime??null]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))):[];
       const next=JSON.stringify([data,assetKey]);
       if(next!==key){requestSeq++;stopPreparation();disposeView();key=next;body=data;}
     }
@@ -1256,7 +1264,7 @@ function createContinuousPlayer({preview,onBlocked}){
       if(state?.status==='ready'&&!view.video&&playing)attach();
       if(view.video){
         const v=view.video;
-        if(!playing){v.pause();waitEnd('paused');if(v.readyState>=1&&pendingSeek===null)position(v,head);}
+        if(!playing){v.pause();waitEnd('paused');if(v.readyState>=1)position(v,head);}
         else if(v.readyState>=1&&pendingSeek===null){if(freshStart){freshStart=false;position(v,head);}startNode(v);}
       }
       if(playing&&(!view.video||view.video.readyState<HTMLMediaElement.HAVE_FUTURE_DATA))waitBegin(head);
@@ -1264,7 +1272,7 @@ function createContinuousPlayer({preview,onBlocked}){
       if(!playing&&!view.video){disposeView();still.sync({...a,playing:false});return;}
       renderFrame(a);
       if(playing)diag.timelineSample(()=>({mode,head,shot:selectedSegment+1,assetStatus,pictureState:'continuous',
-        backend:'unified',waiting:waitingAt!==null,maxFrameGapMs:diag.frameGap(),video:view?.video?diag.mediaSample(view.video,head,true):null,
+        backend:'unified-mp4',waiting:waitingAt!==null,maxFrameGapMs:diag.frameGap(),video:view?.video?diag.mediaSample(view.video,head,true):null,
         mix:{voice:!mute.voice,bgm:!mute.bgm,sfx:!mute.sfx}}));
     }else still.sync({...a,playing:false});
   }

@@ -252,7 +252,7 @@ function diagnosticSummary(s) {
   const clock=v=>Number.isFinite(v)?v.toFixed(2)+' s':'—';
   return [
     ['状态',stateLabel[run?.outcome]??stateLabel[run?.surface]??'未播放'],
-    ['预览引擎',({unified:'连续视频',legacy:'旧预览（降级）'}[backend?.backend]??'—')],
+    ['预览引擎',({'unified-mp4':'连续视频 · MP4',legacy:'旧预览（暂停浏览）'}[backend?.backend]??'—')],
     ['模式',stateLabel[mode]??'—'],
     ['准备耗时',durationLabel(prepared?.durationMs)],
     ['起播耗时',durationLabel(run?.firstPlayingMs)],
