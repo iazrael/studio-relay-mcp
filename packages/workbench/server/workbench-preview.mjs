@@ -57,12 +57,16 @@ export function createPreviewCache() {
     }
   }
   return {
-    get(file, mime, mode, key) {
-      if (ready.has(key)) return ready.get(key);
-      if (pending.has(key)) return pending.get(key);
-      if (pending.size >= 24) throw new Error('预览队列已满');
+    get(file, mime, mode, key, trace) {
+      if (ready.has(key)) {trace?.('preview-cache',{state:'hit'});return ready.get(key);}
+      if (pending.has(key)) {trace?.('preview-cache',{state:'coalesced'});return pending.get(key);}
+      if (pending.size >= 24) {trace?.('preview-cache',{state:'full'});throw new Error('预览队列已满');}
+      trace?.('preview-cache',{state:'miss',pending:pending.size});
       const i = next++ % lanes.length;
-      const job = lanes[i].then(() => generate(file,mime,mode,key));
+      const job = lanes[i].then(async () => {
+        trace?.('preview-generation-start');
+        const entry=await generate(file,mime,mode,key);trace?.('preview-generation-ready');return entry;
+      });
       pending.set(key, job);
       const done = () => pending.delete(key);
       lanes[i] = job.then(done,done);

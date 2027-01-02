@@ -4,6 +4,7 @@
 // 任务只通过 MCP 协议查询；不启动、管理或读取生成服务。
 // workspaces/ 是外接盘符号链接（受信根，允许），其下的符号链接一律跳过；断盘返回 503 提示重连。
 // 静态文件只限 web/ 下约定页面。仅用 Node 内置模块。
+import {createPlaybackTraces,playbackId,errorClass} from './playback-trace.mjs';
 import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
 import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
@@ -31,6 +32,7 @@ import {scanAssets,MEDIA_TYPES,encodeId} from './workbench-asset-index.mjs';
 const ISSUE_RE = /^第(\d+)期-/;
 // 约定静态文件白名单：四批页面共用，其余路径一律 404。
 const STATIC_FILES = new Map([
+  ['/playback-diagnostics.mjs','playback-diagnostics.mjs'],
   ['/workspace-entry.mjs','workspace-entry.mjs'],
   ['/browser.mjs', 'browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
@@ -53,6 +55,7 @@ const STATIC_FILES = new Map([
   ['/storyboard-generation.css', 'storyboard-generation.css'],
 ]);
 const STATIC_TYPES = {
+  'playback-diagnostics.mjs':'text/javascript; charset=utf-8',
   'workspace-entry.mjs':'text/javascript; charset=utf-8',
   'browser.mjs': 'text/javascript; charset=utf-8',
   'ai.html': 'text/html; charset=utf-8',
@@ -328,9 +331,10 @@ async function resolveMediaFile(rootReal, decoded) {
   return null;
 }
 
-async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha) {
+async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha, trace) {
   const decoded = decodeAssetId(rawId);
   let file = await resolveMediaFile(rootReal, decoded);
+  trace?.('asset-resolved',{found:!!file,kind:decoded?.mime.split('/')[0]??'unknown'});
   if(file && /^wb-draw-[a-f0-9]{64}\.(?:png|jpg|webp)$/.test(decoded.parts.at(-1))){
     const {firstFramePin}=await import('./workbench-first-frame.mjs');
     if(!await firstFramePin(join(rootReal,decoded.parts[0],'制作'),decoded.parts[0],decoded.parts.slice(2).join('/'))||decoded.parts[1]!=='制作')return sendError(res,404,UNKNOWN_MEDIA);
@@ -353,9 +357,10 @@ async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha) 
       return sendError(res, 400, '预览参数无效。');
     const key = previewKey(file,mode);
     try {
-      file = await previews.get(file, decoded.mime, mode, key);
+      file = await previews.get(file, decoded.mime, mode, key, trace);
     } catch (err) {
-      console.error('预览生成失败', err.code ?? err.name);
+      trace?.('preview-error',{code:errorClass(err)});
+      console.error('预览生成失败', errorClass(err));
       return sendError(res, 503, '无法生成预览，请重试或查看原件。');
     }
     if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','private, no-cache');
@@ -381,9 +386,11 @@ async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha) 
   if (req.method === 'HEAD') return res.end();
   const stream = createReadStream(file.abs, range ? { start: range.start, end: range.end } : {});
   stream.on('error', err => {
-    console.error('读取媒体失败：', file.abs, err.message);
+    trace?.('read-error',{code:errorClass(err)});
+    console.error('读取媒体失败：', errorClass(err));
     res.destroy();
   });
+  res.once('close',()=>stream.destroy());
   stream.pipe(res);
 }
 
@@ -793,15 +800,38 @@ async function handle(req, res, ctx) {
     const data=await readActionJson(req,res);if(data===undefined)return;
     return sendJson(res,201,{workspace:await ctx.registry.create(data)});
   }
+  const reportRoute=pathname==='/api/playback-diagnostics';
+  const mediaRoute=segments[0]==='media'&&segments.length===2;
+  const indexRoute=segments[0]==='api'&&segments.length===4&&segments[1]==='projects'&&segments[3]==='assets';
+  const pb=(reportRoute||mediaRoute||indexRoute)&&url.searchParams.has('pb')?playbackId(url.searchParams):null;
+  const track=!!pb&&(mediaRoute||indexRoute)&&(req.method==='GET'||(mediaRoute&&isHead));
+  const scopeStart=track?performance.now():0;
+  let available=true;
   if(ctx.registry&&['api','media'].includes(segments[0])){
     const selected=url.searchParams.getAll('workspace');
     if(selected.length!==1)return sendError(res,400,'请选择一个工作区。');
-    const entry=await ctx.registry.get(selected[0]);ctx=ctx.scope(entry);res.workspaceId=entry.manifest.id;
+    const entry=await ctx.registry.get(selected[0],{allowOffline:reportRoute||track});
+    ctx=ctx.scope(entry);res.workspaceId=entry.manifest.id;available=entry.available;
     // Keep pre-existing strict route-specific query allowlists (filename, revision, etc).
     url.searchParams.delete('workspace');
   }
 
   ctx=ctx.fixture??ctx;
+  if(reportRoute){
+    res.setHeader('Cache-Control','private, no-store');
+    if(req.method!=='GET')return methodError(res,'GET');
+    if(!pb)return sendError(res,400,'播放诊断编号无效。');
+    return sendJson(res,200,ctx.playback.read(ctx.manifest?.id??'',res.playbackOwner??'',pb));
+  }
+  let trace=null;
+  if(track){
+    const mode=url.searchParams.get('preview');
+    trace=ctx.playback.trace(req,res,{workspace:ctx.manifest?.id??'',owner:res.playbackOwner??'',pb,
+      clientAssetTag:url.searchParams.get('pa'),asset:mediaRoute?segments[1]:null,
+      resource:indexRoute?'asset-index':mode===null?'original':['thumb','proxy'].includes(mode)?mode:'unknown',start:scopeStart});
+    trace('workspace-resolved',{available});
+    if(!available)return sendError(res,503,'工作区未连接，请检查挂载和配置。');
+  }
   if (segments[0] === 'api' && segments[1] === 'ai' && (ctx.aiDemo || ctx.liveAI)) {
     res.setHeader('Cache-Control', 'no-store');
     return (ctx.aiDemo ?? ctx.liveAI)(req, res);
@@ -909,7 +939,9 @@ async function handle(req, res, ctx) {
       const projects = await listProjects(rootReal);
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       const assets = await scanAssets(rootReal, id.value);
+      trace?.('index-scanned',{assetCount:assets.length});
       const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
+      trace?.('index-links-resolved',{linkedAssets:links.size});
       for (const asset of assets) {
         const matches = links.get(asset.id) ?? [];
         asset.taskIds = [...new Set(matches.map(match => match.id))];
@@ -952,7 +984,7 @@ async function handle(req, res, ctx) {
     if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
     const rootReal = await openRoot(ctx.root);
     return serveMedia(req, res, rootReal, segments[1], url.searchParams.get('preview'),
-      remote || localAddress === '127.0.0.1' ? ctx.previews : null, url.searchParams.get('sha256'));
+      remote || localAddress === '127.0.0.1' ? ctx.previews : null, url.searchParams.get('sha256'),trace);
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
@@ -977,7 +1009,7 @@ export function createWorkbench(options = {}) {
       if (err instanceof DriveOfflineError || err instanceof McpOffline || err.code === 'EIO' || err.code === 'EBUSY') {
         return sendError(res, 503, err.message);
       }
-      console.error('工作台请求处理失败：', req.method, req.url, err);
+      console.error('工作台请求处理失败：', req.method, errorClass(err));
       if (!res.headersSent) sendError(res, 500, '服务器内部错误。');
       else res.destroy();
     });
@@ -988,7 +1020,7 @@ export function createWorkbench(options = {}) {
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
-    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
+    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
   const contexts=new Map();
   function scoped(entry){
     const {root,manifest}=entry;
@@ -1072,7 +1104,7 @@ export function createWorkbench(options = {}) {
       // 草稿写结束 → 4) 停止监听并等在途请求 → 5) 最后释放草稿写锁。
       closing ??= (async () => {
         ctx.closing = true;
-        ctx.auth?.close();
+        ctx.auth?.close();ctx.playback.close();
         for (const stream of ctx.eventStreams) stream.end();
         // Mark closing before stopping admission, then wait all handlers (including disconnected clients)
         // so no render start/import/generation can race manager shutdown or release draft ownership.

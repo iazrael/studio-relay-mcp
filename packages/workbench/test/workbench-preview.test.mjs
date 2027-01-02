@@ -17,7 +17,7 @@ test('真实缩略图和代理保留原件、支持 Range、条件缓存与失�
   const path=join(root,project,'clip.mp4');
   execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=s=1600x900:r=10:d=1','-c:v','libx264',path]);
   const original=await readFile(path);
-  const proxy=url('clip.mp4')+'?preview=proxy';
+  const pb='9'.repeat(32),proxy=url('clip.mp4')+'?preview=proxy&pb='+pb;
   const [a,b]=await Promise.all([fetch(proxy),fetch(proxy,{headers:{Range:'bytes=0-9'}})]);
   assert.equal(a.status,200);
   assert.equal(b.status,206);
@@ -26,6 +26,9 @@ test('真实缩略图和代理保留原件、支持 Range、条件缓存与失�
   assert.equal(execFileSync('ffprobe',['-v','error','-show_entries','stream=width,height','-of','csv=p=0','-i','pipe:0'],{input:bytes,encoding:'utf8'}).trim(),'1280,720');
   const headers={'If-None-Match':a.headers.get('etag')};
   assert.equal((await fetch(proxy,{headers})).status,304);
+  const events=(await (await fetch('http://127.0.0.1:'+app.server.address().port+'/api/playback-diagnostics?pb='+pb)).json()).events;
+  assert.deepEqual(events.filter(e=>e.type==='preview-cache').map(e=>e.state).sort(),['coalesced','hit','miss']);
+  assert.equal(events.filter(e=>e.type==='preview-generation-ready').length,1,'Range/conditional requests share the existing single generation');
   const thumb=await fetch(url('clip.mp4')+'?preview=thumb');
   assert.equal(thumb.headers.get('content-type'),'image/jpeg');
   await writeFile(join(root,project,'frame.jpg'),Buffer.from(await thumb.arrayBuffer()));
