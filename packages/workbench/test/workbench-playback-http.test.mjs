@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,rename,rm,truncate,writeFile} from 'node:fs/promises';
+import {chmod,mkdtemp,mkdir,rename,rm,truncate,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import http from 'node:http';
@@ -54,7 +54,8 @@ test('Range/HEAD/errors correlate without file paths or playback changes; worksp
   assert.equal((await fetch(origin+'/api/playback-diagnostics'+query+'&pb='+pb)).status,400);
   assert.equal((await fetch(origin+'/api/playback-diagnostics'+query,{headers:{origin:'https://elsewhere.invalid'}})).status,403);
   assert.equal((await fetch(origin+'/api/projects/'+encodeURIComponent(project)+'/assets'+query)).status,200);
-  assert.ok((await report()).events.some(e=>e.type==='index-scanned'&&e.assetCount>=1));
+  const indexed=await report();assert.ok(indexed.events.some(e=>e.type==='index-scanned'&&e.assetCount>=1));
+  assert.ok(indexed.events.some(e=>e.type==='index-links-fallback'&&e.code==='MCP_OFFLINE'));
   await rename(join(root,'alpha'),join(root,'.alpha-unmounted'));
   assert.equal((await fetch(url+query)).status,503);
   const offline=await report();assert.equal(offline.found,true,'recording remains readable for an already known disconnected workspace');
@@ -88,4 +89,26 @@ test('flight recorder enforces bytes, count, workspace/global capacity, expiry; 
     tick+=99;assert.equal(store.read('y','','e').found,true);
     tick++;assert.equal(store.read('y','','e').found,false);
   }finally{store.close();}
+});
+
+test('asset index filesystem failure is recorded without changing its HTTP outcome', {
+  skip:process.platform==='win32'||process.getuid?.()===0
+},async t=>{
+  const {root,project,origin,query,report}=await fixture(t);
+  const dir=join(root,'alpha',project,'制作');
+  await chmod(dir,0o000);
+  const logged=[];t.mock.method(console,'error',(...args)=>logged.push(args));
+  try{
+    const path=origin+'/api/projects/'+encodeURIComponent(project)+'/assets';
+    const baseline=await fetch(path+'?workspace=alpha');
+    const traced=await fetch(path+query);
+    assert.equal(baseline.status,500);assert.equal(traced.status,500);
+    assert.deepEqual(await baseline.json(),await traced.json());
+    const data=await report();
+    assert.ok(data.events.some(e=>e.type==='handler-error'&&e.code==='EACCES'));
+    assert.ok(!JSON.stringify(data).includes(root));
+    assert.equal(logged.length,2);
+    assert.ok(logged[0].some(v=>v instanceof Error&&v.code==='EACCES'),'ordinary request retains native error context');
+    assert.deepEqual(logged[1],['播放请求处理失败：','GET','EACCES']);
+  }finally{await chmod(dir,0o700);}
 });

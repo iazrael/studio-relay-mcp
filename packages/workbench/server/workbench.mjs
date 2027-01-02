@@ -233,12 +233,15 @@ async function digestFile(path, info, cache) {
 
 // Origins are an optional enhancement of local media. Never couple browsing or
 // editing to an unhealthy generation service, including a hung series of batches.
-async function mediaLinks(ctx, rootReal, projects, request_id) {
+async function mediaLinks(ctx, rootReal, projects, request_id, trace) {
   const budget=2000,deadline=performance.now()+budget,controller=new AbortController();
   let timer;
-  const expired=new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(new Map());},budget);});
+  const expired=new Promise(resolve=>{timer=setTimeout(()=>{trace?.('index-links-fallback',{code:'DEADLINE'});controller.abort();resolve(new Map());},budget);});
   const remaining=()=>Math.floor(deadline-performance.now());
-  const pending=collectMediaLinks(ctx,rootReal,projects,request_id,remaining,controller.signal).catch(()=>new Map());
+  const pending=collectMediaLinks(ctx,rootReal,projects,request_id,remaining,controller.signal).catch(err=>{
+    if(!controller.signal.aborted)trace?.('index-links-fallback',{code:err instanceof McpOffline?'MCP_OFFLINE':errorClass(err)});
+    return new Map();
+  });
   try{return await Promise.race([pending,expired]);}
   finally{clearTimeout(timer);}
 }
@@ -805,6 +808,8 @@ async function handle(req, res, ctx) {
   const indexRoute=segments[0]==='api'&&segments.length===4&&segments[1]==='projects'&&segments[3]==='assets';
   const pb=(reportRoute||mediaRoute||indexRoute)&&url.searchParams.has('pb')?playbackId(url.searchParams):null;
   const track=!!pb&&(mediaRoute||indexRoute)&&(req.method==='GET'||(mediaRoute&&isHead));
+  // Preserve unrelated application diagnostics, but never log reversible media paths or pb.
+  res.playbackRoute=reportRoute||mediaRoute||track;
   const scopeStart=track?performance.now():0;
   let available=true;
   if(ctx.registry&&['api','media'].includes(segments[0])){
@@ -829,6 +834,7 @@ async function handle(req, res, ctx) {
     trace=ctx.playback.trace(req,res,{workspace:ctx.manifest?.id??'',owner:res.playbackOwner??'',pb,
       clientAssetTag:url.searchParams.get('pa'),asset:mediaRoute?segments[1]:null,
       resource:indexRoute?'asset-index':mode===null?'original':['thumb','proxy'].includes(mode)?mode:'unknown',start:scopeStart});
+    res.playbackTrace=trace;
     trace('workspace-resolved',{available});
     if(!available)return sendError(res,503,'工作区未连接，请检查挂载和配置。');
   }
@@ -940,7 +946,7 @@ async function handle(req, res, ctx) {
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       const assets = await scanAssets(rootReal, id.value);
       trace?.('index-scanned',{assetCount:assets.length});
-      const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
+      const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}],undefined,trace);
       trace?.('index-links-resolved',{linkedAssets:links.size});
       for (const asset of assets) {
         const matches = links.get(asset.id) ?? [];
@@ -1003,13 +1009,17 @@ export function createWorkbench(options = {}) {
   const writeEnabled = process.env.STUDIO_WORKBENCH_WRITE === '1';
   const onRequest = (req, res) => {
     const accepted=handle(req, res, ctx).catch(err => {
+      const code=err instanceof DriveOfflineError?'DRIVE_OFFLINE':err instanceof McpOffline?'MCP_OFFLINE':
+        err instanceof WorkspaceError?'WORKSPACE_ERROR':errorClass(err);
+      res.playbackTrace?.('handler-error',{code});
       // 根链接悬空之外的盘故障（扫描/读取途中 EIO、EBUSY）同样按断盘处理。
       // 任务库缺失或被占用按 503 说明原因，不掩盖。
       if(err instanceof WorkspaceError)return sendError(res,err.status,err.message);
       if (err instanceof DriveOfflineError || err instanceof McpOffline || err.code === 'EIO' || err.code === 'EBUSY') {
         return sendError(res, 503, err.message);
       }
-      console.error('工作台请求处理失败：', req.method, errorClass(err));
+      if(res.playbackRoute)console.error('播放请求处理失败：',req.method,code);
+      else console.error('工作台请求处理失败：', req.method, req.url, err);
       if (!res.headersSent) sendError(res, 500, '服务器内部错误。');
       else res.destroy();
     });

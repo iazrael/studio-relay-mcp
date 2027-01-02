@@ -93,7 +93,9 @@ export function createPlaybackTraces({now=Date.now,config=limits}={}){
       return out;
     };
     res.once('finish',()=>record('finish',{status:res.statusCode,serverBodyBytesWritten:written}));
-    res.once('close',()=>{if(!res.writableFinished)record('aborted',{headersSent:res.headersSent,serverBodyBytesWritten:written});});
+    const aborted=()=>{if(!res.writableFinished)record('aborted',{headersSent:res.headersSent,serverBodyBytesWritten:written});};
+    if(res.destroyed)aborted(); // Client may have disconnected during workspace discovery.
+    else res.once('close',aborted);
     res.once('error',err=>record('response-error',{code:errorClass(err)}));
     return record;
   }
