@@ -1,0 +1,275 @@
+{
+  "env": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M2",
+    "chrome": "159.0.8154.113",
+    "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers"
+  },
+  "parameters": {
+    "shotSeconds": 12,
+    "duration": 36
+  },
+  "times": {
+    "sourceA": 1358,
+    "sourceStill": 67,
+    "sourceC": 5752,
+    "sourceVoice": 119,
+    "mp4Generate": 1323,
+    "hlsPackage": 70,
+    "hlsFirstPublished": 158,
+    "hlsDirectGenerate": 1357
+  },
+  "mp4Bytes": 2110150,
+  "hlsBytes": 2093039,
+  "rows": [
+    {
+      "trial": "loopback/1/mp4",
+      "start": 277.8,
+      "seek": 24,
+      "cutMs": [
+        50,
+        49.9
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 50.1
+      },
+      "dropped": 0,
+      "total": 824,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 17.9,
+        "p95": 37.6,
+        "max": 37.6
+      },
+      "requests": 1,
+      "incompleteRequests": 0,
+      "ended": 36,
+      "duration": 36,
+      "errors": []
+    },
+    {
+      "trial": "loopback/1/hls",
+      "start": 162.3,
+      "seek": 25.8,
+      "cutMs": [
+        33.3,
+        33.3
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 33.4,
+        "max": 133.4
+      },
+      "dropped": 0,
+      "total": 794,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 19,
+        "p95": 38.6,
+        "max": 38.6
+      },
+      "requests": 20,
+      "incompleteRequests": 0,
+      "ended": 36.077333,
+      "duration": 36.077333,
+      "errors": []
+    },
+    {
+      "trial": "loopback/2/hls",
+      "start": 164.3,
+      "seek": 23.8,
+      "cutMs": [
+        33.3,
+        16.6
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 83.2
+      },
+      "dropped": 0,
+      "total": 794,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 35,
+        "p95": 39.7,
+        "max": 39.7
+      },
+      "requests": 20,
+      "incompleteRequests": 0,
+      "ended": 36.077333,
+      "duration": 36.077333,
+      "errors": []
+    },
+    {
+      "trial": "loopback/2/mp4",
+      "start": 29.7,
+      "seek": 26.6,
+      "cutMs": [
+        16.7,
+        33.4
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 83.3
+      },
+      "dropped": 1,
+      "total": 824,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 18,
+        "p95": 38.4,
+        "max": 38.4
+      },
+      "requests": 1,
+      "incompleteRequests": 0,
+      "ended": 36,
+      "duration": 36,
+      "errors": []
+    },
+    {
+      "trial": "limited/1/mp4",
+      "start": 462.9,
+      "seek": 29.9,
+      "cutMs": [
+        33.3,
+        33.3
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 116.8
+      },
+      "dropped": 0,
+      "total": 824,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 20.5,
+        "p95": 37.4,
+        "max": 37.4
+      },
+      "requests": 1,
+      "incompleteRequests": 0,
+      "ended": 36,
+      "duration": 36,
+      "errors": []
+    },
+    {
+      "trial": "limited/1/hls",
+      "start": 829.7,
+      "seek": 62.4,
+      "cutMs": [
+        33.2,
+        33.4
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 100
+      },
+      "dropped": 0,
+      "total": 794,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 18.8,
+        "p95": 39.9,
+        "max": 39.9
+      },
+      "requests": 20,
+      "incompleteRequests": 0,
+      "ended": 36.077333,
+      "duration": 36.077333,
+      "errors": []
+    },
+    {
+      "trial": "limited/2/hls",
+      "start": 829,
+      "seek": 24.6,
+      "cutMs": [
+        33.4,
+        50
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 100
+      },
+      "dropped": 0,
+      "total": 794,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 36.4,
+        "p95": 37.8,
+        "max": 37.8
+      },
+      "requests": 20,
+      "incompleteRequests": 0,
+      "ended": 36.077333,
+      "duration": 36.077333,
+      "errors": []
+    },
+    {
+      "trial": "limited/2/mp4",
+      "start": 479.8,
+      "seek": 30.9,
+      "cutMs": [
+        50.1,
+        16.6
+      ],
+      "gaps": {
+        "p50": 33.3,
+        "p95": 50,
+        "max": 83.4
+      },
+      "dropped": 0,
+      "total": 824,
+      "rebuffers": 0,
+      "rebufferMs": 0,
+      "visualMarkers": 14,
+      "audioMarkers": 14,
+      "matched": 14,
+      "pulseDelta": {
+        "p50": 17.6,
+        "p95": 35.5,
+        "max": 35.5
+      },
+      "requests": 1,
+      "incompleteRequests": 0,
+      "ended": 36,
+      "duration": 36,
+      "errors": []
+    }
+  ]
+}
