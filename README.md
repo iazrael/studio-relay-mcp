@@ -115,6 +115,6 @@ npm start -w @studio-relay/mcp
 
 ### 家庭局域网访问独立工作台
 
-在本机私有文件 `~/.config/studio-relay/cloudcli.env`（权限 600）中设置 `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>`，将占位符连同尖括号换成工作台电脑的私网 IPv4。运行 `pm2 restart studio-relay-workbench` 或重新启动 `node packages/workbench/server/workbench.mjs`。同网段设备即可打开 `http://<工作台私网IPv4>:6888/`。
+在本机私有文件 `~/.config/studio-relay/cloudcli.env`（权限 600）中设置 `STUDIO_WORKBENCH_LAN=<工作台私网IPv4>`，将占位符连同尖括号换成工作台电脑的私网 IPv4。首次或更新工作台时先运行 `npm ci` 和 `npm run build -w @studio-relay/workbench`，再使用 `pm2 startOrReload ecosystem.config.cjs --update-env` 或启动 `npm start -w @studio-relay/workbench`。同网段设备即可打开 `http://<工作台私网IPv4>:6888/`。
 
-HTTP 没有加密，工作台没有额外登录。同网段设备可以查看素材、使用已开启的功能。只在可信网络开启，不做公网端口转发。关闭时将 `STUDIO_WORKBENCH_LAN=` 留空并重启。写入和 AI 开关见[本机工作台与 PM2](docs/configuration.md#本机工作台与-pm2)。
+HTTP 没有加密；部署时可配置工作台账号登录，未配置时同网段允许的设备可以查看素材和使用已开启的功能。只在可信网络开启，不做公网端口转发。关闭时将 `STUDIO_WORKBENCH_LAN=` 留空并重启。写入和 AI 开关见[本机工作台与 PM2](docs/configuration.md#本机工作台与-pm2)。

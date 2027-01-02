@@ -15,7 +15,7 @@ import {Client,StreamableHTTPClientTransport} from '@modelcontextprotocol/client
 
 const repo=fileURLToPath(new URL('../../',import.meta.url));
 const ownerEntry=join(repo,'packages/mcp/test/start.mjs');
-const workbenchEntry=join(repo,'packages/workbench/server/workbench.mjs');
+const workbenchEntry=join(repo,'packages/workbench/backend/workbench.mjs');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const picture=()=>PNG.sync.write({width:32,height:48,data:Buffer.alloc(32*48*4,255)});
 
