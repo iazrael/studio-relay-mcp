@@ -379,12 +379,12 @@ function renderMeta() {
   if (state.tasksStatus === 'loading') { box.textContent = '正在读取生成任务…';setStatus('读取中',box.textContent);return; }
   if (state.tasksStatus === 'error') { box.textContent = '无法读取生成任务，可在下方重试。';setStatus('读取失败',box.textContent);return; }
   const meta = state.meta;
-  if (!meta) { box.textContent = '—';setStatus('状态未知','生成服务状态未知');return; }
+  if (!meta) { box.textContent = '—';setStatus('状态未知','MCP 服务状态未知');return; }
   const service = meta.serviceRunning
-    ? `生成服务运行中（PID ${meta.servicePid}），数据可能随时变化`
-    : '生成服务未运行，页面为历史快照';
+    ? `MCP 服务运行中${Number.isInteger(meta.servicePid)&&meta.servicePid>0?`（PID ${meta.servicePid}）`:''}，数据可能随时变化`
+    : 'MCP 服务未运行，页面为历史快照';
   const wal = meta.walBytes > 0 ? ' · 有未合并写入' : '';
-  box.textContent = meta.serviceRunning ? '生成服务运行中' : '历史快照 · 生成服务未运行';
+  box.textContent = meta.serviceRunning ? 'MCP 服务运行中' : '历史快照 · MCP 服务未运行';
   setStatus(meta.serviceRunning?'':'历史快照',box.textContent,'离线');
   $('#service-diagnostics').textContent = `来源 ${meta.source} · 数据写入 ${formatTime(meta.dbModified)}${wal} · ${service} · 读取于 ${formatClock(meta.readAt)}`;
 
@@ -437,8 +437,8 @@ function renderSlots() {
 
   const meta = data.meta ?? {};
   const service = meta.serviceRunning
-    ? `生成服务运行中（PID ${meta.servicePid}），槽位可能随时变化`
-    : '生成服务未运行，以下为历史快照';
+    ? `MCP 服务运行中${Number.isInteger(meta.servicePid)&&meta.servicePid>0?`（PID ${meta.servicePid}）`:''}，槽位可能随时变化`
+    : 'MCP 服务未运行，以下为历史快照';
   panel.append(el('p', 'slots__note',
     `来源 ${meta.source} · 读取于 ${formatClock(meta.readAt)} · ${service}`));
 

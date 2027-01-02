@@ -34,7 +34,7 @@ export async function startRecoveryFixture({port=0,legacy=false,staticDir}={}){
   add('scene-02-earlier','draw','held',{actions:['resume']});
   add('scene-01-old','draw','blocked',{actions:[],recovery:'history',replacementId:'scene-01-replacement'});
   add('scene-01-replacement','draw','complete',{actions:[],retryRootId:'scene-01-old',previousRequestId:'scene-01-old'});
-  add('voice-paused','tts','blocked',{actions:[],unavailable:'生成服务已暂停。请先恢复平台状态并重启 MCP，再刷新。'});
+  add('voice-paused','tts','blocked',{actions:[],unavailable:'AI Studio 生成已暂停。请先恢复平台状态并重启 MCP，再刷新。'});
   add('other-workspace-job','tts','held',{actions:['resume']});
   state.reply=async(tool,a)=>{
     if(tool!=='job_action')return;

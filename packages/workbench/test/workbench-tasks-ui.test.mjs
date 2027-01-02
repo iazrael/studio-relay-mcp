@@ -188,7 +188,7 @@ test('320px 任务默认两行，异常直接可达，槽位和服务信息可�
   try{
     await gotoTasks();
     assert.ok(await page.locator('#stage').evaluate(e=>e.getBoundingClientRect().height)>=548);
-    const offline=page.getByRole('button',{name:'历史快照 · 生成服务未运行'});
+    const offline=page.getByRole('button',{name:'历史快照 · MCP 服务未运行'});
     assert.ok(await offline.isVisible());
     const offlineHit=await offline.boundingBox();assert.ok(offlineHit.width>=44&&offlineHit.height>=44);
     async function assertRecoveryTargets(){

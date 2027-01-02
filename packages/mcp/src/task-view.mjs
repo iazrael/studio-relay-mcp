@@ -148,7 +148,7 @@ export function taskDetail(queue,id){
   let unavailable=null;
   if(!actions.length&&['resubmit','review','download','resume'].includes(recovery.class)){
     if(queue.closing||queue.browserClosing)unavailable='服务正在关闭，请重启后刷新。';
-    else if(queue.paused.has(provider)&&['resubmit','resume'].includes(recovery.class))unavailable='生成服务已暂停。请先恢复平台状态并重启 MCP，再刷新。';
+    else if(queue.paused.has(provider)&&['resubmit','resume'].includes(recovery.class))unavailable=provider+' 生成已暂停。请先恢复平台状态并重启 MCP，再刷新。';
     else if(recovery.blockingRequestIds?.length)unavailable='先处理阻塞任务。';
     else if(row.state==='uncertain'&&(result?.pending||result?.browserResult)&&queue.worker)unavailable='等待当前生成任务结束，再刷新核对。';
     else if(row.state==='uncertain')unavailable='没有可自动核对的原网页凭证，无法安全重发。请核实原平台是否已有结果。';

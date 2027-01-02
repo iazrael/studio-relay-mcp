@@ -127,5 +127,11 @@ browserTest('phone: visible recovery choice above references, cancellation, repl
   await page.getByRole('link',{name:'查看新任务',exact:true}).waitFor();
   assert.equal(await page.locator('#state-filter [data-class=all]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('#task-search').inputValue(),'scene-01-old');
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto(f.url);
+  await page.locator('.task-row[data-id="voice-paused"]').click();
+  await page.locator('.task-action-note').filter({hasText:'AI Studio 生成已暂停'}).waitFor();
+  assert.equal(await page.locator('#meta-text').textContent(),'MCP 服务运行中');
+  assert.ok(!(await page.locator('#service-diagnostics').textContent()).includes('PID undefined'));
 
 });
