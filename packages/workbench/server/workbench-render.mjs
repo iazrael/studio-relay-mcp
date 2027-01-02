@@ -68,8 +68,8 @@ export function makeRenderPlan({doc,project={},draft={},projection={},assets=[]}
   const filmEnd=m.picture.at(-1).end;
   if(m.exportBlock)fail(m.exportBlock);
   if(m.captions.some(c=>c.end>filmEnd))fail('字幕超出画面，请调整绝对时间后再导出');
-  const originalById=new Map([...(project.shots??[]),...(draft.shots??[])].map(s=>[s.id,s]));
-  const model={...project,...draft}, manifest={};
+  const originalById=new Map([...(draft.shots??[]),...(project.shots??[])].map(s=>[s.id,s]));
+  const model={...draft,...project}, manifest={};
   for(const k of ['overlays','sfx','bgm_drops','keywords','font','size','bgm_db','voiceover_db','effects_db','target_lufs','peak_db']) if(model[k]!==undefined) manifest[k]=model[k];
   manifest.shots=m.picture.map((seg,index)=>{
     if(!seg.source)fail('缺少镜头素材：'+seg.id);

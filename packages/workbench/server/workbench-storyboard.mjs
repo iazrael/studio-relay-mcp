@@ -2,8 +2,9 @@
 // project.json、production.json 对象，输出共享内存结构 {projectId, shots, warnings}。
 // 纯函数：不读文件系统、不发请求、不改输入。关联只认显式证据，禁止按下标、数字后缀
 // 或同名猜：
-// - 镜头列表 draft.shots 优先，缺失时降级 project.shots 并告警；
-// - draft 镜头与工程记录按唯一相等 id 关联，取其 source 与 flow 佐证；
+// - 镜头列表 project.shots 优先，缺失（或为空数组且 draft.shots 非空）时降级
+//   draft.shots 并告警；
+// - 主表镜头与副表记录按唯一相等 id 关联，取缺失的 source、时间与 flow 佐证；
 // - 视频候选按 production 记录的显式 shot 字段挂接；候选编号只认非空显式 id 或
 //   video_id（两者冲突即弃，缺失一律告警且不挂接；shot 是镜头引用，不当编号，也不
 //   按 episode/shot/attempt 自行拼编号）。同一编号指向不同镜头属歧义，全部不挂接并
@@ -31,28 +32,29 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
 
   const draftData = asData(draft, 'draft');
   const projectData = asData(project, 'project');
-  const draftShotList = Array.isArray(draftData.shots) ? draftData.shots : null;
   const projectShotList = Array.isArray(projectData.shots) ? projectData.shots : null;
-  const degraded = draftShotList === null && projectShotList !== null;
-  const baseList = degraded ? projectShotList : draftShotList;
-  if (degraded) warnings.push('draft.shots 缺失，使用 project.shots');
-  if (draftShotList === null && projectShotList === null) warnings.push('draft.shots 与 project.shots 均缺失，分镜为空');
+  const draftShotList = Array.isArray(draftData.shots) ? draftData.shots : null;
+  const degraded = (projectShotList === null || (projectShotList.length === 0 && (draftShotList?.length ?? 0) > 0))
+    && draftShotList !== null;
+  const baseList = degraded ? draftShotList : projectShotList;
+  if (degraded) warnings.push(projectShotList === null ? 'project.shots 缺失，使用 draft.shots' : 'project.shots 为空，使用 draft.shots');
+  if (projectShotList === null && draftShotList === null) warnings.push('project.shots 与 draft.shots 均缺失，分镜为空');
 
-  // 工程镜头按 id 建唯一索引；重复编号的记录不参与关联，只告警。
-  const projectById = new Map();
-  const duplicatedProjectIds = new Set();
-  if (!degraded) for (const record of projectShotList ?? []) {
-    if (!object(record)) { warnings.push('工程镜头形态不明，已忽略'); continue; }
+  // 副表（draft.shots）按 id 建唯一索引；重复编号的记录不参与关联，只告警。
+  const secondaryById = new Map();
+  const duplicatedSecondaryIds = new Set();
+  if (!degraded) for (const record of draftShotList ?? []) {
+    if (!object(record)) { warnings.push('草稿镜头形态不明，已忽略'); continue; }
     const id = typeof record.id === 'string' ? record.id.trim() : '';
-    if (!id) { warnings.push('工程镜头缺编号，无法关联'); continue; }
-    if (duplicatedProjectIds.has(id)) continue;
-    if (projectById.has(id)) {
-      projectById.delete(id);
-      duplicatedProjectIds.add(id);
-      warnings.push(`工程镜头编号重复：${id}`);
+    if (!id) { warnings.push('草稿镜头缺编号，无法关联'); continue; }
+    if (duplicatedSecondaryIds.has(id)) continue;
+    if (secondaryById.has(id)) {
+      secondaryById.delete(id);
+      duplicatedSecondaryIds.add(id);
+      warnings.push(`草稿镜头编号重复：${id}`);
       continue;
     }
-    projectById.set(id, record);
+    secondaryById.set(id, record);
   }
 
   const items = [];
@@ -64,11 +66,12 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
   const counts = new Map();
   for (const {id} of items) counts.set(id, (counts.get(id) ?? 0) + 1);
   const duplicatedShotIds = new Set(items.filter(({id}) => id && counts.get(id) > 1).map(({id}) => id));
-  for (const id of duplicatedShotIds) warnings.push(`${degraded ? '工程' : ''}镜头编号重复：${id}`);
+  for (const id of duplicatedShotIds) warnings.push(`${degraded ? '草稿' : '工程'}镜头编号重复：${id}`);
 
-  // 字幕：draft.captions 优先，缺失时降级 project.captions；形态或时间不合法的条目忽略。
-  const captionList = Array.isArray(draftData.captions) ? draftData.captions
-    : Array.isArray(projectData.captions) ? projectData.captions : [];
+  // 字幕：project.captions 非空优先，缺失或为空时降级 draft.captions；形态或时间不合法的条目忽略。
+  const captionList = Array.isArray(projectData.captions) && (projectData.captions.length || !Array.isArray(draftData.captions))
+    ? projectData.captions
+    : Array.isArray(draftData.captions) ? draftData.captions : [];
   const captions = [];
   for (const caption of captionList) {
     if (object(caption) && typeof caption.text === 'string' && caption.text.trim() && goodSpan(caption.start, caption.end))
@@ -77,8 +80,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
 
   const shots = items.map(({raw, index, id}) => {
     const label = id || `第 ${index + 1} 项（缺编号）`;
-    const linked = !degraded && id && !duplicatedShotIds.has(id) ? projectById.get(id) ?? null : null;
-    const record = degraded ? raw : linked; // prompt、参考图、目标时长的证据记录
+    const linked = !degraded && id && !duplicatedShotIds.has(id) ? secondaryById.get(id) ?? null : null;
 
     // 来源：逐级只看显式 source 键；出现显式键即定论（可用、为空、不安全），不再降级。
     let source = null;
@@ -98,7 +100,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     let {start, end} = raw;
     if (!goodSpan(start, end)) {
       if (!degraded && object(linked) && goodSpan(linked.start, linked.end)) {
-        warnings.push(`时间异常，采用工程记录时间：${label}`);
+        warnings.push(`时间异常，采用草稿记录时间：${label}`);
         ({start, end} = linked);
       } else {
         warnings.push(`时间异常：${label}`);
@@ -107,7 +109,7 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
       }
     }
 
-    const flow = object(record?.flow) ? record.flow : null;
+    const flow = object(raw?.flow) ? raw.flow : object(linked?.flow) ? linked.flow : null;
     const seconds = flow?.duration_seconds;
     const duration = finite(seconds) && seconds > 0 ? seconds : end - start;
     const prompt = textOf(flow?.prompt) ? flow.prompt : '';

@@ -44,7 +44,7 @@ function makeMockIssue({fixUpstream = false} = {}) {
     {id: 'mock-shot-03', shot: 'shot-03'},
   ];
   if (!fixUpstream) {
-    draft.shots.push(
+    project.shots.push(
       {id: ''}, // 缺号：保持只读预览
       {id: 'shot-01', source: 'assets/shot-01-b.mp4', start: 12, end: 16}, // 重号
     );
@@ -64,7 +64,7 @@ test('缺号与重号保持只读预览：构建保留镜头并告警，载入�
   assert.equal(built.shots[3].source, null, '缺号镜头可预览（来源待人工指定）');
   for (const key of [
     '镜头缺编号：第 4 项',
-    '镜头编号重复：shot-01',
+    '工程镜头编号重复：shot-01',
     '时间异常：shot-02',
     '来源不明：第 4 项（缺编号）',
     '视频记录缺编号：第 1 项',

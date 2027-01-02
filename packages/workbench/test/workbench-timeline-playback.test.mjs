@@ -180,12 +180,13 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
     ],
     captions: [{start: 3, end: 7, text: '跨镜字幕'}],
   };
-  // project.json 只列 s1、s2：配乐截止点（readTimeline 的 bgmEnd）取最后一镜 end = 8；
-  // 草稿时长 flow 优先：s1=6、s2=4；s3 只在 draft.json，时长回退 end-start = 2。
+  // project.json 为基线：草稿时长 flow 优先（s1=6、s2=4；s3 无 flow 回退 end-start = 2），
+  // 配乐截止点（readTimeline 的 bgmEnd）取最后一镜 end = 10。
   const project = {
     shots: [
       {id: 's1', start: 0, end: 4, flow: {duration_seconds: 6}},
       {id: 's2', start: 4, end: 8, flow: {duration_seconds: 4}},
+      {id: 's3', start: 8, end: 10},
     ],
     voiceover: 'assets/voice.wav',
     bgm: 'assets/bgm.wav',
@@ -293,12 +294,12 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.match(await previewLabel(page), /s3/, '第 8 秒应切到 s3 图片');
   assert.match(await previewLabel(page), /8–10/, '预览应注明 s3 区间');
   assert.ok((await page.locator('.timeline-preview img').first().getAttribute('src')).includes(imgC), '第 8 秒应显示 s3 图片');
-  await expectPaused(page, bgmId, '第 8 秒后配乐应停止');
+  await expectPlaying(page, bgmId, '8–10 秒画面内配乐应继续');
   await expectPlaying(page, voiceId, '第 8 秒后的配音');
 
   await waitForHead(page, 10.2, 11.5, 2.5, '连播应跨过第 10 秒');
   await expectPlaying(page, voiceId, '第 10 秒后应只剩配音');
-  await expectPaused(page, bgmId, '第 10 秒后配乐应保持停止');
+  await expectPaused(page, bgmId, '第 10 秒画面结束后配乐应停止');
   assert.ok(await page.getByText('画面已结束，配音继续').first().isVisible(), '配音超出画面应有提示，不得误标正在播放');
 
   await waitForHead(page, 14.9, 15.01, 5.5, '连播应走到第 15 秒');
@@ -502,7 +503,7 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
     {id: 's2', start: 2, end: 4, source: 'assets/absent.webm'},
     {id: 's3', start: 5, end: 7, source: 'assets/c.png'},
   ], captions: []};
-  const project = {shots: [{id: 's1', start: 0, end: 2}, {id: 's2', start: 2, end: 4}]};
+  const project = {shots: [{id: 's1', start: 0, end: 2}, {id: 's2', start: 2, end: 4}, {id: 's3', start: 5, end: 7}]};
   await writeFile(join(dir, 'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir, 'project.json'), JSON.stringify(project));
   await writeFile(join(dir, 'assets', 'a.png'), PNG_1PX);
@@ -552,7 +553,7 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
   assert.deepEqual(writes, []);
 });
 
-test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实际视频，旁白和时间不变', {timeout:60000}, async t => {
+test('对齐草稿占位不遮盖同一工作区已登记的实际工程镜头与视频，旁白和时间不变', {timeout:60000}, async t => {
   const root=await mkdtemp(join(tmpdir(),'wb-aligned-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const id='science', issue='第11期-不同画面',ws=join(root,id),dir=join(ws,issue,'制作');
   await mkdir(join(dir,'assets'),{recursive:true});
@@ -561,26 +562,22 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   const shot=(id,source,start,end)=>({id,source,start,end});
   const draft={match:0.99,shots:[
     shot('shot-01','assets/shot-01.mp4',0,2),shot('shot-02','assets/shot-02.mp4',2,5),
-    shot('shot-03','assets/removed.mp4',5,6),shot('shot-04','assets/shot-04.mp4',6,7),
-    shot('shot-05','assets/shot-05.mp4',7,8),shot('shot-06','assets/shot-06.mp4',8,9),
   ],captions:[{start:2,end:5,text:'原声画面'}]};
   const project={shots:[
-    shot(' shot-02 ','assets/ep11-take.webm',2,5),shot('shot-01','assets/slate.png',0,2),
-    shot('shot-03','assets/slate.png',5,6),shot('shot-04','assets/slate.png',6,7),
-    shot('shot-05','assets/slate.png',7,8),shot(' shot-05 ','assets/ep11-take.webm',7,8),
-    shot('shot-06','../another.png',8,9),
+    shot('V01','assets/slate.png',0,2),
+    shot('V02','assets/ep11-take.webm',2,5),
+    shot('V03','../another.png',5,6),
   ],voiceover:'assets/voice.wav'};
   for(const [k,v] of Object.entries({draft,project}))await writeFile(join(dir,k+'.json'),JSON.stringify(v));
   const browser=await chromium.launch();t.after(()=>browser.close());
   const video=Buffer.from(await makeWebm(browser),'base64');
   await writeFile(join(dir,'assets/ep11-take.webm'),video);
   await writeFile(join(dir,'assets/slate.png'),PNG_1PX);
-  await writeFile(join(dir,'assets/shot-04.mp4'),video);
-  await writeFile(join(dir,'assets/voice.wav'),wav(9));
+  await writeFile(join(dir,'assets/voice.wav'),wav(6));
   const wb=createWorkbench({workspacesRoot:root,singleRootFixture:false,port:0});await wb.start();t.after(()=>wb.close());
   const origin='http://127.0.0.1:'+wb.server.address().port,qs='?workspace=science';
   const snap=await (await fetch(origin+'/api/projects/'+encodeURIComponent(issue)+'/storyboard-draft'+qs)).json();
-  assert.deepEqual(snap.storyboard.shots.map(s=>s.source),['assets/slate.png','assets/ep11-take.webm','assets/removed.mp4','assets/shot-04.mp4','assets/shot-05.mp4','assets/shot-06.mp4']);
+  assert.deepEqual(snap.storyboard.shots.map(s=>[s.id,s.source]),[['V01','assets/slate.png'],['V02','assets/ep11-take.webm'],['V03',null]]);
   const page=await browser.newPage({viewport:{width:393,height:852}});
   let unblock;
   const hold=new Promise(resolve=>{unblock=resolve;});t.after(unblock);
@@ -604,7 +601,7 @@ test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实�
   await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
   await page.locator('.timeline-play').click();
   await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>0 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
-  assert.match(await previewLabel(page),/shot-02/);
+  assert.match(await previewLabel(page),/V02/);
   assert.doesNotMatch(await previewText(page),/缺少素材|无法解码/);
   assert.equal(await page.locator('.timeline-preview video').evaluate(v=>new URL(v.currentSrc).searchParams.get('workspace')),id);
   const key=Buffer.from(issue+'/制作/assets/voice.wav').toString('base64url');

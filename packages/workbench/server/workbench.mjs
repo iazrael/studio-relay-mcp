@@ -11,7 +11,7 @@ import {projectOwners,scopedList,publicMeta} from './workbench-ownership.mjs';
 import {safeBytes} from './workbench-generation-ledger.mjs';
 import {createPreviewCache, previewKey} from './workbench-preview.mjs';
 import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
-import { networkInterfaces } from 'node:os';
+import { homedir, networkInterfaces } from 'node:os';
 import { BlockList, isIPv4 } from 'node:net';
 import { createServer } from 'node:http';
 import { constants, createReadStream, existsSync, realpathSync } from 'node:fs';
@@ -366,7 +366,7 @@ async function serveMedia(req, res, rootReal, rawId, mode, previews, pinnedSha, 
       console.error('预览生成失败', errorClass(err));
       return sendError(res, 503, '无法生成预览，请重试或查看原件。');
     }
-    if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','private, no-cache');
+    if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control',mode==='thumb'?'private, max-age=3600':'private, no-cache');
     res.setHeader('ETag','"'+key+'"');
     if (req.headers['if-none-match'] === '"'+key+'"') {
       res.writeHead(304);
@@ -953,6 +953,14 @@ async function handle(req, res, ctx) {
         asset.taskIds = [...new Set(matches.map(match => match.id))];
         if (matches.length) asset.taskLinks = matches.map(({id, role}) => ({id, role}));
       }
+      if (ctx.previews?.warm) {
+        const candidates = assets.filter(a => a.kind === 'image' || a.kind === 'video').slice(0, 40);
+        Promise.all(candidates.map(async a => {
+          const decoded = decodeAssetId(a.id);
+          const file = await resolveMediaFile(rootReal, decoded).catch(() => null);
+          return file ? {file, mime: decoded.mime, mode: 'thumb'} : null;
+        })).then(items => ctx.previews.warm(items.filter(Boolean))).catch(() => {});
+      }
       return sendJson(res, 200, { assets });
     }
     if(segments.length===2&&segments[1]==='tasks'){
@@ -990,7 +998,7 @@ async function handle(req, res, ctx) {
     if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
     const rootReal = await openRoot(ctx.root);
     return serveMedia(req, res, rootReal, segments[1], url.searchParams.get('preview'),
-      remote || localAddress === '127.0.0.1' ? ctx.previews : null, url.searchParams.get('sha256'),trace);
+      ctx.previews, url.searchParams.get('sha256'),trace);
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
@@ -1036,9 +1044,12 @@ export function createWorkbench(options = {}) {
     const {root,manifest}=entry;
     const key=JSON.stringify([manifest?.id,root]);
     if(contexts.has(key)){const c=contexts.get(key);c.manifest=manifest;return c;}
+    const previewCacheDir = options.previewCacheDir !== undefined
+      ? options.previewCacheDir
+      : (process.env.STUDIO_WORKBENCH_PREVIEW_CACHE || join(homedir(), '.cache', 'studio-relay', 'previews'));
     const c=Object.assign(Object.create(ctx),{root,manifest,aiDemo:options.aiDemo,digests:new Map(),busy:new Set(),
       draft:createDraftStore({projectsRoot:root,writeEnabled}),renderTimeline:options.renderTimeline,exports:new Map(),
-      renderJobs:options.renderJobs,previews:createPreviewCache()});
+      renderJobs:options.renderJobs,previews:createPreviewCache({cacheDir:previewCacheDir})});
     contexts.set(key,c);
     c.owners=async()=>{
       const rootReal=await openRoot(root);const mine=await projectOwners(rootReal,await listProjects(rootReal));
