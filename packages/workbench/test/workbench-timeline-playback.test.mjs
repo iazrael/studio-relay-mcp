@@ -529,3 +529,46 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
   await page.waitForFunction(() => [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].every(m => m.paused), null, {timeout: 3000});
   assert.deepEqual(writes, []);
 });
+
+test('对齐草稿占位不遮盖同一工作区、同一镜头已登记的实际视频，旁白和时间不变', {timeout:60000}, async t => {
+  const root=await mkdtemp(join(tmpdir(),'wb-aligned-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const id='science', issue='第11期-不同画面',ws=join(root,id),dir=join(ws,issue,'制作');
+  await mkdir(join(dir,'assets'),{recursive:true});
+  await writeFile(join(ws,'workspace.json'),JSON.stringify({schemaVersion:1,id,name:'科普'}));
+  await writeFile(join(ws,'AGENTS.md'),'# 科普');
+  const shot=(id,source,start,end)=>({id,source,start,end});
+  const draft={match:0.99,shots:[
+    shot('shot-01','assets/shot-01.mp4',0,2),shot('shot-02','assets/shot-02.mp4',2,5),
+    shot('shot-03','assets/removed.mp4',5,6),shot('shot-04','assets/shot-04.mp4',6,7),
+    shot('shot-05','assets/shot-05.mp4',7,8),shot('shot-06','assets/shot-06.mp4',8,9),
+  ],captions:[{start:2,end:5,text:'原声画面'}]};
+  const project={shots:[
+    shot('shot-02','assets/ep11-take.webm',2,5),shot('shot-01','assets/slate.png',0,2),
+    shot('shot-03','assets/slate.png',5,6),shot('shot-04','assets/slate.png',6,7),
+    shot('shot-05','assets/slate.png',7,8),shot('shot-05','assets/ep11-take.webm',7,8),
+    shot('shot-06','../another.png',8,9),
+  ],voiceover:'assets/voice.wav'};
+  for(const [k,v] of Object.entries({draft,project}))await writeFile(join(dir,k+'.json'),JSON.stringify(v));
+  const browser=await chromium.launch();t.after(()=>browser.close());
+  const video=Buffer.from(await makeWebm(browser),'base64');
+  await writeFile(join(dir,'assets/ep11-take.webm'),video);
+  await writeFile(join(dir,'assets/slate.png'),PNG_1PX);
+  await writeFile(join(dir,'assets/shot-04.mp4'),video);
+  await writeFile(join(dir,'assets/voice.wav'),wav(9));
+  const wb=createWorkbench({workspacesRoot:root,singleRootFixture:false,port:0});await wb.start();t.after(()=>wb.close());
+  const origin='http://127.0.0.1:'+wb.server.address().port,qs='?workspace=science';
+  const snap=await (await fetch(origin+'/api/projects/'+encodeURIComponent(issue)+'/storyboard-draft'+qs)).json();
+  assert.deepEqual(snap.storyboard.shots.map(s=>s.source),['assets/slate.png','assets/ep11-take.webm','assets/removed.mp4','assets/shot-04.mp4','assets/shot-05.mp4','assets/shot-06.mp4']);
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.goto(origin+'/storyboard.html?project='+encodeURIComponent(issue)+'&workspace=science#timeline');
+  await page.locator('#shot-list button').first().waitFor({state:'attached'});await showTimeline(page);
+  await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
+  await page.locator('.timeline-play').click();
+  await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>0 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
+  assert.match(await previewLabel(page),/shot-02/);
+  assert.doesNotMatch(await previewText(page),/缺少素材|无法解码/);
+  assert.equal(await page.locator('.timeline-preview video').evaluate(v=>new URL(v.currentSrc).searchParams.get('workspace')),id);
+  const key=Buffer.from(issue+'/制作/assets/voice.wav').toString('base64url');
+  await expectPlaying(page,key,'同工作区旁白');
+  for(const [k,v] of Object.entries({draft,project}))assert.equal(await readFile(join(dir,k+'.json'),'utf8'),JSON.stringify(v));
+});
