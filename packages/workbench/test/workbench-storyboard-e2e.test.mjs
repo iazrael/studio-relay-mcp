@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-// 分镜页（web/storyboard.html 真实模式）端到端联调（第四批 4C1）。
-// 走正式入口 createWorkbench（默认使用仓库 web/ 与 tools/ 静态白名单）、真实文件系统
+// 分镜页（fixtures/legacy-web/storyboard.html 真实模式）端到端联调（第四批 4C1）。
+// 走正式入口 createWorkbench（显式使用旧页面测试快照与纯模型静态白名单）、真实文件系统
 // 与真实浏览器：127.0.0.1 随机端口、mkdtemp 临时仿真期数工程与素材，STUDIO_WORKBENCH_WRITE=1
 // 只在测试作用域设置。核心路径全部走真实 GET/PUT storyboard-draft，不用假服务或拦截。
 // 覆盖：首页选期进入与返回路径（中文编号）、无草稿首存改一镜、刷新与重启恢复、

@@ -1,6 +1,6 @@
 // Disposable, real workbench HTTP/UI with synthetic provider records and media.
 // No browser provider, account, real workspace or external network is used.
-import {createWorkbench} from '../backend/workbench.mjs';
+import {createRegisteredWorkbench as createWorkbench} from './workbench-fixture.mjs';
 import {mockMcp,makeRecord} from './mcp-fixture.mjs';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -58,7 +58,7 @@ export async function startRecoveryFixture({port=0,legacy=false,staticDir}={}){
   const original=process.env.STUDIO_WORKBENCH_WRITE,auth=process.env.STUDIO_WORKBENCH_USERS;
   process.env.STUDIO_WORKBENCH_WRITE='1';delete process.env.STUDIO_WORKBENCH_USERS;
   let app;
-  try{app=createWorkbench({workspacesRoot:workspaces,port,mcp:mockMcp(()=>state),previewCacheDir:null,...(staticDir?{staticDir}:{})});}
+  try{app=createWorkbench({workspacesRoot:workspaces,port,mcp:mockMcp(()=>state),previewCacheDir:null,...(staticDir?{staticDir,legacyFixtureStatic:false}:{})});}
   finally{if(original===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=original;if(auth!==undefined)process.env.STUDIO_WORKBENCH_USERS=auth;}
   await app.start();const base='http://127.0.0.1:'+app.server.address().port;
   const post=(path,body)=>fetch(base+path,{method:'POST',headers:{origin:base,'content-type':'application/json'},body:JSON.stringify(body)});

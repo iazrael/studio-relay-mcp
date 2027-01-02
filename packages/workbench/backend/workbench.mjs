@@ -32,7 +32,7 @@ const REPO_ROOT = resolve(PACKAGE_ROOT,'../..');
 
 import {scanAssets,MEDIA_TYPES,encodeId} from './workbench-asset-index.mjs';
 const ISSUE_RE = /^第(\d+)期-/;
-// 约定静态文件白名单：四批页面共用，其余路径一律 404。
+// 既有页面行为刻画测试专用静态白名单；生产不注册这些路径。
 const STATIC_FILES = new Map([
   ['/playback-diagnostics.mjs','playback-diagnostics.mjs'],
   ['/workspace-entry.mjs','workspace-entry.mjs'],
@@ -44,7 +44,7 @@ const STATIC_FILES = new Map([
   ['/timeline.mjs', 'timeline.mjs'], ['/timeline.css', 'timeline.css'],
   ['/timeline-authoring.mjs', 'timeline-authoring.mjs'],
   ['/timeline-editor.mjs', 'timeline-editor.mjs'], ['/timeline-model.mjs', 'timeline-model.mjs'],
-  ['/web/timeline-model.mjs', 'timeline-model.mjs'], // tools/ 与 web/ 中的模块共用同一模型
+  ['/web/timeline-model.mjs', 'timeline-model.mjs'], // 旧页面测试快照中的共享模型
   // 4AI1 隔离演示面板模块：仅由 storyboard.js 在 ?project=…&ai=1 时动态导入，正常页面不加载。
   ['/storyboard-ai.js', 'storyboard-ai.js'],
   ['/storyboard-planning.mjs', 'storyboard-planning.mjs'],
@@ -1001,7 +1001,7 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, reg
   let data;
   try { data = await readFile(join(base, name)); }
   catch {
-    return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
+    return sendError(res, 404, '测试页面文件缺失，请确认 legacy-web 测试快照完整。');
   }
   if(name.endsWith('.html')){
     data=Buffer.from(data.toString().replace('<head>','<head><meta name="workbench-build" content="'+buildLabel+'">'));

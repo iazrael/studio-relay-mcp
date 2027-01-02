@@ -68,6 +68,11 @@ ui('mobile Chromium compares real clips at one time and records review without a
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:390,height:844}});
   await page.goto(origin+'/index.html');
+  // workspace-entry imports app.js asynchronously; loadProjects then loads and renders assets.
+  // Do not replace the page while these actual bootstrap operations are still using its DOM.
+  await page.locator('html[data-workspace-ready=true]').waitFor({state:'attached'});
+  await page.locator('#project-list button[data-id]').waitFor({state:'attached'});
+  await page.locator('#stage .card').first().waitFor({state:'attached'});
   await page.evaluate(async(project)=>{
     const {createShotReview}=await import('/storyboard-review.mjs');
     const css=document.createElement('link');css.rel='stylesheet';css.href='/storyboard-review.css';document.head.append(css);

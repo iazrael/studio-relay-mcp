@@ -1,4 +1,4 @@
-// 制作工作台前端回归（web/app.js，Playwright 真实浏览器）：
+// 制作工作台前端回归（fixtures/legacy-web/app.js，Playwright 真实浏览器）：
 // 1) 窄屏关闭预览立即暂停音视频；2) 关闭动画未决回调清理，快速重开不被旧回调关闭、不抢焦点；
 // 3) 切换项目同步清空数量与版本下拉，失败不残留且重试可恢复。
 // 服务用 tools/workbench.mjs 的 createWorkbench 临时起，素材在临时目录，不碰真实 projects/。
@@ -66,7 +66,7 @@ before(async () => {
   await writeFile(join(projects, ISSUE_C, '制作/assets/c.png'), PNG_1PX);
   workbench = createWorkbench({
     projectsRoot: projects,
-    staticDir: join(REPO_ROOT, 'web'),
+    staticDir: join(REPO_ROOT, 'test/fixtures/legacy-web'),
     port: 0,
     host: '127.0.0.1',
   });

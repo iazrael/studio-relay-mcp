@@ -5,8 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
 
 test('手机进度以真实镜头按钮导航；落盘版本与未保存内容不混报',async t=>{
-  const module=await readFile(new URL('../web/storyboard-readiness.mjs',import.meta.url));
-  const css=await readFile(new URL('../web/storyboard-readiness.css',import.meta.url));
+  const module=await readFile(new URL('./fixtures/legacy-web/storyboard-readiness.mjs',import.meta.url));
+  const css=await readFile(new URL('./fixtures/legacy-web/storyboard-readiness.css',import.meta.url));
   const data={revision:2,shots:[{shotId:'s1',state:'prepare',issues:[{label:'待准备'}]},{shotId:'s2',state:'reconcile',issues:[{label:'原任务未知'}]},{shotId:'s3',state:'adopted'}],counts:{prepare:1,reconcile:1,adopted:1},proof:{state:'historical',revision:1},delivery:{state:'none'},render:{state:'ready'}};
   let requests=0;
   const server=createServer((req,res)=>{

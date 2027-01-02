@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {createWorkbench} from '../backend/workbench.mjs';
+import {createRegisteredWorkbench as createWorkbench} from './workbench-fixture.mjs';
 import {offlineMcp} from './mcp-fixture.mjs';
 
 test('iPhone 15 Pro 与桌面：真实登录、深链接、共用工作区、独立退出',async t=>{

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTimeline } from '../web/timeline.mjs';
+import { buildTimeline } from './fixtures/legacy-web/timeline.mjs';
 import { readTimeline } from '../backend/workbench-timeline.mjs';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { join } from 'node:path';

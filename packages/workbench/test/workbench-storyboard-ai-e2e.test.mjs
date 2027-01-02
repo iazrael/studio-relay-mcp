@@ -1,3 +1,4 @@
+import {legacyWebDir} from './workbench-fixture.mjs';
 // 分镜页 AI 建议面板（4AI1 隔离演示）端到端测试。
 // 走 createStoryboardDemo（临时样例工程 + 第三批模拟 AI 服务 + 进程内写开关）与真实
 // Chromium：覆盖核对发送、三条差异、标记偏好、显式带入编辑区（不 PUT）、手动保存落盘、
@@ -107,7 +108,7 @@ async function settleDiscard(page, confirm) {
 const promptValue = page => page.locator('#f-prompt').inputValue();
 
 test('正常路径：核对发送 → 三条差异 → 偏好 → 带入（不 PUT）→ 手动保存 → 刷新恢复 → 撤回 → 再落盘', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -185,7 +186,7 @@ test('正常路径：核对发送 → 三条差异 → 偏好 → 带入（不 P
 });
 
 test('带入守护：脏输入确认、会话不一致拒绝重复覆盖、本地锁拒绝、切镜拒绝', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -236,7 +237,7 @@ test('带入守护：脏输入确认、会话不一致拒绝重复覆盖、本�
 });
 
 test('磁盘锁定：prepare 直接拦截；旧建议过期与迟到回复不覆盖编辑区', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -308,7 +309,7 @@ test('磁盘锁定：prepare 直接拦截；旧建议过期与迟到回复不覆
 });
 
 test('双窗口冲突：后保存方带入被服务端过期拒绝，手动保存 409 保留输入，重读以服务端为准', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -365,7 +366,7 @@ async function saveAndAwaitVersion(page, version) {
 }
 
 test('快照绑定磁盘状态：A 窗仅改时长保存后，B 窗旧建议带入被拒且提示词不变', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -390,7 +391,7 @@ test('快照绑定磁盘状态：A 窗仅改时长保存后，B 窗旧建议带�
 });
 
 test('确认框停留期间磁盘被推进：确认后拒绝带入，未保存输入保留不被旧建议覆盖', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -417,7 +418,7 @@ test('确认框停留期间磁盘被推进：确认后拒绝带入，未保存�
 });
 
 test('确认框期间另一窗改提示词保存：确认后拒绝带入，输入保留', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -443,7 +444,7 @@ test('确认框期间另一窗改提示词保存：确认后拒绝带入，输�
 });
 
 test('另一窗仅排序保存：旧建议带入被拒（顺序绑定快照）', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -469,7 +470,7 @@ test('另一窗仅排序保存：旧建议带入被拒（顺序绑定快照）',
 });
 
 test('本地移镜再撤回（值已复原）：会话版本绑定使旧建议带入被拒', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -511,7 +512,7 @@ async function interceptSecondRecheck(page, onSecond) {
 }
 
 test('确认后第二段复核在途期间的新表单输入不被旧建议覆盖', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -531,7 +532,7 @@ test('确认后第二段复核在途期间的新表单输入不被旧建议覆�
 });
 
 test('确认放弃后再改输入：旧确认不授权新改动，拒绝并保留新输入', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -556,7 +557,7 @@ test('确认放弃后再改输入：旧确认不授权新改动，拒绝并保�
 });
 
 test('确认后第二次复核断线：以当前单据提示断线、输入保留；恢复后重新带入成功', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -583,7 +584,7 @@ test('确认后第二次复核断线：以当前单据提示断线、输入保�
 });
 
 test('最终复核时新填的待添加编号阻止覆盖，重试后仍保留且不自动添加', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const { page, failures } = await openPage(t, `http://127.0.0.1:${demo.server.address().port}`, demoPath);
@@ -607,7 +608,7 @@ test('最终复核时新填的待添加编号阻止覆盖，重试后仍保留�
 });
 
 test('确认后新增参考素材不被旧建议覆盖', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -629,7 +630,7 @@ test('确认后新增参考素材不被旧建议覆盖', async t => {
 });
 
 test('正常分镜页不显示 AI 面板；演示页桌面与手机无横向溢出并留截图', async t => {
-  const demo = createStoryboardDemo();
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   closeDemo(t,demo);
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;

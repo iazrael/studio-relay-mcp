@@ -1,3 +1,4 @@
+import {legacyWebDir} from './workbench-fixture.mjs';
 // 4AI1 隔离演示服务端测试（tools/workbench-ai-storyboard-demo.mjs）。
 // 覆盖：临时样例工程与只读接口、AI 快照（别名/草稿优先/来源重建）、建议全流程
 // （202 → ready → 三条差异 before 来自当前镜头）、模拟镜头变化 → stale、草稿首存后
@@ -43,7 +44,7 @@ async function capabilities(origin) {
 
 test('演示工厂：临时工程可读、快照来自工程文件、静态资源可达、写开关不外泄', async t => {
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
-  const demo = createStoryboardDemo({staticDir:new URL("../web",import.meta.url).pathname});
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   t.after(() => demo.close());
   assert.equal(process.env.STUDIO_WORKBENCH_WRITE, previous, '工厂构造后立即恢复环境变量');
   await demo.start();
@@ -84,7 +85,7 @@ test('演示工厂：临时工程可读、快照来自工程文件、静态资�
 });
 
 test('建议全流程：ready 三条差异 → 模拟镜头变化 stale → 首存草稿改读草稿 → 磁盘再变旧单 stale → 额度暂停', async t => {
-  const demo = createStoryboardDemo({staticDir:new URL("../web",import.meta.url).pathname});
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   t.after(() => demo.close());
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -185,7 +186,7 @@ test('建议全流程：ready 三条差异 → 模拟镜头变化 stale → 首�
 });
 
 test('入参拒绝：demo-shot 未知/错项目/错格式 404，demo-scenario 非法体 400，错误别名的建议 409', async t => {
-  const demo = createStoryboardDemo({staticDir:new URL("../web",import.meta.url).pathname});
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   t.after(() => demo.close());
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -216,7 +217,7 @@ test('入参拒绝：demo-shot 未知/错项目/错格式 404，demo-scenario �
 });
 
 test('快照绑定磁盘状态：时长/顺序/磁盘版本变化即换版本；损坏草稿不回退原稿', async t => {
-  const demo = createStoryboardDemo({staticDir:new URL("../web",import.meta.url).pathname});
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   t.after(() => demo.close());
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
@@ -276,7 +277,7 @@ test('快照绑定磁盘状态：时长/顺序/磁盘版本变化即换版本；
 });
 
 test('无真实写入泄漏：演示目录外不新增文件，close 后写锁释放', async t => {
-  const demo = createStoryboardDemo({staticDir:new URL("../web",import.meta.url).pathname});
+  const demo = createStoryboardDemo({staticDir:legacyWebDir});
   t.after(() => demo.close());
   await demo.start();
   const origin = `http://127.0.0.1:${demo.server.address().port}`;
