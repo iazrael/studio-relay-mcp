@@ -25,11 +25,11 @@ export async function readWorkspaceManifest(root){
   }
   return validateWorkspace(JSON.parse(await readFile(join(root,'workspace.json'),'utf8')));
 }
-export function createWorkspaceRegistry({projectsRoot,workspacesRoot}){
+export function createWorkspaceRegistry({workspacesRoot}){
   // Preserve a previously seen workspace as offline if its removable volume goes away.
   const known=new Map();
   async function discover(){
-    const paths=new Set(projectsRoot?[projectsRoot]:[]);let collection;
+    const paths=new Set();let collection;
     if(workspacesRoot)try{
       collection=await realpath(workspacesRoot);
       for(const e of await readdir(collection,{withFileTypes:true}))if(e.isDirectory()&&!e.name.startsWith('.'))paths.add(join(collection,e.name));

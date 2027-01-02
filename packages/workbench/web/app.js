@@ -215,10 +215,10 @@ async function loadProjects() {
     if (!state.projects.length) {
       renderProjects();
       const box = $('#projects-state');
-      box.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, null));
+      box.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在当前工作区目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, null));
       box.hidden = false;
       const stage = $('#stage');
-      stage.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在本机 projects 目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, () => loadProjects(), '重新读取'));
+      stage.replaceChildren(buildStateBlock(state.writable?'点击「新建项目」开始制作。':'在当前工作区目录放入「第01期-项目名」文件夹，再重新读取。', '没有找到期数', false, () => loadProjects(), '重新读取'));
       renderCount(0);
       return;
     }
