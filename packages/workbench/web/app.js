@@ -749,6 +749,7 @@ function renderPreview() {
     meta.append(el('dt', null, '类型'), el('dd', null, KIND_LABEL[asset.kind] ?? asset.kind));
     const verChip = el('dd', 'ver-chip', versionLabel(versionOf(asset.path)));
     meta.append(el('dt', null, '版本'), verChip);
+    appendAssetGenerationRows(meta, asset);
     appendAssetTaskRows(meta, asset);
     scroll.append(meta);
     if (asset.kind === 'video' || asset.kind === 'audio') scroll.append(reportControls());
@@ -758,6 +759,22 @@ function renderPreview() {
 
 // Result and reference roles come from the server's scoped content matches,
 // never from a filename or task ID. Older responses only provide taskIds.
+
+function appendAssetGenerationRows(meta, asset) {
+  const gen = asset.generation;
+  if (!gen || typeof gen !== 'object') return;
+  if (typeof gen.text === 'string' && gen.text.trim()) {
+    meta.append(el('dt', null, '口播文稿'), el('dd', 'preview__prompt', gen.text.trim()));
+  }
+  if (gen.voice || gen.style) {
+    const parts = [gen.voice ? `音色 ${gen.voice}` : '', gen.style ? gen.style : ''].filter(Boolean);
+    meta.append(el('dt', null, '配音风格'), el('dd', 'preview__prompt', parts.join(' · ')));
+  }
+  if (typeof gen.prompt === 'string' && gen.prompt.trim()) {
+    meta.append(el('dt', null, '提示词'), el('dd', 'preview__prompt', gen.prompt.trim()));
+  }
+}
+
 function appendAssetTaskRows(meta, asset) {
   const result = new Set(), reference = new Set();
   for (const {id, role} of asset.taskLinks ?? []) {

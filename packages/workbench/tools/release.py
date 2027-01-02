@@ -868,6 +868,23 @@ def doctor(episode, stage='auto'):
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 errors.append(f'无法解析 发布/母版/source.json：{exc}')
 
+    if stage in ('producing', 'ready') and (work/'project.json').is_file() and (work/'production.json').is_file():
+        try:
+            pj = json.loads((work/'project.json').read_text(encoding='utf8'))
+            shots_l = pj.get('shots') if isinstance(pj, dict) else None
+            if isinstance(shots_l, list) and shots_l:
+                miss_p = [str(s.get('id', '?')) for s in shots_l if isinstance(s, dict)
+                          and not (isinstance(s.get('flow'), dict) and str(s['flow'].get('prompt', '')).strip())
+                          and not str(s.get('prompt', '')).strip()]
+                miss_n = [str(s.get('id', '?')) for s in shots_l if isinstance(s, dict)
+                          and not str(s.get('narration', '')).strip()]
+                if miss_p:
+                    warnings.append('工作台分镜缺少提示词（可运行 production.mjs sync-meta 自动同步）：' + ', '.join(miss_p))
+                if miss_n:
+                    warnings.append('工作台分镜缺少逐镜口播 narration（可运行 production.mjs sync-meta 自动同步）：' + ', '.join(miss_n))
+        except Exception:
+            pass
+
     return dict(episode=episode.name, stage=stage, ok=not errors, errors=errors, warnings=warnings)
 
 

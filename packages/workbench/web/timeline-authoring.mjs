@@ -161,7 +161,7 @@ export function openTrackSheet(opts){
     choices(item?.assetId);
     if(kind==='voice'&&project){
       const narr=n('details',undefined,'timeline-narration');narr.append(n('summary','旁白文稿与生成'));body.append(narr);
-      const script=input(narr,'旁白文稿','textarea',auth.narrationText??'');script.maxLength=16000;
+      const script=input(narr,'旁白文稿','textarea',auth.narrationText??opts.legacyNarrationText??'');script.maxLength=16000;
       const rack=n('div',undefined,'timeline-narration-actions');narr.append(rack);
       const saveScript=action('带入草稿',()=>guarded(async()=>{await update({...auth,narrationText:script.value.trim()});exit();}),'check');
       const check=action('查看生成选项',()=>guarded(async()=>{

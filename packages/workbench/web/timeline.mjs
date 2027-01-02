@@ -476,7 +476,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const editSheet=(kind,id)=>{
       pause();
       openTrackSheet({kind,id,head,model:m,currentEdits:()=>editHost.edits??{},assetMap:()=>assets,commit,project,canGenerate:()=>editHost.canExport,
-        hasLegacyCaptions:Boolean(projection.captions?.length),hasLegacySound:Boolean(kind==='voice'?projection.voiceover:kind==='bgm'?projection.bgm:false),
+        hasLegacyCaptions:Boolean(projection.captions?.length),legacyNarrationText:projection.narrationText??'',hasLegacySound:Boolean(kind==='voice'?projection.voiceover:kind==='bgm'?projection.bgm:false),
         restoreFocus:()=>root.querySelector(id?'[data-authored-id="'+CSS.escape(id)+'"]':'[data-add-track="'+kind+'"]')?.focus({preventScroll:true})});
     };
     if(canEditTrack()){

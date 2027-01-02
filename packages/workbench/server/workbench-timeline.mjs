@@ -18,8 +18,22 @@ export async function readTimeline(root, projectId) {
       try { return JSON.parse(raw); } catch (err) { if (err instanceof SyntaxError) return null; throw err; }
     } finally { await file.close(); }
   }
-  const [draft, project] = await Promise.all([read('draft.json'), read('project.json')]);
-  return timelineProjection(draft, project);
+  async function readText(name) {
+    let file;
+    try { file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW); }
+    catch (err) { if (err.code === 'ENOENT' || err.code === 'ELOOP') return null; throw err; }
+    try { return await file.readFile('utf8'); }
+    finally { await file.close(); }
+  }
+  const [draft, project, rawScript] = await Promise.all([read('draft.json'), read('project.json'), readText('script.txt')]);
+  const proj = timelineProjection(draft, project);
+  const scriptClean = typeof rawScript === 'string'
+    ? rawScript.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('\n')
+    : '';
+  const narrationText = (typeof project?.narration_text === 'string' && project.narration_text.trim())
+    || (typeof draft?.narration_text === 'string' && draft.narration_text.trim())
+    || scriptClean;
+  return narrationText ? {...proj, narrationText} : proj;
 }
 export function timelineProjection(draft, project){
   const raw = Array.isArray(project?.captions) && (project.captions.length || !Array.isArray(draft?.captions))

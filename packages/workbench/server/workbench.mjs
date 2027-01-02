@@ -248,6 +248,121 @@ async function mediaLinks(ctx, rootReal, projects, request_id, trace) {
   try{return await Promise.race([pending,expired]);}
   finally{clearTimeout(timer);}
 }
+async function attachVerifiedAssetGenerations(ctx, rootReal, projectId, assets, links) {
+  const workDir = join(rootReal, projectId, '制作');
+  let prodPlan = null;
+  try {
+    const raw = await safeBytes(workDir, 'production.json', 2 * 1024 * 1024);
+    if (raw) prodPlan = JSON.parse(raw);
+  } catch {}
+  const stepByReqId = new Map();
+  if (prodPlan && typeof prodPlan.episode === 'string' && Array.isArray(prodPlan.steps)) {
+    const ep = prodPlan.episode.trim();
+    for (const s of prodPlan.steps) {
+      if (!s || typeof s !== 'object' || typeof s.tool !== 'string' || typeof s.shot !== 'string') continue;
+      const att = Number.isInteger(s.attempt) && s.attempt >= 1 ? s.attempt : 1;
+      const rid = `${ep}-${s.tool}-${s.shot}-a${String(att).padStart(2, '0')}`;
+      stepByReqId.set(rid, s);
+    }
+  }
+
+  // Index local verified studio & flow receipts by content sha256
+  const localBySha = new Map();
+  for (const [folder, kindHint] of [['jobs/studio', 'studio'], ['jobs', 'flow_video']]) {
+    let entries = [];
+    try {
+      const p = join(workDir, folder);
+      if (await realpath(p).catch(() => null) === p) entries = await readdir(p, { withFileTypes: true });
+    } catch {}
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      const rec = (() => { try { return null; } catch { return null; } })();
+      let parsed = null;
+      try {
+        const b = await safeBytes(workDir, `${folder}/${entry.name}`, 256 * 1024);
+        if (b) parsed = JSON.parse(b);
+      } catch {}
+      if (!parsed || typeof parsed.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.sha256)) continue;
+      if (kindHint === 'flow_video' && parsed.args?.prompt) {
+        localBySha.set(parsed.sha256, {
+          requestId: parsed.args.request_id ?? entry.name.slice(0, -5),
+          kind: 'flow_video',
+          prompt: String(parsed.args.prompt).trim(),
+        });
+      } else if (kindHint === 'studio' && typeof parsed.request_id === 'string') {
+        const step = stepByReqId.get(parsed.request_id);
+        const effOpts = parsed.job?.effective?.options ?? step?.args?.options ?? {};
+        const prompt = typeof step?.args?.prompt === 'string' ? step.args.prompt.trim() : '';
+        const text = typeof step?.args?.text === 'string' ? step.args.text.trim() : '';
+        localBySha.set(parsed.sha256, {
+          requestId: parsed.request_id,
+          kind: parsed.job?.kind ?? step?.tool ?? 'studio',
+          ...(typeof parsed.shot === 'string' ? { shot: parsed.shot } : {}),
+          ...(prompt ? { prompt } : {}),
+          ...(text ? { text } : {}),
+          ...(typeof effOpts?.voice === 'string' && effOpts.voice ? { voice: effOpts.voice } : {}),
+          ...(typeof effOpts?.style === 'string' && effOpts.style ? { style: effOpts.style } : {}),
+        });
+      }
+    }
+  }
+
+  // Fetch MCP job_detail for any asset that has a verified `result` link (fast local HTTP, bounded concurrency)
+  const resultIds = new Set();
+  for (const asset of assets) {
+    for (const m of links.get(asset.id) ?? []) {
+      if (m.role === 'result') resultIds.add(m.id);
+    }
+  }
+  const mcpJobs = new Map();
+  if (resultIds.size) {
+    await Promise.all([...resultIds].slice(0, 64).map(async reqId => {
+      try {
+        const { job } = await ctx.mcp.call('job_detail', { request_id: reqId }, { timeout: 1200 });
+        if (job && job.id === reqId) mcpJobs.set(reqId, job);
+      } catch {}
+    }));
+  }
+
+  for (const asset of assets) {
+    if (!asset.path.startsWith('制作/assets/')) continue;
+    const matches = links.get(asset.id) ?? [];
+    const resMatch = matches.find(m => m.role === 'result');
+    let meta = null;
+    if (resMatch && mcpJobs.has(resMatch.id)) {
+      const job = mcpJobs.get(resMatch.id);
+      const a = job.args ?? {};
+      const opts = a.options ?? {};
+      const prompt = typeof a.prompt === 'string' ? a.prompt.trim() : '';
+      const text = typeof a.text === 'string' ? a.text.trim() : '';
+      if (prompt || text) {
+        meta = {
+          requestId: job.id,
+          kind: job.kind,
+          ...(prompt ? { prompt } : {}),
+          ...(text ? { text } : {}),
+          ...(typeof opts.voice === 'string' && opts.voice ? { voice: opts.voice } : {}),
+          ...(typeof opts.style === 'string' && opts.style ? { style: opts.style } : {}),
+        };
+      }
+    }
+    if (!meta && localBySha.size) {
+      try {
+        const file = join(rootReal, projectId, asset.path);
+        const info = await lstat(file);
+        if (info.isFile()) {
+          const sha = await digestFile(file, info, ctx.digests);
+          const loc = localBySha.get(sha);
+          if (loc && (loc.prompt || loc.text)) meta = loc;
+        }
+      } catch {}
+    }
+    if (meta && (meta.prompt || meta.text)) {
+      asset.generation = meta;
+    }
+  }
+}
+
 async function collectMediaLinks(ctx, rootReal, projects, request_id, remaining, signal) {
   const bySize=new Map(),links=new Map();
   const owners=ctx.manifest?await ctx.owners():null;
@@ -1074,6 +1189,7 @@ async function handle(req, res, ctx) {
         asset.taskIds = [...new Set(matches.map(match => match.id))];
         if (matches.length) asset.taskLinks = matches.map(({id, role}) => ({id, role}));
       }
+      await attachVerifiedAssetGenerations(ctx, rootReal, id.value, assets, links);
       if (ctx.previews?.warm) {
         const candidates = assets.filter(a => a.kind === 'image' || a.kind === 'video').slice(0, 40);
         Promise.all(candidates.map(async a => {

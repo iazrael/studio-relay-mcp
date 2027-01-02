@@ -40,6 +40,40 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
   if (degraded) warnings.push(projectShotList === null ? 'project.shots 缺失，使用 draft.shots' : 'project.shots 为空，使用 draft.shots');
   if (projectShotList === null && draftShotList === null) warnings.push('project.shots 与 draft.shots 均缺失，分镜为空');
 
+  // Pre-index production draw prompts by exact generated asset prefix `assets/<episode>-draw-<shot>-a<NN>.`
+  const drawPromptByStem = new Map();
+  if (object(production) && typeof production.episode === 'string' && production.episode.trim() && Array.isArray(production.steps)) {
+    const ep = production.episode.trim();
+    for (const step of production.steps) {
+      if (!object(step) || step.tool !== 'draw' || !textOf(step.shot) || !textOf(step.args?.prompt)) continue;
+      const att = Number.isInteger(step.attempt) && step.attempt >= 1 ? step.attempt : 1;
+      const stem = `assets/${ep}-draw-${step.shot.trim()}-a${String(att).padStart(2, '0')}.`;
+      drawPromptByStem.set(stem, step.args.prompt.trim());
+    }
+  }
+  const matchDrawPrompt = src => {
+    if (!textOf(src) || !drawPromptByStem.size) return '';
+    for (const [stem, pr] of drawPromptByStem) {
+      if (src.startsWith(stem)) return pr;
+    }
+    return '';
+  };
+
+  // Unique time-span index on draft.shots for explicit `narration` when project renamed shot-01 -> S01/V01
+  const draftNarrationBySpan = new Map();
+  const ambiguousSpans = new Set();
+  for (const record of draftShotList ?? []) {
+    if (!object(record) || !goodSpan(record.start, record.end) || !textOf(record.narration)) continue;
+    const spanKey = `${record.start}:${record.end}`;
+    if (ambiguousSpans.has(spanKey)) continue;
+    if (draftNarrationBySpan.has(spanKey)) {
+      draftNarrationBySpan.delete(spanKey);
+      ambiguousSpans.add(spanKey);
+    } else {
+      draftNarrationBySpan.set(spanKey, record.narration.trim());
+    }
+  }
+
   // 副表（draft.shots）按 id 建唯一索引；重复编号的记录不参与关联，只告警。
   const secondaryById = new Map();
   const duplicatedSecondaryIds = new Set();
@@ -112,12 +146,25 @@ export function buildStoryboard({projectId, draft, project, production} = {}) {
     const flow = object(raw?.flow) ? raw.flow : object(linked?.flow) ? linked.flow : null;
     const seconds = flow?.duration_seconds;
     const duration = finite(seconds) && seconds > 0 ? seconds : end - start;
-    const prompt = textOf(flow?.prompt) ? flow.prompt : '';
-    const referenceIds = [...new Set([flow?.start_frame, flow?.end_frame].filter(textOf).map(v => v.trim()))];
+    const prompt = textOf(flow?.prompt)
+      ? flow.prompt
+      : textOf(raw?.prompt)
+        ? raw.prompt
+        : textOf(linked?.prompt)
+          ? linked.prompt
+          : matchDrawPrompt(source);
+    const explicitRefs = Array.isArray(raw?.referenceIds) ? raw.referenceIds : [];
+    const referenceIds = [...new Set([flow?.start_frame, flow?.end_frame, ...explicitRefs, raw?.end_source].filter(textOf).map(v => v.trim()))];
+    const spanNarration = goodSpan(start, end) ? (draftNarrationBySpan.get(`${start}:${end}`) ?? '') : '';
+    const narration = textOf(raw?.narration)
+      ? raw.narration
+      : textOf(linked?.narration)
+        ? linked.narration
+        : spanNarration;
     const captionTexts = captions
       .filter(caption => Math.min(end, caption.end) - Math.max(start, caption.start) > 0)
       .map(caption => caption.text);
-    return {id, source, start, end, duration, captionTexts, narration: '', prompt, referenceIds, locked: false, candidateIds: []};
+    return {id, source, start, end, duration, captionTexts, narration, prompt, referenceIds, locked: false, candidateIds: []};
   });
 
   // production 记录：接受 {videos:[…]} 或顶层数组。候选编号只认非空显式 id/video_id

@@ -443,20 +443,125 @@ function workspaceScope(plan,dir,mode) {
   return ids;
 }
 
+
+export function syncWorkbenchFields(input, dir) {
+  const projFile = join(dir, 'project.json');
+  if (!existsSync(projFile) || !lstatSync(projFile).isFile()) return { updated: false };
+  // Never mutate project.json behind an active workbench-draft.json (would cause source_drift conflict)
+  if (existsSync(join(dir, 'workbench-draft.json'))) return { updated: false, skipped: 'workbench_draft_present' };
+
+  const { episode, steps } = manifest.parse(input);
+  const original = readFileSync(projFile, 'utf8');
+  const project = JSON.parse(original);
+  if (!Array.isArray(project.shots)) return { updated: false };
+
+  const draftFile = join(dir, 'draft.json');
+  const draft = existsSync(draftFile) && lstatSync(draftFile).isFile() ? read(draftFile) : null;
+  const scriptFile = join(dir, 'script.txt');
+  const scriptGroups = existsSync(scriptFile) && lstatSync(scriptFile).isFile()
+    ? readFileSync(scriptFile, 'utf8').trim().split(/\n\s*\n/).map(g => g.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('\n')).filter(Boolean)
+    : [];
+
+  // Map draw/lyria/tts steps -> latest active request_id, actual file in assets/, and prompt
+  const assetsDir = join(dir, 'assets');
+  const assetFiles = existsSync(assetsDir) ? readdirSync(assetsDir) : [];
+  const drawMap = new Map();
+  let latestBgm = null, latestTts = null;
+  for (const s of steps) {
+    const att = s.attempt ?? 1;
+    const reqId = `${episode}-${s.tool}-${s.shot}-a${String(att).padStart(2, '0')}`;
+    const found = assetFiles.find(f => f.startsWith(reqId + '.'));
+    const relAsset = found ? `assets/${found}` : null;
+    if (s.tool === 'draw') {
+      drawMap.set(s.shot, { reqId, relAsset: relAsset ?? `assets/${reqId}.jpg`, hasFile: Boolean(found), prompt: typeof s.args?.prompt === 'string' ? s.args.prompt.trim() : '' });
+    } else if (s.tool === 'lyria' && relAsset) {
+      latestBgm = { shot: s.shot, relAsset };
+    } else if (s.tool === 'tts' && relAsset) {
+      latestTts = { shot: s.shot, relAsset };
+    }
+  }
+
+  const drawRe = new RegExp(`^assets/${episode}-draw-([A-Za-z0-9_]+)-a\\d{2,3}\\.(?:png|jpe?g|webp)$`);
+  const resolveDrawPath = rel => {
+    if (typeof rel !== 'string') return { path: rel, shotKey: null };
+    const m = drawRe.exec(rel);
+    if (!m) return { path: rel, shotKey: null };
+    const info = drawMap.get(m[1]);
+    if (!info) return { path: rel, shotKey: m[1] };
+    // Update path if new attempt file exists or old file does not exist
+    if (info.hasFile || !existsSync(join(dir, rel))) return { path: info.relAsset, shotKey: m[1] };
+    return { path: rel, shotKey: m[1] };
+  };
+
+  if (latestBgm && typeof project.bgm === 'string' && project.bgm.startsWith(`assets/${episode}-lyria-${latestBgm.shot}-a`)) {
+    project.bgm = latestBgm.relAsset;
+  }
+  if (latestTts && typeof project.voiceover === 'string' && project.voiceover.startsWith(`assets/${episode}-tts-${latestTts.shot}-a`)) {
+    project.voiceover = latestTts.relAsset;
+  }
+
+  const fullNarration = (typeof draft?.narration_text === 'string' && draft.narration_text.trim())
+    || (scriptGroups.length ? scriptGroups.join('\n') : '');
+  if (fullNarration && !project.narration_text) {
+    project.narration_text = fullNarration;
+  }
+
+  const draftShots = Array.isArray(draft?.shots) ? draft.shots : [];
+  project.shots.forEach((shot, idx) => {
+    if (!shot || typeof shot !== 'object') return;
+    const sRes = resolveDrawPath(shot.source);
+    shot.source = sRes.path;
+    if ('end_source' in shot && typeof shot.end_source === 'string') {
+      shot.end_source = resolveDrawPath(shot.end_source).path;
+    }
+    if (shot.flow && typeof shot.flow === 'object') {
+      if (typeof shot.flow.start_frame === 'string') shot.flow.start_frame = resolveDrawPath(shot.flow.start_frame).path;
+      if (typeof shot.flow.end_frame === 'string') shot.flow.end_frame = resolveDrawPath(shot.flow.end_frame).path;
+    }
+    // Auto-fill shot.narration
+    if (!shot.narration || !String(shot.narration).trim()) {
+      const byId = draftShots.find(d => d?.id === shot.id && typeof d.narration === 'string' && d.narration.trim());
+      const bySpan = !byId ? draftShots.find(d => Number.isFinite(d?.start) && d.start === shot.start && d.end === shot.end && typeof d.narration === 'string' && d.narration.trim()) : null;
+      const fromScript = scriptGroups.length === project.shots.length ? scriptGroups[idx] : '';
+      const chosen = byId?.narration?.trim() || bySpan?.narration?.trim() || fromScript;
+      if (chosen) shot.narration = chosen;
+    }
+    // Auto-fill shot.prompt for keyframe/animatic shots when flow.prompt is not yet present
+    if (!(shot.flow && typeof shot.flow.prompt === 'string' && shot.flow.prompt.trim())) {
+      const drawKey = sRes.shotKey;
+      const drawInfo = drawKey ? drawMap.get(drawKey) : null;
+      if (drawInfo?.prompt && (!shot.prompt || !String(shot.prompt).trim())) {
+        shot.prompt = drawInfo.prompt;
+      }
+    }
+  });
+
+  const updatedText = JSON.stringify(project, null, 2) + '\n';
+  if (updatedText === original) return { updated: false };
+  const tmp = projFile + '.meta.' + process.pid;
+  writeFileSync(tmp, updatedText, { flag: 'wx' });
+  renameSync(tmp, projFile);
+  return { updated: true };
+}
+
 export async function main() {
   const {positionals:[mode,path],batchSize,cooldownMs,continuous}=batchOptions(2);
   if(mode!=='video' && (batchSize!==undefined || cooldownMs!==undefined)) throw new Error('--batch-size 和 --cooldown-ms 仅适用于 video。');
   if(continuous && !['run','resume'].includes(mode)) throw new Error('--continuous 仅适用于 run 和 resume。');
   const client=createMcpClient();
   try {
-    const plan=read(path),dir=dirname(resolve(path)),owned=workspaceScope(plan,dir,mode),call=productionWire(client,dir);
+    const plan=read(path),dir=dirname(resolve(path));
+    if(mode==='sync-meta') { console.log(JSON.stringify(syncWorkbenchFields(plan,dir))); return; }
+    const owned=workspaceScope(plan,dir,mode),call=productionWire(client,dir);
     if(mode==='ledger') { console.log(await ledger(plan,call,owned)); return; }
     if(mode==='sync') {
       console.log(await syncVideoIds(plan,dir,call));
+      syncWorkbenchFields(plan,dir);
     } else {
       const {managed}=await call('job_revision',{});
       if(typeof managed!=='boolean') throw new Error('服务未返回浏览器会话模式。');
       const rows=await production(plan,dir,mode==='video'?'status':mode,call,managed,continuous);
+      if(mode==='run' || mode==='resume') syncWorkbenchFields(plan,dir);
       console.log(JSON.stringify(rows,null,2));
       if(mode==='video' && (await videoBatch(dir,rows,call,batchSize,cooldownMs,plan))?.paused) process.exitCode=3;
       if(mode!=='status' && rows.some(row=>row.review!=='approved')) process.exitCode=3;

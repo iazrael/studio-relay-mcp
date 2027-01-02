@@ -8,7 +8,7 @@ import { join,dirname } from 'node:path';
 import {fixtureCall} from './production-fixture.mjs';
 import {mockMcp,makeRecord} from './mcp-fixture.mjs';
 import { createHash } from 'node:crypto';
-import { production as runProduction,videoBatch as runVideoBatch,syncVideoIds,ledger } from '../tools/production.mjs';
+import { production as runProduction,videoBatch as runVideoBatch,syncVideoIds, syncWorkbenchFields,ledger } from '../tools/production.mjs';
 const production=(input,dir,mode,call,managed,continuous)=>runProduction(input,dir,mode,fixtureCall(call),managed,continuous);
 const videoBatch=(dir,rows,call,...rest)=>runVideoBatch(dir,rows,fixtureCall(call),...rest);
 
@@ -534,4 +534,39 @@ test('注册区的制作 CLI 在连接 MCP 前拒绝无归属的旧号和其他�
     const run=spawnSync(process.execPath,[cli,'run',file],{encoding:'utf8',env:{...process.env,STUDIO_MCP_URL:'inaccessible'}});
     assert.notEqual(run.status,0);assert.match(run.stderr,message);
   }
+});
+
+test('syncWorkbenchFields 自动同步生图新 attempt 路径、提示词与逐镜口播，存在 workbench-draft.json 时安全跳过防漂移', t => {
+  const {file} = fixture(t);
+  const dir = join(file, '..');
+  mkdirSync(join(dir, 'assets'), {recursive: true});
+  writeFileSync(join(dir, 'assets/ep03-draw-s01-a02.jpg'), 'img');
+  writeFileSync(join(dir, 'script.txt'), '第一句口播。\n\n第二句口播。\n');
+  writeFileSync(join(dir, 'project.json'), JSON.stringify({
+    shots: [
+      {id: 'S01', source: 'assets/ep03-draw-s01-a01.jpg', start: 0, end: 4},
+      {id: 'S02', source: 'assets/other.jpg', start: 4, end: 8},
+    ],
+  }));
+  const plan = {
+    episode: 'ep03',
+    steps: [
+      {tool: 'draw', shot: 's01', attempt: 2, role: 'scene', args: {prompt: '黏土阿科书桌前'}},
+    ],
+  };
+  const res = syncWorkbenchFields(plan, dir);
+  assert.equal(res.updated, true);
+  const synced = JSON.parse(readFileSync(join(dir, 'project.json'), 'utf8'));
+  assert.equal(synced.shots[0].source, 'assets/ep03-draw-s01-a02.jpg');
+  assert.equal(synced.shots[0].prompt, '黏土阿科书桌前');
+  assert.equal(synced.shots[0].narration, '第一句口播。');
+  assert.equal(synced.shots[1].narration, '第二句口播。');
+  assert.equal(synced.narration_text, '第一句口播。\n第二句口播。');
+
+  // If workbench-draft.json exists, never mutate project.json behind its back
+  writeFileSync(join(dir, 'workbench-draft.json'), '{}');
+  plan.steps[0].args.prompt = '新提示词不应覆盖';
+  const skipped = syncWorkbenchFields(plan, dir);
+  assert.equal(skipped.updated, false);
+  assert.equal(skipped.skipped, 'workbench_draft_present');
 });

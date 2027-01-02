@@ -1045,3 +1045,15 @@ html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,
 body:not([data-native-library=true]):has(.project-next-card) .project-actions .project-action:first-child{
  color:var(--accent);background:var(--raised);border:1px solid var(--line-strong);
 }
+
+.preview__meta dd.preview__prompt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 13.5rem;
+  overflow-y: auto;
+  line-height: 1.55;
+  font-size: 0.84rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.09));
+}

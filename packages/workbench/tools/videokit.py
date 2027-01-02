@@ -140,7 +140,8 @@ def align(script, words, duration, lead_in=0.0):
             t = mapping[anchor] if captions else 0
             require(t < duration and (not captions or t > captions[-1]['start']), '时间重叠，请合并短句 '+line)
             if j == 0:
-                shots.append(dict(id=f'shot-{index+1:02}', source=f'assets/shot-{index+1:02}.mp4', start=t))
+                shot_narration = '\n'.join(ln.strip() for ln in group if ln.strip())
+                shots.append(dict(id=f'shot-{index+1:02}', source=f'assets/shot-{index+1:02}.mp4', start=t, narration=shot_narration))
                 shot_first_cap.append(len(captions))
             captions.append(dict(start=t, text=line.strip(), review=anchor != pos))
             caption_utt_ends.append(end_mapping.get(last_anchor) if last_anchor is not None else None)
@@ -193,7 +194,7 @@ def align(script, words, duration, lead_in=0.0):
             if u_end is not None and nxt_start - u_end >= 0.32:
                 captions[c_idx]['end'] = round(max(captions[c_idx]['start'] + 0.20, min(nxt_start, u_end + 0.12)), 3)
 
-    out = dict(shots=shots, captions=captions, match=round(matcher.ratio(), 3))
+    out = dict(shots=shots, captions=captions, narration_text='\n'.join(lines), match=round(matcher.ratio(), 3))
     if pause_warnings:
         out['pause_warnings'] = pause_warnings
     return out

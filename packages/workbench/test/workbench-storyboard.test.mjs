@@ -442,3 +442,32 @@ test('flow 首尾帧参考：完整收集 start_frame 与 end_frame，保持起�
     ['assets/same.jpg'],
   ]);
 });
+
+test('静帧预演与显式口播同步：不从字幕猜旁白，但自动读取镜头显式 narration、time-span 对齐 draft.narration 与 production.steps 生图提示词', () => {
+  const draft = {
+    shots: [
+      {id: 'shot-01', source: 'assets/shot-01.mp4', start: 0, end: 6.06, narration: '第一镜口播原文'},
+      {id: 'shot-02', source: 'assets/shot-02.mp4', start: 6.06, end: 13.6, narration: '第二镜口播原文'},
+    ],
+    captions: [{start: 0, end: 5.76, text: '字幕不等于旁白'}],
+  };
+  const project = {
+    shots: [
+      {id: 'S01', source: 'assets/science_ep12-draw-I01-a04.jpg', end_source: 'assets/science_ep12-draw-I01_end-a01.jpg', start: 0, end: 6.06},
+      {id: 'S02', source: 'assets/science_ep12-draw-I02-a01.jpg', start: 6.06, end: 13.6, narration: '工程显式覆盖口播', prompt: '工程显式提示词'},
+    ],
+  };
+  const production = {
+    episode: 'science_ep12',
+    steps: [
+      {tool: 'draw', shot: 'I01', attempt: 4, role: 'scene', args: {prompt: '暖光书房阿科握霸王龙与剑龙'}},
+      {tool: 'draw', shot: 'I02', attempt: 1, role: 'scene', args: {prompt: '生图提示词'}},
+    ],
+  };
+  const result = buildStoryboard({projectId: '第12期-测试', draft, project, production});
+  assert.equal(result.shots[0].narration, '第一镜口播原文');
+  assert.equal(result.shots[0].prompt, '暖光书房阿科握霸王龙与剑龙');
+  assert.deepEqual(result.shots[0].referenceIds, ['assets/science_ep12-draw-I01_end-a01.jpg']);
+  assert.equal(result.shots[1].narration, '工程显式覆盖口播');
+  assert.equal(result.shots[1].prompt, '工程显式提示词');
+});
