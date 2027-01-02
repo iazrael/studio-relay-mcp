@@ -531,3 +531,12 @@ body[data-native-tasks=true] .task-service-state:active{background:var(--orange-
 .task-reference-preview .media-item__zoom img { max-height:144px; object-fit:contain }
 .task-error-details { padding-block:0; }
 .task-actions .action-status > a { align-self:start; min-height:44px; text-decoration:none }
+#task-view-toggle {color:var(--accent);background:transparent;border:0;border-radius:8px;cursor:pointer;min-height:44px;min-width:44px;padding-inline:4px;white-space:nowrap}
+#task-view-toggle:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:360px){body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) #task-view-toggle::after{content:attr(data-compact);font-size:12px}}
+@media(max-width:360px){
+  body[data-native-tasks=true] .task-context:has(.recovery .chip:nth-child(3)) .recovery{flex-shrink:0}
+  /* When the provider is already explicitly offline, the SSE detail belongs
+     in the service panel; don't displace an actionable recovery chip. */
+  body[data-native-tasks=true] .task-context:has(#task-service-state:not([hidden])) .sse-chip{display:none}
+}

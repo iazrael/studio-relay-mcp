@@ -1,6 +1,6 @@
 import {testFor} from './suite-profile.mjs';
 import assert from 'node:assert/strict';
-import {readFile,mkdir} from 'node:fs/promises';
+import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {startRecoveryFixture} from './task-recovery-fixture.mjs';
 const test=testFor('unit'),browserTest=testFor('workbench'),mediaTest=testFor('media');
@@ -12,6 +12,9 @@ test('real HTTP: retry follows explicit lineage, rejects stale/foreign and keeps
   const act=(id,action,ws='demo')=>f.post('/api/tasks/'+id+'/actions?workspace='+ws,{action,confirmed:true});
   assert.equal((await fetch(api('scene-01-replacement'))).status,200);
   assert.equal((await fetch(api('scene-01-replacement','other'))).status,404);
+  const pending=await(await fetch(f.base+'/api/tasks?workspace=demo&class=todo&limit=2')).json();
+  assert.equal(pending.total,7);assert.equal(pending.tasks.length,2);assert.ok(pending.truncated);
+  const nextPage=await(await fetch(f.base+'/api/tasks?workspace=demo&class=todo&limit=2&offset=2')).json();assert.ok(nextPage.tasks.every(x=>!pending.tasks.some(y=>y.id===x.id)));
   const current=await list('demo');assert.ok(current.tasks.some(x=>x.id==='scene-01-replacement'));assert.ok(!current.tasks.some(x=>x.id==='other-workspace-job'));
   assert.equal(current.classCounts.history,1);
   const paused=await(await fetch(api('voice-paused'))).json();assert.deepEqual(paused.task.actions,[]);assert.ok(paused.task.unavailable);
@@ -24,6 +27,24 @@ test('real HTTP: retry follows explicit lineage, rejects stale/foreign and keeps
   const after=await list('demo');assert.equal(after.classCounts.history,2);assert.equal(after.classCounts.resubmit,1);
   assert.ok(after.tasks.some(x=>x.id===replacementId));assert.equal((await act(replacementId,'collect_retry','other')).status,404);
   assert.equal(f.calls.filter(x=>x[1]==='resubmit').length,1);
+  // A held retry is visible as a blocker through its verified root lineage.
+  const child=f.rows.get('scene-01-replacement');child.state='held';
+  const dependent=f.rows.get('scene-03-held');
+  dependent.blockingRequestIds=['scene-01-replacement','other-workspace-job'];
+  dependent.error='请先恢复同一会话中更早的任务：scene-01-replacement。';
+  const visible=await(await fetch(api('scene-03-held'))).json();
+  assert.deepEqual(visible.task.blockingRequestIds,['scene-01-replacement']);
+  assert.match(visible.task.error,/scene-01-replacement/);
+  // A conflicting journal in the other workspace makes this retry invisible,
+  // including backlinks and error text on its original task.
+  await writeFile(join(f.workspaces,'other',f.project,'制作','jobs','studio','scene-01-replacement.json'),JSON.stringify({request_id:'scene-01-replacement',shot:'s1',digest:'b'.repeat(64)}));
+  const hidden=await(await fetch(api('scene-03-held'))).json();
+  assert.deepEqual(hidden.task.blockingRequestIds,[]);assert.ok(hidden.task.externalBlockers);
+  assert.ok(!hidden.task.error.includes('scene-01-replacement'));
+  const historical=await(await fetch(api('scene-01-old'))).json();
+  assert.equal(historical.task.replacementId,undefined);
+  assert.equal((await fetch(api('scene-01-replacement'))).status,404);
+  const rows=await list('demo');assert.equal(rows.tasks.find(x=>x.id==='scene-01-old').replacementId,undefined);
 });
 
 mediaTest('real HTTP: completed retry explicitly collects decoded hash-matched media and portable lineage',async t=>{
@@ -52,6 +73,14 @@ browserTest('phone: visible recovery choice above references, cancellation, repl
   const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(10000);
   await page.goto(f.url);
+  await page.locator('.task-row[data-id="scene-07-not-sent"]').waitFor();
+  assert.equal(await page.locator('.task-row[data-id="scene-01-old"]').count(),0);
+  assert.equal(await page.locator('.task-row[data-id="scene-01-replacement"]').count(),0);
+  assert.equal(await page.locator('#state-filter [data-class=todo]').getAttribute('aria-pressed'),'true');
+  await page.getByRole('button',{name:'查看全部任务',exact:true}).click();
+  await page.locator('.task-row[data-id="scene-01-old"]').waitFor();
+  await page.getByRole('button',{name:'查看待处理任务',exact:true}).click();
+  assert.equal(await page.locator('.task-row[data-id="scene-01-old"]').count(),0);
   await page.locator('.task-row[data-id="scene-07-not-sent"]').click();
   const retry=page.locator('[data-action=resubmit]');await retry.waitFor();
   assert.ok((await retry.boundingBox()).y<(await page.locator('.detail__media').boundingBox()).y);

@@ -88,7 +88,8 @@ export class JobQueue {
       // submission boundary or previous rerun disqualifies an anomalous row.
       return !!(result && typeof result==='object' && !Array.isArray(result) &&
         !result.browserResult && !result.pending && !result.rerun && !result.recoveryFile &&
-        args?.request_id===job.id && plan && typeof plan==='object' && !Array.isArray(plan));
+        args?.request_id===job.id && plan && typeof plan==='object' && !Array.isArray(plan) &&
+        !this.db.earlierHold(job.kind,plan.sessionKey,''));
     }catch{return false;}
   }
   retryBlocked(id){

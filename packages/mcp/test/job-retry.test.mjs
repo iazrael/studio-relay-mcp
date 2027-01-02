@@ -78,3 +78,15 @@ test('genuine queue through local provider double: retry crosses submit boundary
   const clicks=(await readFile(join(home,'clicks.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
   assert.equal(clicks.length,1);assert.equal(clicks[0].input,args.prompt);
 });
+
+test('job blocked before a later same-session hold: tail retry remains unavailable and identifies the blocker',async t=>{
+  const home=await mkdtemp(join(tmpdir(),'studio-retry-blocker-')),q=new JobQueue(home,config,()=>assert.fail('no provider'));
+  q.schedule=()=>{};t.after(async()=>{await q.close();await rm(home,{recursive:true,force:true});});
+  const seed=(id,state)=>{const args={request_id:id,prompt:'x',session:'same'};q.db.submit('draw',args,()=>resolveJobPlan(config,'draw',args));q.db.set(id,state);};
+  seed('blocked-before','blocked');seed('held-after','held');
+  const detail=taskDetail(q,'blocked-before');
+  assert.deepEqual(detail.actions,[]);assert.deepEqual(detail.blockingRequestIds,['held-after']);
+  await assert.rejects(performAction(q,'blocked-before','resubmit'));
+  assert.equal(listTasks(q.db.db,{class:'todo'}).total,2);
+  assert.equal(listTasks(q.db.db,{}).total,2);
+});

@@ -30,7 +30,7 @@ export function mockMcp(peek){
       case 'job_list':{
         const list=[...rows.values()].map(detail).sort((a,b)=>b.created.localeCompare(a.created));
         const counts={},classCounts={};for(const r of list){counts[r.state]=(counts[r.state]??0)+1;classCounts[r.recovery]=(classCounts[r.recovery]??0)+1;}
-        const filtered=list.filter(r=>(!a.state||a.state===r.state)&&(!a.class||a.class===r.recovery)&&(!a.q||r.id.toLowerCase().includes(a.q.toLowerCase())));
+        const filtered=list.filter(r=>(!a.state||a.state===r.state)&&(!a.class||(a.class==='todo'?['review','download','resubmit','resume'].includes(r.recovery):a.class===r.recovery))&&(!a.q||r.id.toLowerCase().includes(a.q.toLowerCase())));
         const offset=a.offset??0,limit=a.limit??1000;
         return {total:filtered.length,counts:s.counts??counts,classCounts:s.classCounts??classCounts,truncated:offset+limit<filtered.length,tasks:filtered.slice(offset,offset+limit).map(({id,kind,state,recovery,downloadRetryable,created,error,replacementId,previousRequestId,retryRootId})=>({id,kind,state,recovery,downloadRetryable,created,error:error??null,...(replacementId?{replacementId}:{}),...(previousRequestId?{previousRequestId}:{}),...(retryRootId?{retryRootId}:{})})),meta};
       }

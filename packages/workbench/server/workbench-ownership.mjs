@@ -71,9 +71,17 @@ export function ownerSource(owners,row) {
   if(row.retryRootId&&(source.type!=='studio'||owners.has(row.id)&&owners.get(row.id)!==project))return null;
   return source;
 }
-export function redactBlockerText(owners,text){
+export function redactBlockerText(visible,text){
   return typeof text==='string'?text.replace(/(更早的任务：|仍有依赖此页的任务：)([A-Za-z0-9_-]+)/g,
-    (full,prefix,id)=>owners.get(id)?full:prefix+'其他任务'):text;
+    (full,prefix,id)=>visible.has(id)?full:prefix+'其他任务'):text;
+}
+export const blockerTextIds=text=>typeof text==='string'?[...text.matchAll(/(?:更早的任务：|仍有依赖此页的任务：)([A-Za-z0-9_-]+)/g)].map(x=>x[1]):[];
+export const pendingRecovery=recovery=>['review','download','resubmit','resume'].includes(recovery);
+export function sanitizeTaskReferences(row,visible){
+  const result={...row,error:redactBlockerText(visible,row.error)};
+  for(const key of ['replacementId','previousRequestId','retryRootId'])
+    if(result[key]&&!visible.has(result[key]))delete result[key];
+  return result;
 }
 export async function scopedList(mcp,owners,{offset=0,limit=1000,q,state,class:klass}){
   const rows=new Map();let meta;
@@ -81,13 +89,13 @@ export async function scopedList(mcp,owners,{offset=0,limit=1000,q,state,class:k
   // LOCAL counts, search and pagination. Never apply a workspace offset globally.
   for(let skip=0;owners.size;){
     const page=await mcp.call('job_list',{offset:skip,limit:2000});
-    meta=page.meta;for(const row of page.tasks)if(ownerSource(owners,row))rows.set(row.id,{...row,error:redactBlockerText(owners,row.error)});
+    meta=page.meta;for(const row of page.tasks)if(ownerSource(owners,row))rows.set(row.id,row);
     skip+=page.tasks.length;if(!page.tasks.length||skip>=page.total||!page.truncated)break;
   }
-  const counts={},classCounts={},matched=[];
+  const visible=new Set(rows.keys()),counts={},classCounts={},matched=[];
   for(const row of rows.values()){
     counts[row.state]=(counts[row.state]??0)+1;classCounts[row.recovery]=(classCounts[row.recovery]??0)+1;
-    if((!q||row.id.toLowerCase().includes(q.toLowerCase()))&&(!state||row.state===state)&&(!klass||row.recovery===klass))matched.push(row);
+    if((!q||row.id.toLowerCase().includes(q.toLowerCase()))&&(!state||row.state===state)&&(!klass||(klass==='todo'?pendingRecovery(row.recovery):row.recovery===klass)))matched.push(sanitizeTaskReferences(row,visible));
   }
   return {tasks:matched.slice(offset,offset+limit),total:matched.length,counts,classCounts,truncated:offset+limit<matched.length,meta:publicMeta(meta)};
 }

@@ -41,7 +41,7 @@
 <main class="layout">
   <section class="board" aria-label="任务列表">
     <div class="task-context">
-      <span class="task-context__scope">全工作台</span>
+      <button type="button" id="task-view-toggle" class="task-context__scope" data-compact="全部" aria-label="查看待处理任务" title="查看待处理任务">全部任务</button>
       <button type="button" id="task-service-state" class="task-service-state" aria-haspopup="dialog" aria-controls="task-more-dialog" hidden></button>
       <strong>制作队列</strong>
       <span class="task-context__origin" id="task-origin"></span>
@@ -69,6 +69,7 @@
 
       <div class="segmented" role="group" aria-label="按状态筛选" id="state-filter">
         <button type="button" aria-pressed="true" data-class="all">全部</button>
+        <button type="button" aria-pressed="false" data-class="todo">待处理</button>
         <button type="button" aria-pressed="false" data-class="review">待核对</button>
         <button type="button" aria-pressed="false" data-class="download">待补下载</button>
         <button type="button" aria-pressed="false" data-class="resubmit">未提交</button>

@@ -8,7 +8,7 @@ import {createPlaybackTraces,playbackId,errorClass} from './playback-trace.mjs';
 import {createTimelinePreviews,previewError} from './workbench-timeline-preview.mjs';
 import {createWorkbenchAuth} from './workbench-auth.mjs';
 import {createWorkspaceRegistry,WorkspaceError} from './workbench-workspaces.mjs';
-import {projectOwners,ownerSource,redactBlockerText,scopedList,publicMeta} from './workbench-ownership.mjs';
+import {projectOwners,ownerSource,redactBlockerText,blockerTextIds,sanitizeTaskReferences,scopedList,publicMeta} from './workbench-ownership.mjs';
 import {safeBytes,safeDir,once} from './workbench-generation-ledger.mjs';
 import {createPreviewCache, previewKey} from './workbench-preview.mjs';
 import {allowTailnet, tailnetPair, tailnetStatus} from './workbench-tailnet.mjs';
@@ -1103,16 +1103,22 @@ async function handle(req, res, ctx) {
       if(!job||job.id!==id.value)return sendError(res,404,'任务编号不存在。');
       const source=owners?ownerSource(owners,job):null;
       if(owners&&!source)return sendError(res,404,'任务不属于此工作区。');
-      const task=publicTask(job);
-      if(owners&&task.blockingRequestIds){
-        // Only link blockers explicitly owned by this workspace. Other
-        // workspace IDs must not leak; still retain a generic blocker hint.
-        const n=task.blockingRequestIds.length;
-        task.blockingRequestIds=task.blockingRequestIds.filter(other=>owners.get(other));
-        if(task.blockingRequestIds.length<n)task.externalBlockers=true;
-        task.error=redactBlockerText(owners,task.error);
+      let task=publicTask(job);
+      if(owners){
+        const related=[task.replacementId,task.previousRequestId,task.retryRootId,
+          ...(task.blockingRequestIds??[]),...blockerTextIds(task.error),...task.slots.flatMap(s=>blockerTextIds(s.reason))].filter(Boolean);
+        // Related task visibility must use the same lineage-aware projection as
+        // the list; a raw journal lookup misses retries and conflicting claims.
+        const visible=related.length?new Set((await scopedList(ctx.mcp,owners,{limit:Number.MAX_SAFE_INTEGER})).tasks.map(t=>t.id)):new Set([task.id]);
+        task=sanitizeTaskReferences(task,visible);
+        if(job.replacementId&&!task.replacementId)task.unavailable='后续任务不在当前工作区的可见范围内。';
+        if(task.blockingRequestIds){
+          const n=task.blockingRequestIds.length;
+          task.blockingRequestIds=task.blockingRequestIds.filter(other=>visible.has(other));
+          if(task.blockingRequestIds.length<n)task.externalBlockers=true;
+        }
+        task.slots=task.slots.map(s=>({...s,reason:redactBlockerText(visible,s.reason)}));
       }
-      if(owners)task.slots=task.slots.map(s=>({...s,reason:redactBlockerText(owners,s.reason)}));
       if(source){
         task.sourceLink=sourceLink(source);
         if(source.type!=='studio'&&task.actions.includes('resubmit')){
@@ -1132,7 +1138,8 @@ async function handle(req, res, ctx) {
       const [{tabs,legacy},{meta}]=await Promise.all([ctx.mcp.call('browser_tabs',{}),ctx.mcp.call('job_revision',{})]);
       const owners=ctx.manifest?await ctx.owners():null;
       const visible=t=>!owners||ownerSource(owners,{id:t.request_id,retryRootId:t.retryRootId});
-      const slots=tabs.filter(visible).map(({request_id,state,reason,...v})=>({...v,reason:owners?redactBlockerText(owners,reason):reason,jobId:request_id,jobState:state??null}));
+      const ids=owners&&tabs.some(t=>visible(t)&&blockerTextIds(t.reason).length)?new Set((await scopedList(ctx.mcp,owners,{limit:Number.MAX_SAFE_INTEGER})).tasks.map(t=>t.id)):new Set();
+      const slots=tabs.filter(visible).map(({request_id,state,reason,...v})=>({...v,reason:owners?redactBlockerText(ids,reason):reason,jobId:request_id,jobState:state??null}));
       return sendJson(res,200,{slots,legacy:legacy.filter(visible),meta:owners?publicMeta(meta):meta});
     }
     return sendError(res, 404, '未知路径。');

@@ -109,7 +109,7 @@ export function listTasks(db, query) {
   const stateFilter = query.state;
   if (stateFilter) filtered = filtered.filter(({ row }) => row.state === stateFilter);
   const classFilter = query.class;
-  if (classFilter) filtered = filtered.filter(({ recovery }) => recovery.class === classFilter);
+  if (classFilter) filtered = filtered.filter(({ recovery }) => classFilter==='todo'?['review','download','resubmit','resume'].includes(recovery.class):recovery.class===classFilter);
   // 编号子串搜索在服务端做：截断（total 超过 limit）时前端本地过滤会丢截断外的任务。
   const q = (query.q ?? '').trim().toLowerCase();
   if (q) filtered = filtered.filter(({ row }) => row.id.toLowerCase().includes(q));
@@ -141,7 +141,7 @@ export function taskDetail(queue,id){
   const row={...raw,...queue.db.retryLink(id)};
   const result=parseJson(row.result);
   const recovery=recoveryOf(row.kind,row.state,result,row.replacementId);
-  const earlier=row.state==='held'&&queue.db.earlierHold(row.kind,parseJson(row.plan)?.sessionKey,id);
+  const earlier=['held','blocked'].includes(row.state)&&!row.replacementId&&queue.db.earlierHold(row.kind,parseJson(row.plan)?.sessionKey,row.state==='blocked'?'':id);
   if(earlier)recovery.blockingRequestIds=[...new Set([earlier.id,...(recovery.blockingRequestIds??[])])];
   const provider=row.kind.startsWith('flow_')?'Flow':'AI Studio';
   const actions=availableActions(row,queue);

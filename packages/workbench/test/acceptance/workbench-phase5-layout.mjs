@@ -190,6 +190,7 @@ async function runViewport(width,height,mode='light'){
    await touch(p,details.getByRole('button',{name:'关闭更多任务操作',exact:true}),'close task details context');
   }
 
+  if(await p.locator('#state-filter [data-class=todo]').getAttribute('aria-pressed')==='true')await touch(p,p.getByRole('button',{name:'查看全部任务',exact:true}),'show task history');
   await touch(p,p.locator('.task-row[data-id="local-audit-video"]'),'open completed task');await p.locator('.detail__scroll .banner').waitFor();await shot(p,'taskDetail',width,mode);
   if(scope==='shell')return;
   await p.goto(origin+'/storyboard.html?project='+id);await p.locator('#shot-list button[data-id]').first().waitFor();

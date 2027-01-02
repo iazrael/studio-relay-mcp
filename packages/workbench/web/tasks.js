@@ -26,7 +26,10 @@ const icon = (name, cls = 'icon') => {
   return svg;
 };
 
+const isPendingRecovery=value=>['review','download','resubmit','resume'].includes(value);
+const pendingCount=()=>Object.entries(state.classCounts).filter(([cls])=>isPendingRecovery(cls)).reduce((n,[,count])=>n+count,0);
 const CLASS_LABEL = {
+  todo:'待处理',
   review: '待核对', download: '待补下载', resubmit: '未提交',
   resume: '待恢复', active: '进行中', done: '已完成', history:'已重试',
 };
@@ -68,6 +71,7 @@ const state = {
   slotsStatus: 'idle',       // idle | loading | ready | error
   slotsError: '',
   filter: 'all',
+  initialFocus:true,
   q: '',
   serverMode: false,         // 粘滞：一旦发现任务总数超出单次上限，筛选/搜索都交给服务端
   total: 0,                  // 当前查询的匹配总数（服务端口径；本地模式渲染时用本地过滤数）
@@ -267,6 +271,10 @@ async function loadTasks({ silent = false, keepPagination = false } = {}) {
     state.total = total;
     state.serverMode = state.serverMode || data.truncated === true;   // 粘滞：库大小只增不减
     state.tasksStatus = 'ready';
+    if(state.initialFocus){
+      state.initialFocus=false;
+      if(!state.q.trim()&&!$('#task-search').value.trim()&&pendingCount()>0)setFilter('todo');
+    }
     renderMeta();
     renderRecoveryStrip();
     renderFilterLabels();
@@ -473,7 +481,7 @@ function visibleTasks() {
   const q = state.q.trim().toLowerCase();
   return state.tasks.filter((task) => {
     if (q && !task.id.toLowerCase().includes(q)) return false;
-    if (state.filter !== 'all' && task.recovery !== state.filter) return false;
+    if(state.filter==='todo'?!isPendingRecovery(task.recovery):state.filter!=='all'&&task.recovery!==state.filter)return false;
     return true;
   });
 }
@@ -514,12 +522,16 @@ function renderList() {
   const items = visibleTasks();
   renderCount(items.length);
   if (!state.tasks.length) {
+    if(state.filter==='todo'&&!state.q.trim()){stage.append(buildStateBlock('没有需要你继续处理的任务。','待办已清空',false,()=>{setFilter('all');scheduleList();},'查看全部任务'));return;}
     stage.append(state.serverMode
       ? buildStateBlock('任务很多，当前视图没有内容；换个筛选或搜索词再试。', '暂无匹配任务', false, null)
       : buildStateBlock('还没有生成任务。提交后可在这里查看进度。', '暂无任务', false, null));
     return;
   }
   if (!items.length) {
+    if(state.filter==='todo'&&!state.q.trim()){
+      stage.append(buildStateBlock('没有需要你继续处理的任务。','待办已清空',false,()=>{setFilter('all');scheduleList();},'查看全部任务'));return;
+    }
     stage.append(buildStateBlock('换个搜索词，或清除状态筛选。', '没有符合筛选的任务', false, () => clearFilters(), '清除筛选'));
     return;
   }
@@ -586,7 +598,7 @@ function renderCount(shown) {
   updateTaskFilterBadge();
   if (state.tasksStatus !== 'ready') { box.textContent = '';box.dataset.compact='';return; }
   // 服务端模式：matched 是本次查询的真实匹配总数；本地模式：已加载即全部
-  const matched = state.serverMode ? state.total : state.tasks.length;
+  const matched = state.serverMode ? state.total : state.filter==='todo'?shown:state.tasks.length;
   box.textContent = shown === matched ? `共 ${matched} 个任务` : `显示 ${shown} / ${matched} 个`;
   box.title=box.textContent;box.dataset.compact=shown===matched?`共 ${matched}`:`${shown}/${matched}`;
 }
@@ -595,7 +607,7 @@ function renderFilterLabels() {
   const segmented = $('#state-filter');
   for (const btn of segmented.querySelectorAll('button[data-class]')) {
     const cls = btn.dataset.class;
-    const count = cls === 'all' ? state.tasks.length : state.classCounts[cls] ?? 0;
+    const count = cls==='todo'?pendingCount():cls === 'all' ? state.tasks.length : state.classCounts[cls] ?? 0;
     const label = CLASS_LABEL[cls] ?? '全部';
     btn.textContent = count > 0 && cls !== 'all' ? `${label} ${count}` : label;
   }
@@ -1205,7 +1217,13 @@ $('#task-search').addEventListener('input', (e) => {
 
 const segmented = $('#state-filter');
 function setFilter(cls) {
+  state.initialFocus=false;
   state.filter = cls;
+  const scope=$('#task-view-toggle');
+  scope.textContent=cls==='todo'?'待处理':cls==='all'?'全部':'筛选中';
+  scope.dataset.compact=cls==='todo'?'待办':cls==='all'?'全部':'筛选';
+  scope.setAttribute('aria-label',cls==='all'?'查看待处理任务':'查看全部任务');
+  scope.title=scope.getAttribute('aria-label');
   updateTaskFilterBadge();
   for (const btn of segmented.querySelectorAll('button')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.class === cls));
@@ -1364,6 +1382,7 @@ function updateTaskFilterBadge(){
   button.title=count?`任务筛选（${count}项已启用）`:'任务筛选';
   $('#task-filter-clear').disabled=count===0;
 }
+$('#task-view-toggle').onclick=()=>{setFilter(state.filter==='all'?'todo':'all');scheduleList();};
 $('#task-filter-toggle').onclick=()=>{taskFilterDialog.showModal();placeSegmentedIndicator(false);$('#task-search').focus({preventScroll:true});};
 function flushTaskSearch(){
   clearTimeout(searchTimer);
@@ -1393,6 +1412,7 @@ const wantedTask = (() => {
   return raw && /^[A-Za-z0-9_-]{1,200}$/.test(raw) ? raw : null;
 })();
 if (wantedTask) {
+  state.initialFocus=false;
   state.q = wantedTask;
   $('#task-search').value = wantedTask;
 }
