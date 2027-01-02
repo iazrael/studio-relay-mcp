@@ -1,4 +1,4 @@
-import {workspaceUrl, previewUrl, lightPreview, displaySeconds as shortTime, modalCloseButton} from './browser.mjs';
+import {workspaceUrl, previewUrl, thumbUrl, releaseMedia, displaySeconds as shortTime, modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -504,10 +504,18 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         if(face!==clip)clip.append(face);
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
         if (asset && (asset.kind === 'image' || asset.kind === 'video')) {
-          // One representative frame per clip; don't start a second video player.
-          const media = node(lightPreview() || asset.kind==='image' ? 'img' : 'video','timeline-thumb');
-          if(media.tagName==='IMG'){media.alt='';media.loading='lazy';media.decoding='async';media.src=previewUrl(asset.url,'thumb');}
-          else{media.muted=true;media.playsInline=true;media.preload='metadata';media.setAttribute('aria-hidden','true');media.src=workspaceUrl(asset.url+'#t=0.1');}
+          // Always render track thumbnails as cached images; never mount extra video players.
+          const media = node('img', 'timeline-thumb');
+          media.alt = '';
+          media.loading = 'lazy';
+          media.decoding = 'async';
+          media.addEventListener('error', () => {
+            if (asset.kind === 'image' && !media.dataset.fallback) {
+              media.dataset.fallback = '1';
+              media.src = workspaceUrl(asset.url);
+            }
+          });
+          media.src = thumbUrl(asset.url);
           face.append(media);
         }
         face.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset || assetStatus !== 'ready' ? '' : ' · 缺媒体'}` : item.text || name));
@@ -776,8 +784,8 @@ function createPlayer({onBlocked} = {}) {
 
   // 释放：停播并断开 src，避免收起后仍在缓冲或出声（旧回调也不得恢复播放）。
   function release(node) {
+    releaseMedia(node);
     node.remove();
-    if (node.tagName === 'VIDEO' || node.tagName === 'AUDIO') { node.pause?.(); node.removeAttribute('src'); node.load?.(); }
   }
   function dropMedia() { if (media) { release(media.el); media = null; } }
   function dropPrepared() { if (prepared) { release(prepared.el); prepared = null; } }
@@ -817,7 +825,7 @@ function createPlayer({onBlocked} = {}) {
     notify(message);
   }
 
-  // 只预备下一段，切镜时优先复用已准备的媒体。
+  // 只预备下一段图片，不对视频提前创建第二个 <video>，确保整页同时最多 1 个视频播放器。
   function prepareNext(list, index, assets) {
     const next = list[index + 1];
     const key = next ? segKey(next) : null;
@@ -825,7 +833,7 @@ function createPlayer({onBlocked} = {}) {
     if (prepared?.key === key) return;
     dropPrepared();
     const asset = assetOf(next, assets);
-    if (!asset || (asset.kind !== 'image' && asset.kind !== 'video')) return;
+    if (!asset || asset.kind !== 'image') return;
     prepared = {key, kind:asset.kind, el:makeMedia(asset.kind, asset.url)};
   }
 

@@ -1,4 +1,4 @@
-import {workspaceUrl,workspaceFetch,workspaceId,previewUrl,thumbUrl} from './browser.mjs';
+import {workspaceUrl,workspaceFetch,workspaceId,previewUrl,thumbUrl,releaseMedia} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
    核心约束：切换项目不显示旧请求的结果（序号守卫 + abort）；
@@ -629,6 +629,7 @@ function selectAsset(id, opener) {
 
 function renderPreview() {
   const pane = $('#preview');
+  releaseMedia(pane);
   pane.replaceChildren();
 
   const bar = el('div', 'preview__bar');
@@ -829,6 +830,7 @@ function closePreview({ immediate = false, skipFocus = false } = {}) {
   // 浮层只是视觉收起，DOM 里媒体还在：立即暂停，不等动画结束
   for (const media of $('#preview').querySelectorAll('video, audio')) media.pause();
   const finish = () => {
+    releaseMedia($('#preview'));
     body.dataset.preview = 'closed';
     syncPreviewIsolation();
     $('#scrim').hidden = true;

@@ -154,15 +154,17 @@ test('手机真实编辑：导航不挤字，原稿轨道呈现实际媒体，�
   const body=(await put).postDataJSON();
   assert.equal(body.doc.shots[1].duration,exact,'保存文案不应按显示精度截断原稿时长');
   await showTimeline(page);await compact();
-  await page.waitForFunction(()=>document.querySelector('.timeline-picture img')?.naturalWidth===192);
+  await page.waitForFunction(()=>[...document.querySelectorAll('.timeline-picture img')].every(i=>i.complete&&i.naturalWidth>0));
+  assert.equal(await page.locator('.timeline-picture video').count(),0,'轨道缩略图不得挂载 video 播放器');
   await page.locator('.timeline-picture .timeline-clip').first().click();
   await page.waitForFunction(()=>{
-    const v=document.querySelector('.timeline-picture video');
+    const v=document.querySelector('.timeline-preview video');
     if(!v || v.readyState<2 || v.videoWidth!==192)return false;
     const c=document.createElement('canvas');c.width=192;c.height=108;
     const g=c.getContext('2d');g.drawImage(v,0,0,192,108);
     return g.getImageData(100,68,1,1).data[1]>100;
   });
+  assert.equal(await page.locator('video').count(),1,'整页同时只允许 1 个活跃 video 播放器');
   await page.locator('.timeline-voice canvas').scrollIntoViewIfNeeded();
   await page.waitForFunction(()=>{
     const c=document.querySelector('.timeline-voice canvas');if(!c)return false;
