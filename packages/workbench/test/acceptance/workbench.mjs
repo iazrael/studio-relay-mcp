@@ -53,7 +53,7 @@ async function openEditor(p) {
 async function chooseTake(p,name) {
   if(!await p.locator('#versions').evaluate(d=>d.open)) await p.locator('#versions summary').click();
   const card=p.locator('.sb-version').filter({hasText:name});
-  await card.getByRole('button').click();
+  await card.getByRole('button',{name:name==='原始素材'?'恢复原稿':'采用此版本',exact:true}).click();
 }
 async function writeFromUi(p, click) {
   const [r]=await Promise.all([p.waitForResponse(r=>r.url().endsWith('/storyboard-draft') && r.request().method()==='PUT'),click()]);
