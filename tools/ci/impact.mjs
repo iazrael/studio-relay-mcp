@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 
 export const jobs = Object.freeze({
   'mcp-unit':'mcp', 'mcp-browser':'mcp_browser', integration:'integration',
-  'workbench-unit':'workbench', 'workbench-browser':'workbench',
+  'workbench-frontend':'workbench', 'workbench-unit':'workbench', 'workbench-browser':'workbench',
   'workbench-media':'workbench', 'workbench-native':'workbench',
   'workbench-acceptance':'workbench',
 });

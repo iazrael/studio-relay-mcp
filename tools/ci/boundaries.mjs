@@ -1,6 +1,6 @@
 // Architecture guard only: parse module declarations without linking/evaluating
 // their code. Neither service, CLI nor its test fixtures may use sibling code.
-import {readFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
 import {dirname,extname,relative,resolve,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {SourceTextModule} from 'node:vm';
@@ -11,15 +11,23 @@ function* sourceFiles(dir){
     if(entry.isDirectory()){
       if(entry.name.startsWith('.')||['node_modules','dist','coverage','__pycache__'].includes(entry.name))continue;
       yield* sourceFiles(path);
-    } else if(entry.isFile() && ['.js','.mjs','.cjs','.py'].includes(extname(entry.name)))yield path;
+    } else if(entry.isFile() && ['.js','.mjs','.cjs','.ts','.tsx','.py'].includes(extname(entry.name)))yield path;
     else if(entry.isSymbolicLink())throw Error(path+': source symlink cannot hide another package');
   }
 }
 const inside=(parent,file)=>{const p=relative(parent,file);return p!=='..'&&!p.startsWith('..'+sep)&&!p.startsWith(sep);};
 function imports(source,file,isTest){
   if(extname(file)==='.py')return [];
-  const parsed=new SourceTextModule(source,{identifier:file});
-  const requests=parsed.moduleRequests?.map(r=>r.specifier)??[...parsed.dependencySpecifiers];
+  // TS/TSX cannot be parsed by SourceTextModule before workspace install.
+  // Scan declarative module specifiers conservatively; actual Vite/TS build
+  // and the independent layer checks below also enforce resolvability.
+  let requests;
+  if (['.ts','.tsx'].includes(extname(file))) {
+    requests=[...source.matchAll(/(?:\bfrom\s*|\bimport\s*)(['\"])([^'\"\r\n]+)\1/g)].map(m=>m[2]);
+  } else {
+    const parsed=new SourceTextModule(source,{identifier:file});
+    requests=parsed.moduleRequests?.map(r=>r.specifier)??[...parsed.dependencySpecifiers];
+  }
   for(const m of source.matchAll(/(?<![\w$.])(?:import(?:\s*\.\s*meta\s*\.\s*resolve)?|require)\s*\(\s*/g)){
     const arg=/^(['"])([^'"\\\r\n]+)\1\s*[,)]/.exec(source.slice(m.index+m[0].length));
     if(!arg){
@@ -44,18 +52,31 @@ export function auditBoundaries(root){
   let modules=0;
   for(const owner of owners){
     const other=owner==='mcp'?'workbench':'mcp',dir=roots[owner],sibling=roots[other],name=manifest[other].name;
-    if(manifestDependencies(manifest[owner]).some(dep=>dep===name||dep.startsWith(name+'/')))
+    if(manifestDependencies(manifest[owner]).some(dep=>dep===name||dep.startsWith(name+'/')||(owner==='mcp'&&dep.startsWith(name+'-'))))
       throw Error(owner+' declares a dependency on '+other);
     const dependencyValues=Object.values({...manifest[owner].dependencies,...manifest[owner].devDependencies,...manifest[owner].optionalDependencies,...manifest[owner].peerDependencies});
     if(dependencyValues.some(value=>typeof value==='string' && /^(?:file:|link:|workspace:)/.test(value)))
       throw Error(owner+': local package dependency may bypass service boundary');
+    if(owner==='workbench')for(const layer of ['frontend','backend']){
+      const nested=resolve(dir,layer,'package.json');
+      if(!existsSync(nested))continue;
+      if(manifestDependencies(JSON.parse(readFileSync(nested,'utf8'))).some(dep=>dep===name||dep.startsWith(name+'/')))throw Error(layer+' declares a dependency on '+other);
+    }
     for(const file of sourceFiles(dir)){
       modules++;
       const source=readFileSync(file,'utf8'),isTest=inside(resolve(dir,'test'),file);
       // Import declarations and literal dynamic imports (including require
       // calls). Browser tests may import an HTTP-root-relative static module.
       for(const spec of imports(source,file,isTest)){
-        if(spec===name||spec.startsWith(name+'/'))throw Error(file+': imports sibling package '+spec);
+        if(owner==='workbench'&&inside(resolve(dir,'frontend'),file)){
+          const resolved=spec.startsWith('.')?resolve(dirname(file),spec):null;
+          if(spec.startsWith('@studio-relay/workbench-backend')||(resolved&&inside(resolve(dir,'backend'),resolved)))throw Error(file+': frontend imports backend code '+spec);
+        }
+        if(owner==='workbench'&&inside(resolve(dir,'backend'),file)){
+          const resolved=spec.startsWith('.')?resolve(dirname(file),spec):null;
+          if(spec.startsWith('@studio-relay/workbench-frontend')||(resolved&&inside(resolve(dir,'frontend'),resolved)))throw Error(file+': backend imports frontend code '+spec);
+        }
+        if(spec===name||spec.startsWith(name+'/')||(owner==='mcp'&&spec.startsWith(name+'-')))throw Error(file+': imports sibling package '+spec);
         if(spec.startsWith('.')){
           const target=resolve(dirname(file),spec);
           if(!inside(dir,target))throw Error(file+': relative import leaves package '+spec);

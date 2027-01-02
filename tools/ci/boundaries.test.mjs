@@ -33,3 +33,20 @@ test('the packages communicate through a service, not sibling source or fixtures
  put('mcp/package.json','{"name":"@studio-relay/mcp","dependencies":{"arbitrary-name":"file:../workbench"}}');
  assert.throws(()=>auditBoundaries(root),/local package dependency/);
 });
+
+test('workbench frontend/backend are independent; only the pure shared boundary is imported',t=>{
+ const root=mkdtempSync(join(tmpdir(),'studio-workbench-layers-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const put=(path,data)=>{const f=join(root,'packages',path);mkdirSync(dirname(f),{recursive:true});writeFileSync(f,data);};
+ put('mcp/package.json','{"name":"@studio-relay/mcp"}');put('workbench/package.json','{"name":"@studio-relay/workbench"}');
+ put('workbench/frontend/package.json','{"name":"@studio-relay/workbench-frontend"}');put('workbench/backend/package.json','{"name":"@studio-relay/workbench-backend"}');
+ put('workbench/shared/model.mjs','export const value=1;');
+ const path='workbench/frontend/src/App.tsx';
+ put(path,"import {value} from '../../shared/model.mjs'; export const App=()=> <div>{value}</div>;");
+ put('workbench/backend/index.mjs',"import {value} from '../shared/model.mjs';");assert.equal(auditBoundaries(root).modules,3);
+ put(path,"import {privateState} from '../../backend/index.mjs';");assert.throws(()=>auditBoundaries(root),/frontend imports backend/);
+ put(path,"import type {Job} from '@studio-relay/mcp/types';");assert.throws(()=>auditBoundaries(root),/imports sibling/);
+ put(path,"export const App=()=> <div/>;");
+ put('workbench/backend/index.mjs',"import '../frontend/src/App.tsx';");assert.throws(()=>auditBoundaries(root),/backend imports frontend/);
+ put('workbench/backend/index.mjs','');put('workbench/frontend/package.json','{"dependencies":{"@studio-relay/mcp":"*"}}');assert.throws(()=>auditBoundaries(root),/declares a dependency on mcp/);
+});
