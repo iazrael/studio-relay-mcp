@@ -200,7 +200,7 @@ export async function launch(root,config={}) {
       await restoreCdpDownloads(browser);
     } catch (error) {
       if (browser?.isConnected()) await browser.close();
-      throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开。',{cause:error});
+      throw new Error('无法连接本机独立 Chrome，请确认调试窗口已打开（可运行 npm run chrome 启动专用实例）。',{cause:error});
     }
     const [context]=browser.contexts();
     if (browser.contexts().length!==1) {

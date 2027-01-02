@@ -10,6 +10,7 @@
   "scripts": {
     "start": "cd ../.. && node packages/mcp/src/server.mjs",
     "setup": "cd ../.. && node packages/mcp/src/setup.mjs",
+    "chrome": "cd ../.. && node packages/mcp/src/chrome.mjs",
     "test": "node test/suites.mjs unit",
     "test:browser": "node test/suites.mjs browser",
     "test:all": "node test/suites.mjs all"

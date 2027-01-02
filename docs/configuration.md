@@ -10,12 +10,15 @@
 
 ## 使用现有的独立 Chrome
 
-如果已有登录的独立 Chrome，可在 `studio.json` 中设置 `"chromeEndpoint": "http://127.0.0.1:9223"`，连接现有的本机调试窗口。用专用配置目录和相同端口启动 Chrome，登录仍由用户在窗口中完成。例如已有 `Profile 1` 时：
+如果使用外接常驻 Chrome，可在 `studio.json` 中设置 `"chromeEndpoint": "http://127.0.0.1:9223"`，然后用仓库脚本启动项目专用调试窗口（固定使用 `.studio/chrome-<port>` 目录，并启用 `--use-mock-keychain --password-store=basic` 避免 macOS 钥匙串弹窗阻塞网络）：
 
 ```bash
-open -na "Google Chrome" --args --user-data-dir="$HOME/.zcode-chrome-profile" \
-  --profile-directory="Profile 1" --remote-debugging-port=9223
+npm run chrome
+# 首次登录可直接附带目标网址：
+npm run chrome -- https://aistudio.google.com/
 ```
+
+首次启动在窗口中手动登录一次 Google（AI Studio / Flow 共用会话），后续重启直接复用 `.studio/chrome-<port>` 里的登录态，无需反复登录。
 
 MCP 为每个会话打开并复用专用标签。使用外部 Chrome 时，已经提交过的标签会保留，MCP 重连后可以找回原标签。重连不会重新提交任务。移除 `chromeEndpoint` 可切回项目自带的独立 Chrome。
 

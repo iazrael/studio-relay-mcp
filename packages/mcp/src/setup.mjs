@@ -21,7 +21,7 @@ try {
   const inspect=process.env.STUDIO_INSPECT==='1';
   const endpoint=localChrome(config.chromeEndpoint);
   if (!check && !inspect && endpoint) {
-    console.log('请在 chromeEndpoint 对应的独立 Chrome 中手动登录 Google AI Studio，然后运行网页检查。');
+    console.log('请先运行 npm run chrome 启动项目专用独立 Chrome，并在其中手动登录 Google AI Studio，然后运行网页检查。');
   } else if (!check && !inspect && process.platform==='darwin') {
     const target=targetUrl(process.argv[2] || 'https://aistudio.google.com/apps');
     const profile=join(root,manualChromeProfile);

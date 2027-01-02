@@ -8,6 +8,7 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "chrome": "node packages/mcp/src/chrome.mjs",
     "test:integration": "node --test --test-concurrency=1 --test-timeout=120000 test/integration/*.test.mjs"
   },
   "workspaces": [
