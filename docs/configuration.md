@@ -126,7 +126,7 @@ npm run test:integration                             # 双进程协议验收
 
 ## 视频工作区
 
-默认扫描仓库下 `workspace/` 集合目录（可以是外部磁盘软链接），其一级子目录各自包含 `workspace.json` 和 `AGENTS.md`。需要其他位置时使用 `STUDIO_WORKBENCH_WORKSPACES_ROOT`；不再默认读取 `projects/`。迁移期间可显式用 `STUDIO_WORKBENCH_PROJECTS_ROOT` 登记尚未移入集合目录的旧工作区，完成迁移后移除该变量。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
+默认扫描仓库下 `workspaces/` 集合目录（可以是外部磁盘软链接），其一级子目录各自包含 `workspace.json` 和 `AGENTS.md`。需要其他位置时使用 `STUDIO_WORKBENCH_WORKSPACES_ROOT`；不再默认读取 `projects/`。迁移期间可显式用 `STUDIO_WORKBENCH_PROJECTS_ROOT` 登记尚未移入集合目录的旧工作区，完成迁移后移除该变量。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
 
 ## 工作台账号登录（可选）
 

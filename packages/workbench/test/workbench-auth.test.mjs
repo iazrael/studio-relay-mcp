@@ -9,7 +9,7 @@ const users=JSON.stringify({alice:'test-password-A',bob:'test-password-B'});
 const project='第01期-样片';
 const media=Buffer.from(project+'/制作/assets/a.mp4').toString('base64url');
 async function fixture(t,raw=users){
-  const parent=await mkdtemp(join(tmpdir(),'wb-auth-'));const collection=join(parent,'workspace'),disk=join(parent,'disk'),root=join(disk,'science');t.after(()=>rm(parent,{recursive:true,force:true}));
+  const parent=await mkdtemp(join(tmpdir(),'wb-auth-'));const collection=join(parent,'workspaces'),disk=join(parent,'disk'),root=join(disk,'Counterintuitive-Science');t.after(()=>rm(parent,{recursive:true,force:true}));
   await mkdir(join(root,project,'制作/assets'),{recursive:true});
   await symlink(disk,collection,'dir');
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'science',name:'科普'}));

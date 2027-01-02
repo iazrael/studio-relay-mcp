@@ -9,6 +9,6 @@ __pycache__/
 npm-debug.log*
 
 /projects
-/workspace
+/workspaces
 /packages/mcp/.studio/
 /packages/mcp/studio.json
