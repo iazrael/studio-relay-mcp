@@ -24,11 +24,13 @@ const PNG_1PX = Buffer.from(
 );
 
 const STATIC_FILES = new Map([
+  ['/playback-diagnostics.mjs','playback-diagnostics.mjs'],
   ['/workspace-entry.mjs','workspace-entry.mjs'], ['/browser.mjs','browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
+  'playback-diagnostics.mjs':'text/javascript; charset=utf-8',
   'workspace-entry.mjs':'text/javascript; charset=utf-8', 'browser.mjs':'text/javascript; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',

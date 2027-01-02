@@ -22,6 +22,7 @@ const MIME = {
 };
 // 白名单：只有分镜页自身与它引用的模块/共用样式，其余路径一律 404。
 const FILES = {
+  '/playback-diagnostics.mjs': 'web/playback-diagnostics.mjs',
   '/browser.mjs': 'web/browser.mjs',
   '/workspace-entry.mjs': 'web/workspace-entry.mjs',
   '/storyboard.html': 'web/storyboard.html',
