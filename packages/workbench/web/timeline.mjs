@@ -1,4 +1,4 @@
-import {workspaceUrl, previewUrl, lightPreview, modalCloseButton} from './browser.mjs';
+import {workspaceUrl, previewUrl, lightPreview, displaySeconds as shortTime, modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -29,7 +29,6 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   document.addEventListener('pointerdown',e=>{
     if(settingsOpen&&!root.hidden&&!e.target.closest?.('.timeline-settings, .timeline-editor, dialog[open]'))setSettingsOpen(false);
   },true);
-  const shortTime=value=>Number(value.toFixed(2)).toString();
   let source = [], current = [], selected = null, projection = {captions:[]}, assets = new Map();
   let voice = [], bgm = [], audioStatus = {}, mode = 'original', modeChosen = false, head = 0, scale = 60, error = '', generation = 0;
   // 单轨静音：只存本页内存，不写工程、草稿或浏览器存储；切镜、定位、暂停恢复、缓冲均保留。
@@ -472,6 +471,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     canvas.style.setProperty('--step',step*scale+'px');
     for (let t = 0; t * scale < m.end * scale - 32; t += step) { const tickMark = node('span', 'timeline-tick', `${t}s`); tickMark.style.left = `${t * scale}px`; ruler.append(tickMark); }
     canvas.append(ruler);
+    const soundByUrl = new Map([...assets.values()].filter(a=>a.kind==='audio').map(a=>[a.url,a]));
     for (const [name, list, kind] of [['画面',m.picture,'picture'],['字幕',m.captions,'captions'],['配音',m.voice,'voice'],['BGM',m.bgm,'bgm'],...(mode==='draft'?[['音效',m.sfx??[],'sfx']]:[])]) {
       const row = node('div', `timeline-row timeline-${kind}`); row.setAttribute('aria-label', name);
       const label = node('span','timeline-label',name);
@@ -499,23 +499,34 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
           clip.style.top = `${4 + lane * 48}px`;
         }
         const asset = kind === 'picture' && item.source ? assets.get(`制作/${item.source}`) : null;
+        const face=kind==='picture'?node('span','timeline-picture-face'):clip;
+        if(face!==clip)clip.append(face);
         if (asset?.kind === 'video') clip.classList.add('timeline-clip--video');
-        if (asset && (asset.kind === 'image' || asset.kind === 'video')) { const media = node(lightPreview() || asset.kind === 'image' ? 'img' : 'video', 'timeline-thumb'); media.src = previewUrl(asset.url,'thumb'); if (media.tagName === 'IMG') media.alt = ''; else media.preload = 'metadata'; clip.append(media); }
-        clip.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
+        if (asset && (asset.kind === 'image' || asset.kind === 'video')) {
+          // One representative frame per clip; don't start a second video player.
+          const media = node(lightPreview() || asset.kind==='image' ? 'img' : 'video','timeline-thumb');
+          if(media.tagName==='IMG'){media.alt='';media.loading='lazy';media.decoding='async';media.src=previewUrl(asset.url,'thumb');}
+          else{media.muted=true;media.playsInline=true;media.preload='metadata';media.setAttribute('aria-hidden','true');media.src=workspaceUrl(asset.url+'#t=0.1');}
+          face.append(media);
+        }
+        face.append(node('span', '', kind === 'picture' ? `${item.displayId || item.id || '缺编号'} · ${shortTime(item.end-item.start)}秒${asset ? '' : ' · 缺媒体'}` : item.text || name));
         if(kind==='picture' && item.draftAdded && !item.source)clip.classList.add('timeline-clip--planned');
         if(kind==='picture' && mode==='draft' && editHost.editable && onEdit && !item.locked) {
           attachTrimHandles(clip,item,{scale,pause,snapping:()=>snap,anchors:edgesFor(item),getParts:()=>editHost.edits?.clips?.[item.id]??[{in:0,out:item.duration}],
             commit:parts=>onEdit(validateTimelineEdits({...editHost.edits,clips:{...editHost.edits?.clips,[item.id]:parts}},current)),
             onError:message=>{error=message;render();}});
         }
+        const sound=soundByUrl.get(item.url);
+        if(sound){
+          const wave=trackWave(sound,item);
+          clip.prepend(wave.canvas);wave.canvas._show=wave.show;
+        }
         const authored=kind!=='picture'&&canEditTrack()&&item.id&&((kind==='captions'?editHost.edits?.authored?.cues:editHost.edits?.authored?.audioClips)??[]).some(c=>c.id===item.id);
         if(authored){
           clip.dataset.authoredId=item.id;clip.classList.add('timeline-editable-clip');clip.setAttribute('aria-label','编辑'+({captions:'字幕',voice:'旁白',bgm:'配乐',sfx:'音效'}[kind])+'：'+(item.text??item.id));
           let lane=lanes.findIndex(end=>end<=item.start);if(lane<0)lane=lanes.length;lanes[lane]=item.end;clip.style.top=(lane*44)+'px';
-          const a=item.assetId?[...assets.values()].find(a=>a.id===item.assetId):null;
-          if(a){const wave=trackWave(a,item);clip.prepend(wave.canvas);wave.canvas._show=wave.show;}
           const anchors=edgesFor(item);
-          attachTrackDrag(clip,{...item,assetKey:a&&assetKey(a)},{scale,anchors,pause,snapping:()=>snap,canEdit:canEditTrack,open:()=>editSheet(kind,item.id),error:message=>{error=message;render();},
+          attachTrackDrag(clip,{...item,assetKey:sound&&assetKey(sound)},{scale,anchors,pause,snapping:()=>snap,canEdit:canEditTrack,open:()=>editSheet(kind,item.id),error:message=>{error=message;render();},
             commit:async(edge,d)=>{
               const edits=editHost.edits,auth=edits.authored,key=kind==='captions'?'cues':'audioClips',next=auth[key].map(p=>{
                 if(p.id!==item.id)return p;const r={...p},add=(key,d)=>r[key]=+(r[key]+d).toFixed(3);
@@ -593,7 +604,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
         if (ticket !== generation || !pendingAudio.delete(audio)) return;
         if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
         const end = key === 'bgm' && projection.bgmEnd ? Math.min(audio.duration, projection.bgmEnd) : audio.duration;
-        const item = {start:0,end,url:asset.url,text:asset.name + (key === 'bgm' && !projection.bgmEnd ? ' · 播放范围未知（文件时长）' : '')};
+        const item = {start:0,end,mediaDuration:audio.duration,url:asset.url,text:asset.name + (key === 'bgm' && !projection.bgmEnd ? ' · 播放范围未知（文件时长）' : '')};
         if (key === 'voice') voice = [item]; else bgm = [item];
         delete audioStatus[key];
         render();
@@ -665,7 +676,7 @@ function createPlayer({onBlocked} = {}) {
   const notify = typeof onBlocked === 'function' ? onBlocked : () => {};
   const DRIFT = 0.1, STALL_MS = 4000;
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-  const fmt = value => String(Number(value.toFixed(2)));
+  const fmt = shortTime;
   const segKey = s => `${s.key ?? ''}|${s.source ?? ''}|${s.start}`;
   const assetOf = (seg, assets) => seg.source && assets instanceof Map ? assets.get(`制作/${seg.source}`) ?? null : null;
 

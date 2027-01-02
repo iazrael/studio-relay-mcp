@@ -1,4 +1,4 @@
-import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl} from './browser.mjs';
+import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
@@ -239,6 +239,9 @@ const progressBefore=$('shot-list');
 const more=$('storyboard-more'),backToList=$('back-to-list'),detailBar=backToList.parentElement,navBar=document.querySelector('.topbar');
 function updateMobileNav(){
   const compact=mobileNav.matches,detail=compact&&document.body.dataset.view==='detail'&&!timelineOpen();
+  // A page-mode badge is useful context, not another mobile navigation action.
+  const note=$('top-note'),noteHome=compact?more.querySelector('.sb-nav-menu'):navBar;
+  if(note.parentElement!==noteHome)noteHome.insertBefore(note,compact?null:$('timeline-open'));
   if(detail&&backToList.parentElement!==navBar)navBar.prepend(backToList);
   if(!detail&&backToList.parentElement!==detailBar)detailBar.prepend(backToList);
   more.hidden=!compact||!state.session;
@@ -758,11 +761,15 @@ async function selectShot(key) {
 }
 
 // 表单相对当前会话是否有未保存的输入（f-ref 是待添加缓冲，不算脏）。
+// Unedited display rounding must never turn a narration edit into a timing edit.
+function readDuration(raw, original) {
+  return raw === displaySeconds(original) ? original : Number(raw);
+}
 function formDirty() {
   const shot = currentShot();
   if (!shot) return false;
   const durRaw = $('f-duration').value.trim();
-  const duration = Number(durRaw);
+  const duration = readDuration(durRaw,shot.duration);
   return $('f-narration').value !== shot.narration
     || $('f-prompt').value !== shot.prompt
     || (durRaw !== '' && duration !== shot.duration)
@@ -797,7 +804,7 @@ function onSave(event) {
   const durRaw = $('f-duration').value.trim();
   let duration = shot.duration;
   if (durRaw !== '') {
-    duration = Number(durRaw);
+    duration = readDuration(durRaw,shot.duration);
     if (!Number.isFinite(duration) || duration <= 0) {
       showSaveError('目标时长必须是正数（秒），例如 4.5。',$('f-duration'));
       return;
@@ -1265,7 +1272,7 @@ function renderDetail() {
   $('prev-shot').disabled = idx <= 0;
   $('next-shot').disabled = idx < 0 || idx >= total - 1;
   $('shot-position').textContent = idx < 0 ? '暂无镜头' : `${idx + 1} / ${total} · ${displayShot(shot,idx)}`;
-  $('shot-range').textContent = !shot || shot.end <= shot.start ? shot?.draftAdded ? `草稿 ${shot.duration} 秒` : '时间未知' : `原稿 ${shot.start} – ${shot.end} 秒`;
+  $('shot-range').textContent = !shot || shot.end <= shot.start ? shot?.draftAdded ? `草稿 ${displaySeconds(shot.duration)} 秒` : '时间未知' : `原稿 ${displaySeconds(shot.start)} – ${displaySeconds(shot.end)} 秒`;
   if (!shot) return renderEmptyDetail();
   $('detail-title').textContent = displayShot(shot,idx);
   editorTitle.textContent = `编辑 ${displayShot(shot,idx)}`;
@@ -1438,7 +1445,7 @@ function renderList() {
     body.append(
       el('span', 'sb-shot__id', displayShot(shot,index)),
       el('span', 'sb-shot__sub',
-        `${shot.duration === 0 ? '未知时长' : `${shot.duration} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || (shot.draftAdded ? (shot.prompt||shot.narration||'待准备') : '无来源')}`),
+        `${shot.duration === 0 ? '未知时长' : `${displaySeconds(shot.duration)} 秒`} · ${candidateIdsFor(shot).length ? candidateIdsFor(shot).join('、') : shot.source?.split('/').pop() || (shot.draftAdded ? (shot.prompt||shot.narration||'待准备') : '无来源')}`),
     );
     const flags = el('span', 'sb-shot__flags');
     for (const item of shotBadges(shot)) flags.append(badge(item));
@@ -1523,7 +1530,7 @@ function renderMedia(shot) {
   if (MODE === 'real') {
     if(shot.draftAdded && !shot.source && !shot.adoptedCandidate){
       media.classList.add('sb-media--planning');
-      const holder=el('div','sb-planning-placeholder');holder.append(icon('#i-image-off'),el('strong','','待准备'),el('span','',''+shot.duration+' 秒'));media.append(holder);
+      const holder=el('div','sb-planning-placeholder');holder.append(icon('#i-image-off'),el('strong','','待准备'),el('span','',displaySeconds(shot.duration)+' 秒'));media.append(holder);
     }else renderMediaReal(shot,media);
     if(shot.draftAdded&&!shot.adoptedCandidate){
       const b=el('button','btn '+(shot.source?'sb-source-change':'btn--primary sb-source-bind'),shot.source?'更换画面':'绑定画面');
@@ -1554,8 +1561,8 @@ function renderMeta(shot) {
   const code = value => el('code', undefined, value);
   addMeta('顺序', textNode(`第 ${index + 1} / ${doc.shots.length} 镜`));
   addMeta('编号', code(shot.id));
-  addMeta('原始时间', textNode(shot.start === shot.end ? '未知' : `${shot.start} 秒 – ${shot.end} 秒`));
-  addMeta('目标时长', textNode(shot.duration === 0 ? '未知（0 占位）' : `${shot.duration} 秒`));
+  addMeta('原始时间', textNode(shot.start === shot.end ? '未知' : `${displaySeconds(shot.start)} 秒 – ${displaySeconds(shot.end)} 秒`));
+  addMeta('目标时长', textNode(shot.duration === 0 ? '未知（0 占位）' : `${displaySeconds(shot.duration)} 秒`));
   const hint = sourceHint(shot);
   if (shot.source) {
     const asset = state.assets.get(`制作/${shot.source}`);
@@ -1637,7 +1644,7 @@ function renderForm(shot) {
   state.formRevision = state.session.revision;
   $('f-narration').value = shot.narration;
   $('f-prompt').value = shot.prompt;
-  $('f-duration').value = shot.duration === 0 ? '' : String(shot.duration);
+  $('f-duration').value = shot.duration === 0 ? '' : displaySeconds(shot.duration);
   $('duration-hint').hidden = shot.duration !== 0;
   state.refs = [...shot.referenceIds];
   renderRefs();
