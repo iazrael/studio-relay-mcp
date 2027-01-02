@@ -1,6 +1,6 @@
 // Local player flight recorder. Only scalar values assembled at these call sites
 // are recorded. Never pass a native event, Error.message, URL, shot ID or asset name.
-import {workspaceFetch,copyText} from './browser.mjs';
+import {workspaceFetch,copyText,releaseMedia} from './browser.mjs';
 
 const CAPACITY = 240, CAPTURE_SLOTS = 8;
 const ring = new Array(CAPACITY), nodes = new WeakMap();
@@ -162,6 +162,13 @@ export function unwatch(n) { safe(()=>{const s=nodes.get(n);if(!s)return;
   s.stop();s.endWait?.('released');s.nativeOutcome?.('released');s.abort.abort();if(s.framePending!=null)n.cancelVideoFrameCallback?.(s.framePending);
   note('element.release',{element:s.id,role:s.role});nodes.delete(n);
 });}
+// Preserve the main branch's explicit decoder teardown while ending observation first.
+export function releaseObservedMedia(root) {
+  if (!root) return;
+  const media = root.matches?.('video,audio') ? [root] : [...root.querySelectorAll('video,audio')];
+  media.forEach(unwatch);
+  releaseMedia(root);
+}
 export function seekRequest(n,target,reason) { safe(()=>{
   const s=nodes.get(n);if(!s)return;
   if(s.lastSeek!=null&&ms()-s.lastSeek<1000){counts['coalesced.seek']=(counts['coalesced.seek']??0)+1;return;}

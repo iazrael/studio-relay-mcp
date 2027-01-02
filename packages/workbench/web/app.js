@@ -1,4 +1,4 @@
-import {watch, unwatch, mediaUrl, reportControls, indexUrl} from './playback-diagnostics.mjs';
+import {watch, unwatch, mediaUrl, reportControls, indexUrl, releaseObservedMedia as releaseMedia} from './playback-diagnostics.mjs';
 import {workspaceUrl,workspaceFetch,workspaceId,previewUrl,thumbUrl} from './browser.mjs';
 /* 制作工作台 · 浏览页
    数据契约见 docs/实施/制作工作台.md：GET /api/projects、GET /api/projects/:id/assets。
@@ -630,7 +630,7 @@ function selectAsset(id, opener) {
 
 function renderPreview() {
   const pane = $('#preview');
-  pane.querySelectorAll('video, audio').forEach(unwatch);
+  releaseMedia(pane);
   pane.replaceChildren();
 
   const bar = el('div', 'preview__bar');
@@ -833,6 +833,7 @@ function closePreview({ immediate = false, skipFocus = false } = {}) {
   // 浮层只是视觉收起，DOM 里媒体还在：立即暂停，不等动画结束
   for (const media of $('#preview').querySelectorAll('video, audio')) media.pause();
   const finish = () => {
+    releaseMedia($('#preview'));
     body.dataset.preview = 'closed';
     syncPreviewIsolation();
     $('#scrim').hidden = true;

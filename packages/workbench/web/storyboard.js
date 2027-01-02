@@ -1,5 +1,5 @@
-import {watch, unwatch, reportControls, indexUrl} from './playback-diagnostics.mjs';
-import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, displaySeconds} from './browser.mjs';
+import {watch, unwatch, reportControls, indexUrl, observePromise, releaseObservedMedia as releaseMedia} from './playback-diagnostics.mjs';
+import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, thumbUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
@@ -231,7 +231,15 @@ $('timeline-open').addEventListener('click', () => {
 new MutationObserver(() => {
   const open = timelineOpen();
   syncToggleLabel(open);
-  if (!open) restoreTimelineEntry();
+  if (open) {
+    releaseMedia($('media'));
+    $('media').textContent = '';
+    releaseMedia($('version-grid'));
+  } else {
+    restoreTimelineEntry();
+    const shot = currentShot();
+    if (shot) renderMedia(shot);
+  }
 }).observe($('timeline'), {attributes: true, attributeFilter: ['hidden']});
 document.querySelector('.sb-state-summary').prepend(editShotLine);
 const mobileNav=phoneMedia;
@@ -367,25 +375,21 @@ function markThumbMissing(thumb, label) {
 function shotThumbReal(shot) {
   const asset = assetOf(shot);
   if (!asset) return null;
-  if (asset.kind === 'image' || (lightPreview() && asset.kind === 'video')) {
+  if (asset.kind === 'image' || asset.kind === 'video') {
     const img = document.createElement('img');
-    img.src = previewUrl(asset.url,'thumb');
     img.alt = '';
     img.loading = 'lazy';
     img.decoding = 'async';
-    img.addEventListener('error', () => markThumbMissing(img.parentElement, '素材无法解码'));
+    img.addEventListener('error', () => {
+      if (asset.kind === 'image' && !img.dataset.fallback) {
+        img.dataset.fallback = '1';
+        img.src = workspaceUrl(asset.url);
+        return;
+      }
+      markThumbMissing(img.parentElement, '素材无法解码');
+    });
+    img.src = thumbUrl(asset.url);
     return img;
-  }
-  if (asset.kind === 'video') {
-    const video = document.createElement('video');
-    video.src = workspaceUrl(`${asset.url}#t=0.1`);
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    video.tabIndex = -1;
-    video.setAttribute('aria-hidden', 'true');
-    video.addEventListener('error', () => markThumbMissing(video.parentElement, '素材无法解码'));
-    return video;
   }
   const box = el('span', 'sb-thumb--audio');
   box.append(icon('#i-audio'), el('span', 'visually-hidden', '音频素材'));
@@ -1185,7 +1189,7 @@ function renderVersions(shot) {
   $('version-summary').title=shot.adoptedCandidate?.id??'';
   const adoptedName=shot.adoptedCandidate?.id;
   $('version-summary').textContent=shot.adoptedCandidate?`候选版本 · 已采用 ${adoptedName.startsWith('wb-flow-')?'生成版本':adoptedName}`:ids.length?`候选版本 · ${ids.length} 个 · 使用原稿`:'候选版本 · 尚无候选';
-  const host=$('version-grid');host.querySelectorAll('video').forEach(unwatch);host.replaceChildren();if(!box.open)return;
+  const host=$('version-grid');releaseMedia(host);host.replaceChildren();if(!box.open)return;
   const entries=[{id:null,source:shot.source},...ids.map(id=>({id,source:state.candidates.find(c=>c.shotId===shot.id && c.id===id)?.source}))];
   for(const c of entries){
     const current=(shot.adoptedCandidate?.id ?? null)===c.id, asset=state.assets.get(`制作/${c.source}`);
@@ -1194,15 +1198,37 @@ function renderVersions(shot) {
     const origin=state.candidates.find(entry=>entry.shotId===shot.id&&entry.id===c.id)?.generationRevision;
     if(origin)card.append(el('small',null,origin===state.disk.revision?`生成于版本 ${origin}`:`历史候选 · 原版本 ${origin}`));
     const media=el('div','sb-version__media');card.append(media);
-    if(asset && ['image','video'].includes(asset.kind)){
-      const node=el(asset.kind==='image'?'img':'video'); if(asset.kind==='video'){node.controls=true;node.playsInline=true;node.preload='metadata';}else node.alt=c.id??'原稿';
-      const source = previewUrl(asset.url);
-      node.src=asset.kind==='video'?watch(node,source,'video','candidate'):source;media.append(node);
-      node.onerror=()=>{unwatch(node);media.textContent='媒体无法解码';btn.disabled=!!c.id;};
-    }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
+
     const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
     btn.dataset.glyph=current?'check':c.id?'check':'undo';btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
     btn.onclick=()=>editDraft({type:'adopt',shotId:shot.id,candidate:c.id?{id:c.id,source:c.source}:null},'版本选择已带入草稿，保存后生效；不会改写原媒体。');
+    if(asset && asset.kind==='image'){
+      const node=el('img');node.alt=c.id??'原稿';node.loading='lazy';node.decoding='async';
+      node.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
+      node.src=thumbUrl(asset.url);media.append(node);
+    }else if(asset && asset.kind==='video'){
+      const mountThumb=()=>{
+        releaseMedia(media);media.replaceChildren();
+        const img=el('img');img.alt=c.id??'原稿';img.loading='lazy';img.decoding='async';
+        img.onerror=()=>{img.remove();};
+        img.src=thumbUrl(asset.url);
+        const play=el('button','sb-version__play','▶');play.type='button';play.setAttribute('aria-label',`播放 ${c.id??'原始素材'}`);
+        play.onclick=()=>{
+          // Enforce single active video player across detail monitor and candidate grid.
+          releaseMedia($('media'));
+          for(const other of host.querySelectorAll('.sb-version__media')) if(other!==media) other._resetThumb?.();
+          releaseMedia(media);media.replaceChildren();
+          const video=el('video');video.controls=true;video.playsInline=true;video.preload='auto';
+          video.src=watch(video,previewUrl(asset.url),'video','candidate');
+          video.onerror=()=>{unwatch(video);media.textContent='媒体无法解码';btn.disabled=!!c.id;};
+          media.append(video);
+          observePromise(video,video.play()).catch(()=>{});
+        };
+        media.append(img,play);
+      };
+      media._resetThumb=mountThumb;
+      mountThumb();
+    }else media.textContent=!c.source?'未关联媒体':state.assetsReady?'项目中未找到媒体':'正在读取素材';
     card.append(btn);host.append(card);
   }
 }
@@ -1530,9 +1556,10 @@ function renderMediaReal(shot, media) {
 
 function renderMedia(shot) {
   const media = $('media');
-  media.querySelectorAll('video, audio').forEach(unwatch);
+  releaseMedia(media);
   media.textContent = '';
   media.className = 'sb-media';
+  if (timelineOpen()) return;
   if (MODE === 'real') {
     if(shot.draftAdded && !shot.source && !shot.adoptedCandidate){
       media.classList.add('sb-media--planning');

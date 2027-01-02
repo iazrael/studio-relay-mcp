@@ -1018,4 +1018,4 @@ html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,
 .playback-report select { max-width:100%; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line-strong); border-radius:6px; padding:5px; }
 .playback-report button,.playback-report select { margin:2px 4px 2px 0; }
 .playback-report [role=status] { display:block; }
-@media(max-width:767px) { .playback-report { flex-basis:100%; } .playback-report summary { min-height:40px; align-content:center; } .playback-report button,.playback-report select { min-height:40px; } }
+@media(max-width:767px) { .playback-report { flex-basis:100%; } .playback-report summary { min-height:44px; align-content:center; } .playback-report button,.playback-report select { min-height:44px; min-width:44px; } }

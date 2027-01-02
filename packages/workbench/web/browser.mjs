@@ -66,6 +66,18 @@ export function thumbUrl(value) {
   return url.pathname + url.search + url.hash;
 }
 
+// Explicitly tear down HTMLMediaElements so iOS/WebKit releases hardware decoder
+// instances immediately instead of keeping hidden/detached videos resident.
+export function releaseMedia(root) {
+  if (!root) return;
+  const nodes = root.matches?.('video,audio') ? [root] : [...root.querySelectorAll('video,audio')];
+  for (const node of nodes) {
+    try { node.pause(); } catch {}
+    node.removeAttribute('src');
+    try { node.load(); } catch {}
+  }
+}
+
 // Pure dismissal of a dialog: one familiar X, named for assistive technology.
 // Confirmation, cancellation of a job and undoable editing remain text actions.
 export function modalCloseButton(label,close){
