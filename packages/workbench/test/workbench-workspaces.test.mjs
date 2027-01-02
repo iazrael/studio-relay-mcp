@@ -27,7 +27,7 @@ async function fixture(t,{writable=true,missing=false}={}){
   async function start(){
     const old=process.env.STUDIO_WORKBENCH_WRITE;
     process.env.STUDIO_WORKBENCH_WRITE=writable?'1':'0';
-    try{server=createWorkbench({projectsRoot:join(parent,'offline-old'),workspacesRoot:collection,port:0,mcp});}
+    try{server=createWorkbench({workspacesRoot:collection,port:0,mcp});}
     finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}
     await server.start();origin='http://127.0.0.1:'+server.server.address().port;
   }

@@ -58,8 +58,8 @@ const minimalEnv=home=>({PATH:process.env.PATH??'',HOME:home,TMPDIR:home,TMP:hom
   NODE_NO_WARNINGS:'1',TEST_BROWSER:'0',FLOW_BROWSER_TEST:'0',STUDIO_SLOT_CDP_TEST:'0'});
 async function makeEnv(t){
   const root=await mkdtemp(join(tmpdir(),'studio-service-contract-'));
-  const owner=join(root,'owner'),work=join(root,'workbench'),projects=join(work,'projects'),collection=join(work,'workspaces'),travel=join(collection,'travel');
-  for(const p of [owner,work,projects,collection,travel])await mkdir(p);
+  const owner=join(root,'owner'),work=join(root,'workbench'),collection=join(work,'workspaces'),projects=join(collection,'science'),travel=join(collection,'travel');
+  for(const p of [owner,work,collection,projects,travel])await mkdir(p);
   for(const [path,id,name] of [[projects,'science','科普'],[travel,'travel','旅行']]){
     await writeFile(join(path,'workspace.json'),JSON.stringify({schemaVersion:1,id,name}));
     await writeFile(join(path,'AGENTS.md'),'# 制作工作区\n');
@@ -87,7 +87,7 @@ async function makeEnv(t){
     },
     async workbench(endpoint){
       const child=await startProcess(workbenchEntry,work,{...minimalEnv(work),
-        STUDIO_HOME:unused,STUDIO_CONFIG:join(work,'absent.json'),STUDIO_WORKBENCH_PROJECTS_ROOT:projects,STUDIO_WORKBENCH_WORKSPACES_ROOT:collection,
+        STUDIO_HOME:unused,STUDIO_CONFIG:join(work,'absent.json'),STUDIO_WORKBENCH_WORKSPACES_ROOT:collection,
         STUDIO_WORKBENCH_WRITE:'1',STUDIO_WORKBENCH_PORT:'0',STUDIO_MCP_URL:endpoint,STUDIO_MCP_TOKEN:token},
         /制作工作台素材服务已启动：(http:\/\/127\.0\.0\.1:\d+)/);
       services.push(child);return child;

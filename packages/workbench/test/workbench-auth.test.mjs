@@ -16,7 +16,7 @@ async function fixture(t,raw=users){
   await writeFile(join(root,'AGENTS.md'),'# 科普');
   await writeFile(join(root,project,'制作/assets/a.mp4'),'0123456789abcdef');
   const old=process.env.STUDIO_WORKBENCH_USERS,oldWrite=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_USERS=raw;process.env.STUDIO_WORKBENCH_WRITE='1';
-  let app;try{app=createWorkbench({projectsRoot:'',workspacesRoot:collection,port:0,mcp:offlineMcp});}
+  let app;try{app=createWorkbench({workspacesRoot:collection,port:0,mcp:offlineMcp});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_USERS;else process.env.STUDIO_WORKBENCH_USERS=old;
     if(oldWrite===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=oldWrite;}
   await app.start();
