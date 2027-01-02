@@ -74,7 +74,7 @@ export function trackWave(asset,clip){
   const canvas=n('canvas',undefined,'timeline-clip-wave');canvas.width=140;canvas.height=20;canvas.setAttribute('aria-hidden','true');canvas.dataset.waveAsset=asset.id;
   // Offscreen tracks never initiate a fetch. A render may replace a row
   // before its observer runs: disconnect observers when rows are removed.
-  return {canvas,show:async()=>{try{const d=await mediaDuration(asset);if(!canvas.isConnected)return;const wave=await audioPeaks(asset,d);if(canvas.isConnected&&wave)paintWave(canvas,wave,clip.sourceIn,clip.sourceOut);}catch{/* media is still editable */}}};
+  return {canvas,show:async()=>{try{const d=clip.mediaDuration??await mediaDuration(asset);if(!canvas.isConnected)return;const wave=await audioPeaks(asset,d);if(canvas.isConnected&&wave){canvas.width=Math.max(1,Math.min(2048,canvas.clientWidth));paintWave(canvas,wave,clip.sourceIn??0,clip.sourceOut??(clip.end-clip.start));}}catch{/* media is still editable */}}};
 }
 function input(form,label,type,value){
   const wrap=n('label',label);const e=n(type==='textarea'?'textarea':'input');if(e.tagName==='INPUT')e.type=type;e.value=value??'';if(type==='number'){e.step='0.01';e.min='0';}wrap.append(e);form.append(wrap);return e;

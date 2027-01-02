@@ -910,7 +910,11 @@ async function handle(req, res, ctx) {
       if (!projects.some(project => project.id === id.value)) return sendError(res, 404, '项目不存在。');
       const assets = await scanAssets(rootReal, id.value);
       const links=await mediaLinks(ctx,rootReal,[{id:id.value,assets}]);
-      for(const a of assets)a.taskIds=[...new Set(links.get(a.id)?.map(v=>v.id)??[])];
+      for (const asset of assets) {
+        const matches = links.get(asset.id) ?? [];
+        asset.taskIds = [...new Set(matches.map(match => match.id))];
+        if (matches.length) asset.taskLinks = matches.map(({id, role}) => ({id, role}));
+      }
       return sendJson(res, 200, { assets });
     }
     if(segments.length===2&&segments[1]==='tasks'){

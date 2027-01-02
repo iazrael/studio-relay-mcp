@@ -476,7 +476,6 @@ body.sb-page .topbar__note { margin-left: auto; }
 @media (max-width: 767px) {
   .sb-page .topbar { height: auto; min-height: 52px; padding-block: 6px; flex-wrap: wrap; }
   .sb-page .topbar__title { flex: 1; }
-  body.sb-page .topbar__note { order: 4; display: block; width: 100%; padding: 0; background: transparent; text-align: center; }
   .sb-page #timeline-open { padding: 6px 8px; gap: 4px; }
   .sb-detail__bar { padding: 4px 12px; min-height: 36px; }
   .sb-monitor__head { height: 40px; }
@@ -773,7 +772,7 @@ body.sb-page .topbar__note { margin-left: auto; }
 @media(max-width:767px),(max-height:500px) and (orientation:landscape){
  .sb-page .topbar{position:relative;display:flex;flex-wrap:nowrap;gap:4px;padding:2px max(6px,env(safe-area-inset-right)) 2px max(6px,env(safe-area-inset-left));padding-top:calc(2px + env(safe-area-inset-top));min-height:48px}
  .sb-page .topbar__title{flex:1;min-width:0;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- .sb-page .topbar .btn{min-height:44px;min-width:44px;padding-inline:6px;font-size:12px}
+ .sb-page .topbar .btn{flex:none;white-space:nowrap;min-height:44px;min-width:44px;padding-inline:6px;font-size:12px}
  .sb-page .topbar__title::before{display:none}
  .sb-nav-more{position:relative;display:block;flex:none}
  .sb-nav-more[hidden]{display:none}
@@ -781,6 +780,7 @@ body.sb-page .topbar__note { margin-left: auto; }
  .sb-nav-more>summary>.icon{width:22px;height:22px;fill:currentColor;stroke:none}
  .sb-nav-more>summary::-webkit-details-marker{display:none}
  .sb-nav-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:50;min-width:170px;padding:6px;background:var(--surface);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
+  body.sb-page .sb-nav-menu #top-note { position:static; display:block; width:auto; height:auto; margin:0; padding:6px; clip-path:none; white-space:normal; background:transparent; }
  .sb-nav-menu .btn{width:100%;justify-content:start}
  .sb-nav-context{font-size:12px;padding:6px;overflow-wrap:anywhere;color:var(--text-3)}
  .sb-page:has(.timeline:not([hidden])) #back-to-library,.sb-page:has(.timeline:not([hidden])) #timeline-open{display:none}

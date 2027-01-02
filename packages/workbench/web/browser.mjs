@@ -25,6 +25,8 @@ export async function copyText(text) {
   }
 }
 
+export const displaySeconds = value => String(Number(value.toFixed(2)));
+
 export function lightPreview() {
   return !!globalThis.document?.querySelector('meta[name="light-preview"]');
 }

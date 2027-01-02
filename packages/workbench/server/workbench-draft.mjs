@@ -43,7 +43,7 @@ import {scanAssets} from './workbench-asset-index.mjs';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import { assertTimelineLocks } from '../web/timeline-model.mjs';
-import { buildStoryboard } from './workbench-storyboard.mjs';
+import { buildStoryboard, validCandidatePath } from './workbench-storyboard.mjs';
 import { WorkbenchEditError, validateDoc } from './workbench-storyboard-edit.mjs';
 
 export const DRAFT_FILE = 'workbench-draft.json';
@@ -137,6 +137,33 @@ async function readRegular(path) {
   finally { await handle.close().catch(err => { if (err.code !== 'ENOENT') console.warn('草稿文件句柄关闭失败：', err.code); }); }
 }
 
+// VideoKit align() writes timing placeholders before generated media exists.
+// Keep explicit edits and existing files authoritative. Only a unique same-id
+// project record may supply a replacement; never infer it from a basename,
+// candidate order, or the existence of an unrelated export.
+async function resolveAlignmentPlaceholders(dir, aligned, project, shots) {
+  if (!Number.isFinite(aligned?.match) || !Array.isArray(project?.shots)) return;
+  const byId = new Map(), counts = new Map();
+  for (const s of project.shots) {
+    // Match buildStoryboard's identifier normalization and duplicate policy.
+    const id = typeof s?.id === 'string' ? s.id.trim() : '';
+    if (id) byId.set(id, byId.has(id) ? null : s);
+  }
+  for (const s of shots) counts.set(s.id, (counts.get(s.id) ?? 0) + 1);
+  for (const s of shots) {
+    const source=byId.get(s.id)?.source;
+    if (!/^shot-\d{2,}$/.test(s.id) || counts.get(s.id)!==1 || s.source!==`assets/${s.id}.mp4`
+        || source===s.source || !validCandidatePath(source) || !source.startsWith('assets/')
+        || /(?:^|\/)wb-draw-[a-f0-9]{64}\./.test(source)) continue;
+    // Only ENOENT is proof of a missing placeholder. Never reinterpret a
+    // permission error, a symlink, or an unreadable file as an invitation to substitute.
+    try { await lstat(join(dir,s.source)); continue; }
+    catch(e) { if(e.code!=='ENOENT') continue; }
+    const path=join(dir,source);
+    if(await realpath(path).catch(()=>null)===path && (await lstat(path).catch(()=>null))?.isFile()) s.source=source;
+  }
+}
+
 // 读取三来源文件与草稿文件。缺文件按 null 指纹处理；解析失败按缺失处理并告警；
 // 草稿文件存在但无法解析记 corrupt、是链接记 draftUnsafe（可读快照、拒绝写入）。
 // 制作目录缺失或本身是链接时不读任何内容：来源一律 null，不跟随子链接。
@@ -178,6 +205,7 @@ async function readState(rootReal, projectId) {
     catch { parsed[key] = undefined; notices.push(`${name} 无法解析，按缺失处理`); }
   }
   const built = buildStoryboard({projectId, draft: parsed.draft, project: parsed.project, production: parsed.production});
+  await resolveAlignmentPlaceholders(dir,parsed.draft,parsed.project,built.shots);
   const native = await nativeCandidates(dir,parsed.project,built.shots);
   const workbench = await workbenchCandidates(dir,projectId);
   const all = [...native,...workbench,...(built.candidates ?? [])];

@@ -10,6 +10,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -561,6 +562,7 @@ test('素材反查：taskIds 跳转任务并自动定位详情', async () => {
   await page.waitForSelector('.preview__meta', { timeout: 5000 });
   assert.equal(await page.locator('.asset-task-link').count(), 0, '服务端没给 taskIds 就不显示关联任务');
   await page.click('.card[data-id="asset-a"]');
+  await page.getByText('2 个任务', {exact:true}).click();
   await page.waitForSelector('.asset-task-link', { timeout: 5000 });
   assert.deepEqual(
     await page.locator('.asset-task-link').allTextContents(),
@@ -573,6 +575,39 @@ test('素材反查：taskIds 跳转任务并自动定位详情', async () => {
   await page.waitForSelector('.task-row[data-id="a-review"].is-selected', { timeout: 8000 });
   assert.equal(await page.inputValue('#task-search'), 'a-review');
   assert.match(await page.textContent('#detail'), /a-review/);
+});
+
+test('素材详情：生成记录可直达；多条引用仅主动展开，手机与桌面均保留工程和工作区', async () => {
+  mock.reset(); seedBase();
+  const project = '第10期-test';
+  state.projects = [{id:project,name:project}];
+  const references=['a-review',...Array.from({length:15},(_,i)=>'use-'+i+'-'+'ab'.repeat(30))];
+  state.assetsByProject[project] = [{
+    id:'provenance',name:'shot.png',path:'制作/assets/shot.png',kind:'image',bytes:PNG_1PX.length,url:'/media/img-ok',
+    taskIds:['a-complete',...references],taskLinks:[{id:'a-complete',role:'result'},...references.map(id=>({id,role:'reference'}))],
+  }];
+  for(const [width,height] of [[393,852],[1280,900]]) {
+    await page.setViewportSize({width,height});
+    await page.goto(origin+'/?workspace=science&project='+encodeURIComponent(project));
+    await page.locator('.card[data-id="provenance"]').click();
+    const originTask=page.getByRole('link',{name:'查看生成任务'}), group=page.locator('.asset-task-group');
+    await originTask.waitFor();const source=new URL(await originTask.getAttribute('href'),origin);
+    assert.equal(source.searchParams.get('task'),'a-complete');
+    assert.equal(source.searchParams.get('workspace'),'science');
+    assert.equal(await group.getByRole('link').count(),0);
+    const summary=group.locator('summary');assert.equal(await summary.textContent(),'16 个任务');
+    if(process.env.WORKBENCH_SHOTS) {
+      await mkdir(process.env.WORKBENCH_SHOTS,{recursive:true});
+      await page.locator('.preview__meta').scrollIntoViewIfNeeded();
+      await page.screenshot({path:join(process.env.WORKBENCH_SHOTS,`asset-provenance-${width}.png`),animations:'disabled'});
+    }
+    await summary.click();assert.equal(await group.getByRole('link').count(),16);
+    assert.equal(await group.locator('ul').evaluate(n=>n.scrollHeight>n.clientHeight && n.scrollWidth<=n.clientWidth+1),true);
+    await group.getByRole('link',{name:'a-review',exact:true}).click();
+    await page.waitForURL(u=>u.pathname==='/tasks.html' && u.searchParams.get('workspace')==='science' &&
+      u.searchParams.get('project')===project && u.searchParams.get('task')==='a-review');
+    await page.waitForSelector('.task-row[data-id="a-review"].is-selected');
+  }
 });
 
 test('手机视口：浮层内确认操作可用，无横向溢出，关闭回焦点', async () => {

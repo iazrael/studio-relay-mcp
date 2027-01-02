@@ -612,16 +612,22 @@ body .ui-press:active:not(:disabled), body .ui-press[data-pressed], .segmented >
 }
 
 /* ── 素材反查任务：素材预览里的关联任务链接，跳任务中心 ── */
-.asset-tasks { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.asset-task-link {
-  display: inline-block; max-width: 100%;
-  font-family: var(--font-mono); font-size: 12px;
-  color: var(--accent); text-decoration: none;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 999px; padding: 2px 10px;
-  overflow-wrap: anywhere;
+.asset-task-link { color: var(--accent); text-underline-offset: .18em; overflow-wrap: anywhere; }
+.asset-task-origin a, .asset-task-group summary { padding-block: 5px; }
+.asset-task-origin a { display: inline-block; }
+.preview__meta dt:has(+ .asset-task-origin), .preview__meta dt:has(+ dd > .asset-task-group) { padding-top: 6px; }
+.asset-task-group summary { cursor: pointer; color: var(--text-2); }
+.asset-task-group ul {
+  margin: 0; padding: 0; list-style: none;
+  max-height: min(26vh, 12rem); overflow: auto; overscroll-behavior: contain;
 }
-.asset-task-link:hover { background: var(--accent-fill); color: var(--accent); }
+.asset-task-group li + li { border-top: 1px solid var(--line); }
+.asset-task-group a { display: block; padding: 8px 2px; font-family: var(--font-mono); font-size: 12px; }
+.asset-task-link:focus-visible, .asset-task-group summary:focus-visible { outline-offset: -2px; }
+@media (pointer: coarse), (max-width: 767px) {
+  .asset-task-link, .asset-task-group summary { min-height: 44px; align-content: center; }
+  .preview__meta dt:has(+ .asset-task-origin), .preview__meta dt:has(+ dd > .asset-task-group) { padding-top: 0; align-self: start; line-height: 44px; }
+}
 
 .pane-title { padding: 20px 20px 12px; font-size: 14px; font-weight: 600; color: var(--text); }
 .project-number {

@@ -122,6 +122,9 @@ test('素材仅按明确路径和参考任务编号关联，不按名称猜测',
   assert.equal(referenced.media.length, 1); assert.equal(referenced.media[0].role, 'reference');
   const assets = (await (await fetch(`${base}/api/projects/${encodeURIComponent('第01期-测试')}/assets`)).json()).assets;
   assert.deepEqual(assets.find(a => a.name === 'result.png').taskIds.sort(), ['reference', 'source']);
+  assert.deepEqual(assets.find(a => a.name === 'result.png').taskLinks.sort((a,b) => a.id.localeCompare(b.id)), [
+    {id:'reference',role:'reference'}, {id:'source',role:'result'},
+  ]);
   assert.deepEqual(assets.find(a => a.name === 'same.png').taskIds, []);
 });
 

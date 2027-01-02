@@ -692,20 +692,50 @@ function renderPreview() {
     meta.append(el('dt', null, '类型'), el('dd', null, KIND_LABEL[asset.kind] ?? asset.kind));
     const verChip = el('dd', 'ver-chip', versionLabel(versionOf(asset.path)));
     meta.append(el('dt', null, '版本'), verChip);
-    // 服务端给出的关联任务（taskIds）；服务端没给就一行都不显示，不按文件名猜
-    if (Array.isArray(asset.taskIds) && asset.taskIds.length) {
-      const tasks = el('dd', 'asset-tasks');
-      for (const id of asset.taskIds) {
-        const link = el('a', 'asset-task-link ui-press', id);
-        link.href = workspaceUrl(`/tasks.html?task=${encodeURIComponent(id)}&project=${encodeURIComponent(state.projectId)}`);
-        link.title = `在任务中心查看任务 ${id}`;
-        tasks.append(link);
-      }
-      meta.append(el('dt', null, '关联任务'), tasks);
-    }
+    appendAssetTaskRows(meta, asset);
     scroll.append(meta);
   }
   pane.append(bar, scroll);
+}
+
+// Result and reference roles come from the server's scoped content matches,
+// never from a filename or task ID. Older responses only provide taskIds.
+function appendAssetTaskRows(meta, asset) {
+  const result = new Set(), reference = new Set();
+  for (const {id, role} of asset.taskLinks ?? []) {
+    if (role === 'result') result.add(id);
+    if (role === 'reference') reference.add(id);
+  }
+  const unknown = new Set((asset.taskIds ?? []).filter(id => !result.has(id) && !reference.has(id)));
+  const taskLink = (id, label = id) => {
+    const link = el('a', 'asset-task-link', label);
+    link.href = workspaceUrl(`/tasks.html?task=${encodeURIComponent(id)}&project=${encodeURIComponent(state.projectId)}`);
+    link.title = `在任务中心查看 ${id}`;
+    return link;
+  };
+  const group = (term, ids, caption) => {
+    if (!ids.size) return;
+    const dd = el('dd'), details = el('details', 'asset-task-group');
+    const list = el('ul');
+    for (const id of ids) {
+      const item = el('li');
+      item.append(taskLink(id));
+      list.append(item);
+    }
+    details.append(el('summary', null, caption), list);
+    dd.append(details);
+    meta.append(el('dt', null, term), dd);
+  };
+
+  if (result.size === 1) {
+    const dd = el('dd', 'asset-task-origin');
+    dd.append(taskLink([...result][0], '查看生成任务'));
+    meta.append(el('dt', null, '生成记录'), dd);
+  } else {
+    group('生成记录', result, `${result.size} 个任务产出了相同素材`);
+  }
+  group('用作参考', reference, `${reference.size} 个任务`);
+  group('关联记录', unknown, `${unknown.size} 个任务`);
 }
 
 function buildPathDd(asset) {
