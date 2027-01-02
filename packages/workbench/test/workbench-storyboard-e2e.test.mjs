@@ -915,6 +915,8 @@ test('缺号分镜：按 4A1 只读展示镜头与告警，禁写，不整页不
     ],
   };
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(brokenDraft));
+  // Legacy draft-only fixture: project.json takes precedence when populated.
+  await writeFile(join(projects, ISSUE, '制作', 'project.json'), JSON.stringify({ ...PROJECT_JSON, shots: [] }));
   await withWorkbench(projects, async origin => {
     const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
     await waitReady(page);
@@ -967,6 +969,8 @@ test('重号分镜：只读展示，逐行独立点击详情与窄屏回焦正�
     ],
   };
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(dupDraft));
+  // Legacy draft-only fixture: project.json takes precedence when populated.
+  await writeFile(join(projects, ISSUE, '制作', 'project.json'), JSON.stringify({ ...PROJECT_JSON, shots: [] }));
   await withWorkbench(projects, async origin => {
     const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
     await waitReady(page);
@@ -1056,6 +1060,8 @@ test('空分镜列表：清晰空态、禁写不发 PUT、重读与返回路径�
   const projects = await makeIssueProjects(base);
   // draft.json 无镜头（老项目缺分镜形态）
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify({ shots: [], captions: [] }));
+  // Legacy draft-only fixture: project.json takes precedence when populated.
+  await writeFile(join(projects, ISSUE, '制作', 'project.json'), JSON.stringify({ ...PROJECT_JSON, shots: [] }));
   await withWorkbench(projects, async origin => {
     const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
     let putCount = 0;
@@ -1182,6 +1188,8 @@ test('真实 id 含井号的重号列表：行键互不撞键，逐行可独立�
     ],
   };
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify(hashDraft));
+  // Legacy draft-only fixture: project.json takes precedence when populated.
+  await writeFile(join(projects, ISSUE, '制作', 'project.json'), JSON.stringify({ ...PROJECT_JSON, shots: [] }));
   await withWorkbench(projects, async origin => {
     const { page, dialogs, failures } = await openPage(t, origin, storyboardUrl());
     await waitReady(page);
@@ -1212,6 +1220,8 @@ test('含井号的可编辑镜头排序和撤回后仍选中原镜头', async t 
     { id: 'scene2', start: 3, end: 5 },
   ];
   await writeFile(join(projects, ISSUE, '制作', 'draft.json'), JSON.stringify({ shots }));
+  // Legacy draft-only fixture: project.json takes precedence when populated.
+  await writeFile(join(projects, ISSUE, '制作', 'project.json'), JSON.stringify({ ...PROJECT_JSON, shots: [] }));
   await withWorkbench(projects, async origin => {
     const { page, failures } = await openPage(t, origin, storyboardUrl());
     await waitReady(page);
