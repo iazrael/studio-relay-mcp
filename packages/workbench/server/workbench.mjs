@@ -291,8 +291,8 @@ function sourceLink(source){
   const p=new URLSearchParams({project:source.projectId});
   if(source.shotId)p.set('shot',source.shotId);
   const hash={generation:'#generation',firstFrame:'#first-frame',narration:'#timeline',native:'#generation'}[source.type];
-  if(hash)return {url:'/storyboard.html?'+p+hash,label:source.type==='narration'?'打开旁白编辑':'打开原镜头'};
-  return {url:'/?'+new URLSearchParams({project:source.projectId}),label:'打开工程素材'};
+  if(hash)return {url:'/storyboard.html?'+p+hash,workflow:true,label:source.type==='narration'?'打开旁白编辑':'打开原镜头'};
+  return {url:'/?'+new URLSearchParams({project:source.projectId}),workflow:false,label:'打开工程素材'};
 }
 const collectFormat=job=>job.state==='complete'&&/^[a-f0-9]{64}$/.test(job.result?.sha256??'')&&
   ['png','jpg','webp','wav','mp3','mp4'].includes(job.result?.format??'')?job.result.format:null;

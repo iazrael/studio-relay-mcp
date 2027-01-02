@@ -1,5 +1,5 @@
 import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
-import {workspaceUrl,workspaceFetch,previewUrl} from './browser.mjs';
+import {workspaceUrl,workspaceFetch,previewUrl,copyText} from './browser.mjs';
 /* 制作工作台 · 任务中心（第二批）
    数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
    以及下半部分的 GET /api/events（SSE 失效通知）、task.actions、task.media、POST /api/tasks/:id/actions。
@@ -748,22 +748,33 @@ function buildDetailActions(task) {
     for(const id of task.blockingRequestIds)row.append(taskLink(id,'处理阻塞任务：'+id,!row.children.length));
   }
   if(task.externalBlockers)wrap.append(el('p','task-action-note','另有任务占用执行资源，需等待其完成。'));
+  const pending=['review','download','resubmit','resume'].includes(task.recovery);
   if(task.sourceLink){
-    const a=el('a',`btn ui-press${!row.children.length?' btn--primary':''}`,task.sourceLink.label);
+    const a=el('a',`btn ui-press${!row.children.length&&(!pending||task.sourceLink.workflow)?' btn--primary':''}`,task.sourceLink.label);
     a.href=workspaceUrl(task.sourceLink.url);
     row.append(a);
   }
-  const pending=['review','download','resubmit','resume'].includes(task.recovery);
-  if((pending&&!actions.length&&!task.replacementId)||task.unavailable){
+  const status = actionStatusNode();
+  if((pending&&!actions.length&&!task.replacementId)||task.unavailable||actionState.status?.id===task.id&&actionState.status?.tone==='error'){
     if(task.unavailable)wrap.append(el('p','task-action-note',task.unavailable));
     else if(!task.sourceLink&&!task.blockingRequestIds?.length)wrap.append(el('p','task-action-note','当前没有安全的线上操作。请确认生成服务状态后刷新。'));
-    const refresh=el('button','btn ui-press','刷新处理条件');
+    const primary=!row.querySelector('.btn--primary');
+    const refresh=el('button',`btn ui-press${primary?' btn--primary':''}`,'刷新处理条件');
     refresh.type='button';refresh.onclick=()=>loadDetail(task.id,{silent:true});
-    row.append(refresh);
+    if(primary)row.prepend(refresh);else row.append(refresh);
+  }
+  if(task.recovery==='review'&&!actions.length&&!task.downloadRetryable){
+    const copy=el('button','btn ui-press','复制核对信息');copy.type='button';
+    copy.onclick=async()=>{
+      const prompt=task.args?.prompt??task.args?.text;
+      try{await copyText(['任务：'+task.id,'工具：'+task.kindLabel,...(prompt?['原提示词：'+prompt]:[])].join('\n'));copy.textContent='已复制';}
+      catch{copy.textContent='复制失败，请长按编号';}
+      announce(copy.textContent);
+    };
+    row.append(copy);
   }
   if(task.previousRequestId)row.append(taskLink(task.previousRequestId,'查看上次记录'));
   if(row.children.length)wrap.prepend(row);
-  const status = actionStatusNode();
   if (status) wrap.append(status);
   return wrap.children.length?wrap:null;
 }
