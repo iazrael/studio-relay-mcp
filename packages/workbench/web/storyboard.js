@@ -233,7 +233,7 @@ new MutationObserver(() => {
   syncToggleLabel(open);
   if (open) {
     releaseMedia($('media'));
-    $('media').textContent = '';
+    if (currentShot()) $('media').textContent = '';
     releaseMedia($('version-grid'));
   } else {
     restoreTimelineEntry();
@@ -1317,8 +1317,8 @@ function renderEmptyDetail() {
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
-  media.querySelectorAll('video, audio').forEach(unwatch);
-  $('version-grid').querySelectorAll('video').forEach(unwatch);
+  releaseMedia(media);
+  releaseMedia($('version-grid'));
   media.className = 'sb-media sb-media--missing';
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '当期没有可编辑的分镜镜头'));
   $('meta').replaceChildren();

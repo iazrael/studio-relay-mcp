@@ -982,6 +982,8 @@ test('重号分镜：只读展示，逐行独立点击详情与窄屏回焦正�
     assert.equal(await page.locator('.sb-badge--ok').count(), 0, '重号只读不显示已修改徽标');
     assert.equal(await page.locator('#f-narration').isDisabled(), true);
     assert.equal(await page.locator('#save').isDisabled(), true);
+    // 桌面默认打开时间轴；收起后才加载镜头播放器（单播放器约束）。
+    if (await page.locator('#timeline').isVisible()) await page.locator('.timeline-close').click();
     // 默认选第一行；两条重号行逐行独立点击，显示本行顺序与时间
     assert.equal(await page.locator('.sb-shot[aria-current="true"]').count(), 1);
     await page.locator('.sb-shot').nth(2).click();
