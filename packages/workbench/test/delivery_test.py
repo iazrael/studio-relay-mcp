@@ -27,7 +27,7 @@ class DeliveryTest(unittest.TestCase):
             (ws/'workspace.json').write_text(json.dumps(dict(schemaVersion=1, id=ws.name, name=ws.name,
                 defaults=dict(style=ws.name, exportPreset='enhanced'), watermarkConfig='profiles.json')))
             (ws/'profiles.json').write_text(json.dumps({ws.name:dict(name=ws.name, id='@ID')}))
-        env = dict(os.environ, STUDIO_WORKBENCH_PROJECTS_ROOT=str(science))
+        env = dict(os.environ, STUDIO_WORKBENCH_WORKSPACES_ROOT=str(self.root))
         def cli(script, *args, check=True):
             return subprocess.run([sys.executable, '-B', str(tool/script), *map(str, args)], env=env,
                 cwd=science, capture_output=True, text=True, check=check)

@@ -10,10 +10,10 @@ import {offlineMcp} from './mcp-fixture.mjs';
 
 test('工作区：同名项目的跨页隔离、切换和新建；离线书签绝不改投其他工作区',async t=>{
   const root=await mkdtemp(join(tmpdir(),'workbench-registry-ui-'));
-  const workspacesRoot=join(root,'themes'),projectsRoot=join(root,'old');await mkdir(workspacesRoot);await mkdir(projectsRoot);
+  const workspacesRoot=join(root,'themes');await mkdir(workspacesRoot);
   const old=process.env.STUDIO_WORKBENCH_WRITE;process.env.STUDIO_WORKBENCH_WRITE='1';
   let app;
-  try{app=createWorkbench({workspacesRoot,projectsRoot,port:0,host:'127.0.0.1',mcp:offlineMcp});}
+  try{app=createWorkbench({workspacesRoot,port:0,host:'127.0.0.1',mcp:offlineMcp});}
   finally{if(old===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=old;}
   let browser;
   t.after(async()=>{await browser?.close();await app?.close();await rm(root,{recursive:true,force:true});});

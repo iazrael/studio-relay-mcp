@@ -126,7 +126,7 @@ npm run test:integration                             # 双进程协议验收
 
 ## 视频工作区
 
-工作台进程的 `STUDIO_WORKBENCH_PROJECTS_ROOT` 指向既有科普区，`STUDIO_WORKBENCH_WORKSPACES_ROOT` 指向其他工作区的集合目录。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
+工作台默认从仓库根目录的 `workspaces`（可为指向外接盘集合目录的软链，且已排斥入库）发现所有工作区，也可用 `STUDIO_WORKBENCH_WORKSPACES_ROOT` 显式覆盖。完整配置、迁移命令和验收步骤见[工作区规范](规范/工作区.md#首次部署与科普区转换)。
 
 ## 本机工作台与 PM2
 

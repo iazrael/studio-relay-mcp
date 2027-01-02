@@ -20,8 +20,8 @@ const temp=realpathSync(mkdtempSync(join(tmpdir(),'workspaces-v1-qa-'))), eviden
 const mkdir=p=>mkdirSync(p,{recursive:true}), put=(p,v)=>{mkdir(dirname(p));writeFileSync(p,typeof v==='string'||Buffer.isBuffer(v)?v:JSON.stringify(v,null,2)+'\n');};
 [original,collection,join(studio,'outputs'),evidence].forEach(mkdir);
 const sha=b=>createHash('sha256').update(b).digest('hex'), read=p=>JSON.parse(readFileSync(p));
-const env={...process.env,STUDIO_WORKBENCH_PROJECTS_ROOT:original,STUDIO_WORKBENCH_WORKSPACES_ROOT:collection};
-process.env.STUDIO_WORKBENCH_WRITE='1';process.env.STUDIO_WORKBENCH_PROJECTS_ROOT=original;process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT=collection;
+const env={...process.env,STUDIO_WORKBENCH_WORKSPACES_ROOT:collection};
+process.env.STUDIO_WORKBENCH_WRITE='1';process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT=collection;
 const project='第01期-样片', projectApi='/api/projects/'+encodeURIComponent(project), shot='shot-new-00000000-0000-4000-8000-00000000000a', first=projectApi+'/shots/'+shot+'/first-frame';
 const red=png(190,35,45), blue=png(30,60,195);
 function png(r,g,b){const p=new PNG({width:144,height:256});for(let i=0;i<p.data.length;i+=4)p.data.set([r,g,b,255],i);return PNG.sync.write(p);}
@@ -33,7 +33,7 @@ const report={commit:exec('git',['-C',here,'rev-parse','HEAD'],{encoding:'utf8'}
 let service,browser,origin,legacyId,legacyReceipt,oldFilmFrames,oldRenderId,oldRenderSHA;
 const writeReport=()=>put(join(evidence,'report.json'),report);
 async function check(name,fn){try{const detail=await fn();report.checks.push({name,status:'PASS',detail});console.log('PASS',name);return true;}catch(e){report.checks.push({name,status:'FAIL',error:String(e.stack||e)});console.log('FAIL',name,String(e.message).slice(0,1250));return false;}finally{writeReport();}}
-async function start(which,roots){service=which({projectsRoot:roots,workspacesRoot:collection,host:'127.0.0.1',port:0,mcp});await service.start();origin='http://127.0.0.1:'+service.server.address().port;}
+async function start(which,roots){service=which(which===old?{projectsRoot:roots,host:'127.0.0.1',port:0,mcp}:{workspacesRoot:collection,host:'127.0.0.1',port:0,mcp});await service.start();origin='http://127.0.0.1:'+service.server.address().port;}
 async function stop(){if(service){await service.close();service=null;}}
 async function req(path,scope,body,method=body===undefined?'GET':'POST'){
  const url=new URL(path,origin);if(scope)url.searchParams.set('workspace',scope);

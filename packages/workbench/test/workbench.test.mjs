@@ -71,11 +71,11 @@ const rawRequest = (originPort, path, { method = 'GET', headers = {} } = {}) => 
 
 const assetsUrl = (origin, id) => `${origin}/api/projects/${encodeURIComponent(id)}/assets`;
 
-test('默认契约：127.0.0.1:6888，端口可用 STUDIO_WORKBENCH_PORT 覆盖，根指向 projects/ 与 web/', () => {
+test('默认契约：127.0.0.1:6888，端口可用 STUDIO_WORKBENCH_PORT 覆盖，根指向 workspaces/ 与 web/', () => {
   const workbench = createWorkbench({});
   assert.equal(workbench.host, '127.0.0.1');
   assert.equal(workbench.port, 6888);
-  assert.equal(workbench.root, join(PACKAGE_ROOT, '../..', 'projects'));
+  assert.equal(workbench.root, join(PACKAGE_ROOT, '../..', 'workspaces'));
   assert.equal(workbench.webDir, join(PACKAGE_ROOT, 'web'));
   const prev = process.env.STUDIO_WORKBENCH_PORT;
   try {
