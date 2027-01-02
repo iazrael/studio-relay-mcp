@@ -41,10 +41,13 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
     const ctx=await browser.newContext({viewport:{width:w,height:h},hasTouch:w<500});
     try{
       const page=await ctx.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>issues.push(e.message));
-      await page.goto(base+'/');await page.getByRole('button',{name:'选择工作区',exact:true}).click();
+      await page.goto(base+'/');await page.getByRole('heading',{name:'选择工作区',exact:true}).waitFor();
       if(evidence)await page.screenshot({path:join(evidence,'workspaces-'+w+'.png'),animations:'disabled'});
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await page.getByRole('button',{name:/科普短片/}).click();
+      await page.getByRole('button',{name:'切换工作区：科普短片'}).waitFor();
+      await page.goto(base+'/');await page.getByRole('button',{name:'切换工作区：科普短片'}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('workspace'),'science');
       await page.locator('#project-list').getByText(project,{exact:true}).click();
       const media=page.locator('.card__name',{hasText:'science.jpg'});await media.waitFor();
       const img=page.locator('#stage img').first();await img.waitFor();
@@ -52,6 +55,7 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
       // Incoming active page and a second tab can use identical ids independently.
       const other=await ctx.newPage();await other.goto(base+'/?workspace=nature&project='+encodeURIComponent(project));
       await other.locator('#stage').getByText('nature.jpg',{exact:true}).first().waitFor();
+      assert.equal(await other.evaluate(()=>localStorage.getItem('workbench:last-workspace')),'science');
       const button=page.locator('#storyboard-link');
       const [readiness]=await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/readiness')),button.click()]);
       assert.equal(new URL(readiness.url()).searchParams.get('workspace'),'science');
@@ -95,7 +99,7 @@ test('工作区：同名项目的跨页隔离、切换和新建；离线书签�
       assert.equal(await page.locator('#create-project').isVisible(),false);
       assert.equal(new URL(page.url()).searchParams.get('workspace'),'not-mounted');
       if(w===393){
-        await page.getByRole('button',{name:'选择工作区'}).click();await page.getByRole('button',{name:'新建工作区'}).click();
+        await page.getByRole('button',{name:'新建工作区'}).click();
         await page.getByLabel('工作区名称').fill('手作实验室');await page.getByLabel('目录标识').fill('craft');
         await page.getByText('新建视频的默认设置',{exact:true}).click();
         await page.getByLabel('制作风格').selectOption('tutorial');await page.getByLabel('导出规格').selectOption('enhanced');
