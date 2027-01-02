@@ -259,7 +259,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await expectPlaying(page);
   await waitForHead(page, 10.2, 11.5, 2.5, '连播应跨过第 10 秒');
   await expectPlaying(page);
-  await expectColor(page,'black');
+  await expectColor(page,'blue');
   assert.ok(await page.getByText('画面已结束，配音继续').first().isVisible(), '配音超出画面应有提示，不得误标正在播放');
 
   await waitForHead(page, 14.9, 15.01, 5.5, '连播应走到第 15 秒');
@@ -267,7 +267,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.equal(await headOf(page), 15);
   await page.waitForFunction(() => [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].every(m => m.paused), null, {timeout: 3000});
   const recorded=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
-  assert.ok(recorded.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&e.head>=10&&e.video?.frames>0),'黑场配音尾段仍为连续流，不能被误诊为丢帧');
+  assert.ok(recorded.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&e.head>=10&&e.video?.frames>0),'定格配音尾段仍为连续流，不能被误诊为丢帧');
   const ended = await headOf(page);
   await page.waitForTimeout(600);
   assert.equal(await headOf(page), ended, '片尾必须停住，不得循环或续走');

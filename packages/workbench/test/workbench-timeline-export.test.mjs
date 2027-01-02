@@ -248,7 +248,7 @@ test('5B 收尾：VideoKit 成片与浏览器连播的切点、字幕、声音�
 
   // ── 6 · 浏览器静音不落盘：导出物与工程一字不变 ──
   await page.waitForFunction(()=>document.querySelector('.timeline-play')?.textContent.includes('重播'),null,{timeout:10000});
-  await page.locator('.timeline-settings-toggle').click();
+  if(await page.locator('.timeline-settings-toggle').isVisible()&&await page.locator('.timeline-settings-toggle').getAttribute('aria-expanded')!=='true')await page.locator('.timeline-settings-toggle').click();
   await page.locator('[data-focus="mute-voice"]').click();
   await page.locator('[data-focus="mute-bgm"]').click();
   await page.locator('.timeline-ruler').press('Home');
