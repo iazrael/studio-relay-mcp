@@ -12,7 +12,7 @@ import {buildTimeline,validateTimelineEdits} from '../web/timeline-model.mjs';
 import {scanAssets} from './workbench-asset-index.mjs';
 import {timelineProjection} from './workbench-timeline.mjs';
 const exec=promisify(execFile);
-const kit=fileURLToPath(new URL('../tools/videokit.py',import.meta.url));
+export const kit=fileURLToPath(new URL('../tools/videokit.py',import.meta.url));
 const allowedImage=/^\.(png|jpe?g|webp)$/i;
 const LOCAL_FORMATS='mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,png_pipe,jpeg_pipe,webp_pipe,image2,mp3,wav,aac,flac,ogg';
 const allowedMedia=/^\.(png|jpe?g|webp|mp4|m4v|mov|webm|mkv|mp3|wav|m4a|aac|flac|ogg|opus)$/i;
@@ -25,7 +25,7 @@ const stage=async (onStage,name,signal)=>{checkAbort(signal);await onStage?.(nam
 async function dir(path){
   const st=await lstat(path);if(!st.isDirectory()||st.isSymbolicLink())fail('工程或导出目录无效');return path;
 }
-async function json(path, expected) {
+export async function json(path, expected) {
   let handle;try{handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);}
   catch(e){if(e.code==='ENOENT'){if(expected)fail('制作源文件已移除，请重读草稿');return {};}throw e;}
   try{const st=await handle.stat();if(!st.isFile()||st.size>32*1024*1024)fail('原稿不是可读的项目文件');const buf=await handle.readFile();
@@ -33,15 +33,15 @@ async function json(path, expected) {
     return JSON.parse(buf);}
   finally{await handle.close();}
 }
-async function media(base,name){
+export async function media(base,name){
   if(typeof name!=='string'||!name || /[\\:\x00-\x1f]/.test(name) || name.split('/').some(s=>!s||s==='.'||s==='..')||!allowedMedia.test(extname(name))) fail('不是有效的工程内素材');
   const path=join(base,name);
   try{if(await realpath(path)!==path || !(await lstat(path)).isFile())fail('素材缺失、越界或使用了符号链接：'+name);}
   catch(err){if(['ENOENT','ELOOP','ENOTDIR'].includes(err.code))fail('素材不存在或已被移动：'+name);throw err;}
 }
 
-const identity=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');
-async function freezeMedia(base,cache,src,expectedHash,expectedStamp,signal){
+export const identity=s=>[s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');
+export async function freezeMedia(base,cache,src,expectedHash,expectedStamp,signal){
   await media(base,src);
   const origin=join(base,src),dest=join(cache,src),h=await open(origin,constants.O_RDONLY|constants.O_NOFOLLOW);
   try{
@@ -167,7 +167,7 @@ export async function prepareRender(root,projectId,{revision,doc,sources:expecte
 
 // Abort the one owned process tree, not unrelated FFmpeg instances. On POSIX
 // the detached group also contains VideoKit's probe/validation children.
-function runKit(args,{signal,onStage}){
+export function runKit(args,{signal,onStage}){
   checkAbort(signal);
   return new Promise((resolve,reject)=>{
     const ownGroup=process.platform!=='win32',child=spawn('python3',args,{detached:ownGroup,stdio:['ignore','ignore','pipe'],env:{...process.env,STUDIO_RENDER_PHASES:'1'}});

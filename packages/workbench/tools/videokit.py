@@ -853,6 +853,82 @@ STYLES = {
 }
 
 
+def render_playback(file, out, asset_root):
+    """Ephemeral monitor proxy. Video/audio alone use the timeline frame clock;
+    subtitles remain an editable browser overlay. No export-only effects."""
+    p = json.loads(file.read_text(encoding='utf8'))
+    directory = asset_root.resolve(strict=True)
+    def asset(name):
+        path = (directory/name).resolve(strict=True)
+        require(path.is_relative_to(directory) and path.is_file(), '素材超出工程目录')
+        return path
+    width, height, fps = 360, 640, 24
+    frames = p['frames']
+    require(p['fps'] == fps and 1 <= frames <= 900*fps, '预览时长无效')
+    duration = frames/fps
+    cmd, filters, index = [FF, '-nostdin', '-v', 'error', '-n', '-filter_complex_threads', '2'], [], 0
+    for i, shot in enumerate(p['shots']):
+        count = shot['end'] - shot['start']
+        require(count > 0, '预览片段无可播放帧')
+        if shot.get('blank'):
+            filters.append(f'color=c=black:s={width}x{height}:r={fps}:d={count/fps},trim=end_frame={count}[v{i}]')
+            continue
+        src = asset(shot['source'])
+        info = probe(src)
+        cmd += local_input(src)
+        info_video = info['video']
+        if is_image(src):
+            require(info['width'] and info['height'], '图片无法解码')
+            prefix = f'[{index}:v]setpts=PTS-STARTPTS,fps={fps},tpad=stop_mode=clone:stop_duration={count/fps}'
+        else:
+            require(info_video and info_video > 0, '视频无法解码')
+            whole = shot['whole']
+            a = max(0, shot.get('source_in', 0))
+            b = min(info_video, shot.get('source_out', info_video))
+            require(a < b, '视频取段超界')
+            authored = any(k in shot for k in ('source_in','source_out','hold_end'))
+            rate = (b-a)/max(.2,whole-shot.get('hold_end',0)) if authored else 1
+            rate = rate if .25 <= rate <= 4 else 1
+            # Entire slice in a hold still displays the last decodable frame.
+            lo = min(a + shot['offset']*rate, max(a, b-.05))
+            hi = min(b, lo + count/fps*rate)
+            require(lo < hi, '预览取段无效')
+            prefix = (f'[{index}:v]trim=start={lo}:end={hi},settb=AVTB,setpts=(PTS-STARTPTS)/{rate},'
+                      f'fps={fps},tpad=stop_mode=clone:stop_duration={count/fps}')
+        filters.append(prefix + f',trim=end_frame={count},scale={width}:{height}:force_original_aspect_ratio=decrease:'
+                       f'force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]')
+        index += 1
+    filters.append(''.join(f'[v{i}]' for i in range(len(p['shots']))) + f'concat=n={len(p["shots"])}:v=1:a=0[out]')
+    filters.append(f'anullsrc=r=48000:cl=stereo,atrim=duration={duration}[silence]')
+    labels = '[silence]'
+    for i, clip in enumerate(p['audio']):
+        src = asset(clip['source'])
+        cmd += local_input(src)
+        length = clip['sourceOut']-clip['sourceIn']
+        chain = [f'[{index}:a:0]aresample=48000', 'asetpts=PTS-STARTPTS', 'aformat=channel_layouts=stereo',
+                 f'atrim=start_sample={round(clip["sourceIn"]*48000)}:end_sample={round(clip["sourceOut"]*48000)}',
+                 'asetpts=PTS-STARTPTS', f'volume={clip["gainDb"]}dB']
+        if clip['fadeIn']:
+            chain.append(f'afade=t=in:ss=0:ns={max(1,round(clip["fadeIn"]*48000))}')
+        if clip['fadeOut']:
+            chain.append(f'afade=t=out:ss={round((length-clip["fadeOut"])*48000)}:ns={max(1,round(clip["fadeOut"]*48000))}')
+        if clip['start']:
+            chain.append(f'adelay={round(clip["start"]*48000)}S:all=1')
+        filters.append(','.join(chain)+f'[a{i}]')
+        labels += f'[a{i}]'
+        index += 1
+    filters.append(labels+f'amix=inputs={labels.count("[")}:normalize=0,alimiter=limit=0.98:level=0:latency=1,atrim=end={duration},asetpts=PTS-STARTPTS[a]')
+    run(*cmd, '-filter_complex', ';'.join(filters), '-map', '[out]', '-map', '[a]', '-frames:v', str(frames),
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2', '-crf', '25', '-maxrate', '1200k',
+        '-bufsize', '2400k', '-g', str(fps*2), '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k',
+        '-fs', str(128*1024*1024), '-movflags', '+faststart', 'film.mp4', cwd=out)
+    info = probe(out/'film.mp4')
+    require(info['width']==width and info['height']==height and info['frames']==frames
+            and info['video'] and info['audio'] and abs(info['video']-info['audio'])<=.1
+            and abs(info['video']-duration)<=.1, '预览音视频时长或规格错误')
+    return info
+
+
 def moving_watermark(label, opacity, bottom, duration, seed):
     rng = random.Random(seed)
     margin = max(220, len(label)*27)
@@ -1085,10 +1161,10 @@ def empty_project(path, style=None):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest='command', required=True)
-    for name in ('init', 'align', 'probe', 'render', 'validate'):
+    for name in ('init', 'align', 'probe', 'render', 'validate', 'playback'):
         sub = commands.add_parser(name)
         sub.add_argument('path', type=Path)
-        if name in ('validate', 'render', 'align'):
+        if name in ('validate', 'render', 'align','playback'):
             sub.add_argument('output', type=Path)
         if name == 'probe':
             sub.add_argument('--target-seconds', type=float)
@@ -1098,6 +1174,8 @@ def main():
             sub.add_argument('--preset', choices=PRESETS)
             sub.add_argument('--asset-root', type=Path, help='只从此目录读取已保存快照中的相对素材路径')
             sub.add_argument('--interpolate', action='store_true')
+        if name == 'playback':
+            sub.add_argument('--asset-root', type=Path, required=True)
         if name == 'align':
             sub.add_argument('--words', type=Path, required=True)
             sub.add_argument('--voice', type=Path, required=True)
@@ -1135,6 +1213,7 @@ def main():
         args.output.mkdir(parents=True)
         try:
             info = (validate(args.path, args.output) if args.command == 'validate' else
+                    render_playback(args.path, args.output, args.asset_root) if args.command == 'playback' else
                     render(args.path, args.output, args.preset, args.interpolate, args.asset_root))
         except Exception:
             # An empty folder would only block the retry under the same name.

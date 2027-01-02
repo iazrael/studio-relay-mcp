@@ -630,6 +630,28 @@ async function checkMediaAndCaptions(root, projectId, storyboard, doc, prior=nul
   }
   return {video:Object.fromEntries(hashes),audio:audioHashes};
 }
+// Read-only ephemeral preview validation. Same source/ground/media rules as save,
+// without taking a write lock or changing the persisted draft.
+export async function playbackSnapshot(root, projectId, input) {
+  const state=await readState(root,projectId);
+  if(state.dirState!=='ok')fail(400,'制作目录不可用。');
+  if(input.sources!==null&&input.sources!==undefined)assertSameSources(validateSources(input.sources),state.sources,0);
+  if(input.mode==='original')return {doc:{projectId,shots:state.storyboard.shots.filter(s=>!s.draftAdded),warnings:state.storyboard.warnings},
+    sources:state.sources,candidateHashes:{},audioHashes:{}};
+  if(state.corrupt||state.draftUnsafe)fail(409,'草稿不可读取，请先核对。');
+  const base=state.draft,version=base?.version??0;
+  if(input.baseRevision!==version)fail(409,'草稿版本已变化，请重新读取。');
+  if(base)assertSameSources(base.sources,state.sources,version);
+  else assertSameSources(validateSources(input.sources),state.sources,0);
+  const doc=validateDoc(input.doc);
+  if(doc.projectId!==projectId)fail(400,'草稿项目不匹配。');
+  checkGroundShots(base?.doc.shots??state.storyboard.shots,doc,!!base);
+  if(base)try{assertTimelineLocks(base.doc,doc);}catch(e){fail(400,e.message);}
+  else if(doc.timeline?.authored)try{assertTimelineLocks(state.storyboard,doc);}catch(e){fail(400,e.message);}
+  const hashes=await checkMediaAndCaptions(root,projectId,state.storyboard,doc,base);
+  return {doc,sources:state.sources,candidateHashes:hashes.video,audioHashes:hashes.audio};
+}
+
 async function saveJob(store, rootReal, projectId, {baseRevision, sources, doc}) {
   const dirState = await checkDirWritable(rootReal, projectId);
   if (dirState === 'missing') fail(400, '该期没有制作目录，无法保存草稿。');

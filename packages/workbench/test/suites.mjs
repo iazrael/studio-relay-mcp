@@ -13,7 +13,7 @@ const suites={
  'workbench-timeline-mute','workbench-timeline-playback','workbench-timeline-recovery',
  'workbench-timeline-ui','workbench-ui',
 ],
- media:['workbench-first-frame','workbench-preview','workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'],
+ media:['workbench-timeline-preview-http','workbench-first-frame','workbench-preview','workbench-review-records','workbench-narration','workbench-render-jobs','workbench-render-edits','workbench-timeline-export'],
  native:['video'],
 };
 const files=new Map();
