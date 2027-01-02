@@ -98,6 +98,9 @@ test('连续流实际工作台：素材段、空档、暂停定位、静音换�
   await cancelled;
   await page.getByRole('button',{name:'重试',exact:true}).waitFor({timeout:10000});
   assert.equal(await page.locator('.timeline-preview--continuous video').count(),0);
+  assert.match(await page.locator('.timeline-note--alert').innerText(),/预览服务暂不可用/);
+  const failedTrace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  assert.ok(failedTrace.incidents.some(e=>e.type==='preview.error'&&e.error==='PREVIEW_UNAVAILABLE'));
   assert.deepEqual(unexpected,[]);
   assert.equal(await readFile(join(base,'project.json'),'utf8'),original);assert.equal(await readFile(join(base,'draft.json'),'utf8'),original);
   assert.deepEqual((await readdir(base)).sort(),['assets','draft.json','project.json']);

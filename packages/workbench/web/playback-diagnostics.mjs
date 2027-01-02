@@ -248,6 +248,7 @@ function diagnosticSummary(s) {
   const now=latest(events,e=>e.type==='timeline.wait.begin'||e.type==='timeline.wait.end');
   const pending=now?.type==='timeline.wait.begin'?(performance.now()-origin-now.ms):0;
   const err=latest(s.incidents,e=>!run||e.run===run.id);
+  const warning=latest(events,e=>e.type==='preview.warning');
   const label=err?.error??({play_failed:'浏览器拒播',buffer_timeout:'缓冲超时',audio_permission:'音频权限'}[err?.reason])??(err?.code!=null?'错误码 '+err.code:err?'媒体错误':'—');
   const clock=v=>Number.isFinite(v)?v.toFixed(2)+' s':'—';
   return [
@@ -264,6 +265,7 @@ function diagnosticSummary(s) {
     ['画面实际 / 期望',clock(frame?.current)+' / '+clock(frame?.expectedTime)],
     ['配音实际 / 期望',backend?.backend==='unified-mp4'?'单流，不单测':clock(track?.current)+' / '+clock(track?.expectedTime)],
     ['最近异常',label],
+    ['素材降级',warning?.warning??'—'],
     ['版本',s.build??'未提供'],
     ['日志格式','v'+s.schema],
     ['本轮切镜',run?String(Math.max(0,events.filter(e=>e.type==='timeline.segment'&&e.shot>0).length-1)):'—'],

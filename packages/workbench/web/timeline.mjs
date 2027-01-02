@@ -1084,7 +1084,25 @@ function createPlayer({onBlocked} = {}) {
 function createContinuousPlayer({preview,onBlocked}){
   const still=createPlayer({onBlocked});
   const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
-  const codes=new Set(['PREVIEW_INVALID','PREVIEW_CONFLICT','PREVIEW_BUSY','PREVIEW_UNAVAILABLE','PREVIEW_FAILED','PREVIEW_CANCELLED','PREVIEW_MISSING']);
+  const messages={
+    PREVIEW_INVALID:'当前预览数据无效，请检查素材和剪辑设置',
+    PREVIEW_CONFLICT:'工程来源已变更，请重读页面再试',
+    PREVIEW_BUSY:'预览队列繁忙，请稍后重试',
+    PREVIEW_UNAVAILABLE:'连续预览服务暂不可用，请稍后重试',
+    PREVIEW_FAILED:'连续预览准备失败，请点击重试',
+    PREVIEW_CANCELLED:'连续预览已取消，可重新播放',
+    PREVIEW_MISSING:'连续预览已失效，请点击重试',
+    PREVIEW_LIMIT:'连续预览超出当前处理限制，请缩短片段或检查素材',
+    PREVIEW_TIMEOUT:'连续预览准备超时，请点击重试',
+  };
+  const warnings={
+    'missing-picture':'部分画面缺失','missing-voice':'部分配音缺失','missing-bgm':'部分配乐缺失','missing-sfx':'部分音效缺失',
+    'decode-picture':'部分画面无法解码','decode-voice':'部分配音无法解码','decode-bgm':'部分配乐无法解码','decode-sfx':'部分音效无法解码',
+  };
+  function readyNote(job,cached=false){
+    diag.note('preview.ready',{durationMs:cached?0:job.prepareMs,cached,warnings:job.warnings??[]});
+    for(const code of job.warnings??[])diag.note('preview.warning',{warning:code});
+  }
   let state=null,view=null,modelSeen=null,modeSeen=null,assetsSeen=null,key='',body=null,muteSeen='',desired=false,lastArgs=null;
   let delay=0,observer=null,captionKey='',pendingSeek=null,seekTimer=0,loadTimer=0,waitingAt=null,playPending=false,attempted=false,freshStart=false,selectedSegment=-2,requestSeq=0;
   function waitEnd(reason){
@@ -1110,12 +1128,12 @@ function createContinuousPlayer({preview,onBlocked}){
     const old=state;state=null;
     if(old?.controller){old.controller.abort();cancelRemote(old);}
   }
-  function fail(code,notice='连续预览准备失败，请点击重试'){
-    const safeCode=codes.has(code)?code:'PREVIEW_FAILED';
+  function fail(code,notice){
+    const safeCode=Object.hasOwn(messages,code)?code:'PREVIEW_FAILED';
     if(state)state.status='failed';
     diag.note('preview.error',{error:safeCode});waitEnd('blocked');
     desired=false;view?.video?.pause();
-    onBlocked(notice);
+    onBlocked(notice??messages[safeCode]);
   }
   function reset(){
     requestSeq++;stopPreparation();disposeView();still.reset();key='';body=null;modelSeen=null;assetsSeen=null;desired=false;
@@ -1125,7 +1143,7 @@ function createContinuousPlayer({preview,onBlocked}){
     desired=true;selectedSegment=-2;attempted=false;freshStart=true;
     if(state?.status==='failed'){stopPreparation();disposeView();}
     diag.note('preview.backend',{backend:'unified-mp4'});
-    if(state?.status==='ready')diag.note('preview.ready',{durationMs:0,cached:true});
+    if(state?.status==='ready')readyNote(state,true);
   }
   function setMuted(){
     // The old mix must become silent immediately, never wait for the next job.
@@ -1159,7 +1177,7 @@ function createContinuousPlayer({preview,onBlocked}){
       else{delete view.caption.dataset.authored;view.caption.style.removeProperty('color');}alignCaption();}
     const loading=playing&&(preparing||view.video?.readyState<HTMLMediaElement.HAVE_FUTURE_DATA);
     view.root.classList.toggle('timeline-preview--loading',Boolean(loading));
-    const notice=state?.warnings?.map(w=>({'missing-picture':'部分画面缺失','missing-voice':'部分配音缺失','missing-bgm':'部分配乐缺失','missing-sfx':'部分音效缺失'}[w])).join('；');
+    const notice=state?.warnings?.map(w=>warnings[w]).join('；');
     const note=preparing?(state?.status==='queued'?'连续预览排队中…':'正在准备连续音视频…'):loading?'加载中…':!seg&&!beyond?'此处无画面':notice??'';
     if(view.note.textContent!==note){view.note.textContent=note;view.note.hidden=!note;}
   }
@@ -1227,13 +1245,14 @@ function createContinuousPlayer({preview,onBlocked}){
         job.id=r.id;job.status=r.status;job.serverStatus=r.status;
         if(r.status==='ready'){
           if(!validMediaUrl(r.mediaUrl))throw Error('PREVIEW_INVALID');
-          job.mediaUrl=r.mediaUrl;job.duration=r.duration;job.warnings=Array.isArray(r.warnings)?r.warnings.filter(w=>['missing-picture','missing-voice','missing-bgm','missing-sfx'].includes(w)):[];
+          job.mediaUrl=r.mediaUrl;job.duration=r.duration;job.warnings=Array.isArray(r.warnings)?r.warnings.filter(w=>Object.hasOwn(warnings,w)):[];
           job.prepareMs=Math.round(performance.now()-job.started);
-          if(desired){diag.note('preview.ready',{durationMs:job.prepareMs,cached:false});attach();}
+          if(desired){readyNote(job);attach();}
           return;
         }
         if(['failed','cancelled'].includes(r.status))throw Error(r.error?.code??'PREVIEW_FAILED');
-        if(!['queued','running'].includes(r.status)||performance.now()-start>180000)throw Error('PREVIEW_FAILED');
+        if(!['queued','running'].includes(r.status))throw Error('PREVIEW_FAILED');
+        if(performance.now()-start>180000)throw Error('PREVIEW_TIMEOUT');
         // abortable request loop; no more than one status request in flight.
         await new Promise(resolve=>{const id=setTimeout(done,500);function done(){clearTimeout(id);job.controller.signal.removeEventListener('abort',done);resolve();}job.controller.signal.addEventListener('abort',done,{once:true});});
         if(!live())return;r=await preview.status(job.id,job.controller.signal);
