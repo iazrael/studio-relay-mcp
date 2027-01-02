@@ -9,3 +9,6 @@
 .generation-record code{overflow-wrap:anywhere;}
 .generation-body .generation-confirm{display:flex;align-items:center;gap:6px;}
 @media(max-width:767px){#shot-generation summary,#shot-generation .btn{min-height:44px;}}
+
+.generation-head .btn,.generation-record .btn{min-height:44px;text-decoration:none}
+.generation-head{flex-wrap:wrap}

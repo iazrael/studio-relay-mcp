@@ -943,3 +943,8 @@ body.sb-page .topbar__note { margin-left: auto; }
 .first-frame-switch{color:var(--accent);justify-self:end;background:transparent;border-color:transparent;min-height:44px}
 .first-frame-record-head .btn{font-size:12px;padding-inline:6px;white-space:nowrap;min-height:44px}
 .first-frame-request summary{min-height:44px}
+
+@media(max-width:767px){
+ #compact-progress.btn--primary:not([data-critical=true]){background-color:var(--accent);color:var(--accent-ink)}
+ .sb-list:has(#compact-progress.btn--primary:not([hidden])) #plan-shots:not([hidden]){background-color:var(--surface);color:var(--accent);border-color:var(--line-strong)}
+}

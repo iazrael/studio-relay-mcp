@@ -116,7 +116,7 @@ export function openPlanning({append,canEdit}){
 
 // Binding uses a current project's actual indexed assets. Rechecked by the
 // caller at commit; the dialog can never accept an arbitrary filesystem path.
-export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFrame,onClose}){
+export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFrame,onClose,initialGeneration=false}){
   const {d,body,footer,header,close}=modal('bind-source-dialog',shot.source?'更换画面':'绑定画面');
   const status=element('p','planning-status');status.setAttribute('role','status');
   const picker=element('select');picker.id='bind-source-select';const label=element('label','planning-field');label.append(element('span','','镜头素材'),picker);
@@ -207,4 +207,5 @@ export function openSourceBinding({shot,assets,bind,importMedia,canEdit,firstFra
   d.addEventListener('cancel',e=>{if(!mayClose())e.preventDefault();});
   d.addEventListener('close',()=>{release();framePanel?.dispose();onClose?.();},{once:true});
   footer.append(status,commit);fill(initial);d.showModal();
+  if(initialGeneration&&framePanel)header.querySelector('.first-frame-toggle')?.click();
 }

@@ -42,6 +42,7 @@ function unavailable(text){
   message(text);
   $('.ai-layout').dataset.unavailable='';
   $('#ai-composer').hidden=true;$('#ai-demo-note').hidden=true;$('#ai-scenarios').hidden=true;
+  const next=$('#ai-return-project');next.hidden=false;next.textContent=project?'继续制作分镜':'选择项目';next.href=workspaceUrl(project?'/storyboard.html?project='+encodeURIComponent(project):'/');
   for(const id of ['intent','combination','prepare','send','refresh']) $('#'+id).disabled=true;
 }
 function quotaPaused(){return caps?.reason==='paused_quota'||(caps?.combinations?.length>0&&['limited','exhausted','conflict'].includes(caps.quotaState));}
@@ -52,7 +53,7 @@ async function init() {
     if(!caps.enabled){
       unavailable(quotaPaused()?'额度暂停，禁止继续派发。':'模拟服务未启用。可返回素材库继续制作。');return;
     }
-    delete $('.ai-layout').dataset.unavailable;
+    delete $('.ai-layout').dataset.unavailable;$('#ai-return-project').hidden=true;
     $('#ai-composer').hidden=false;$('#ai-demo-note').hidden=false;$('#ai-scenarios').hidden=false;
     for(const id of ['intent','combination','prepare','refresh']) $('#'+id).disabled=false;
     message('等待准备请求');

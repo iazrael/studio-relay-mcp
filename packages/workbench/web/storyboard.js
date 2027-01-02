@@ -176,7 +176,15 @@ if (MODE === 'sim') {
       list:async()=>{const out=await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders`);return out;},
       get:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}`),
       cancel:id=>api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/renders/${encodeURIComponent(id)}/cancel`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true})})
-    },select: async key => { await selectShot(key); return state.selectedKey === key; }});
+    },select: async key => { await selectShot(key); return state.selectedKey === key; },
+    onResolveUnbound:async key=>{
+      if(state.saving)return;
+      await selectShot(key);
+      if(state.selectedKey!==key)return;
+      timeline.close();
+      if(canBind(currentShot()))startBinding(currentShot());
+      else announce('该镜头当前不能修改，请检查锁定或草稿状态。',true);
+    }});
 
   } catch (err) {
     console.error('时间轴模块加载失败：', err);
@@ -492,6 +500,17 @@ function hideLoadError() {
   document.querySelector('.sb-statusbar').hidden = false;
 }
 
+// Exact-shot deep links from project progress and the task center. Navigation
+// cannot call generation/collection; it only reveals the relevant controls.
+let initialIntentConsumed=false;
+function revealShotPanel(panel){
+  panel.open=true;
+  requestAnimationFrame(()=>{
+    // Scrolling the document itself would hide the fixed mobile return/toolbar.
+    const scroll=document.querySelector(phoneMedia.matches||matchMedia('(max-width:999px)').matches?'.sb-workspace':'.sb-detail__scroll');
+    if(scroll&&panel.isConnected&&panel.open)scroll.scrollTop+=panel.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
+  });
+}
 async function initReal() {
   // Both the loading header and the error state must return to this project,
   // even when the draft response is slow or unavailable.
@@ -512,14 +531,38 @@ async function initReal() {
   try { applyDraftResponse(body); }
   catch (err) { return showLoadError('分镜载入失败', `${err.message}`); }
   applyModeChrome();
+  const firstVisit=!initialIntentConsumed;
+  const requestedShot=firstVisit?new URLSearchParams(location.search).get('shot'):null;
+  const intent=firstVisit?location.hash:'';
+  const matches=requestedShot?state.session.doc.shots.map((shot,index)=>({shot,index})).filter(x=>x.shot.id===requestedShot):[];
+  const exact=matches.length===1?matches[0]:null;
+  if(exact){
+    state.selectedKey=rowKeyOf(exact.shot,exact.index);
+    if(phoneMedia.matches)document.body.dataset.view='detail';
+  }else if(requestedShot)document.body.dataset.view='list';
+  initialIntentConsumed=true;
   renderAll();
   announce(state.disk.doc
     ? `已载入落盘版本 ${state.disk.revision}。`
     : state.disk.revision === 0 ? '已载入首存基线（尚无草稿）。' : '已载入（草稿暂不可用，只读展示）。');
   $('timeline-open').hidden = !timeline.close;
-  if (!$('timeline-open').hidden && (location.hash === '#timeline' || matchMedia('(min-width: 1000px) and (min-height: 700px)').matches)) timeline.open(false);
+  if(requestedShot&&!exact)announce('关联镜头不在当前草稿中，已返回分镜列表。',true);
+  const focusedIntent=['#plan','#prepare','#first-frame','#generation','#review'].includes(intent)||Boolean(requestedShot);
+  if (!$('timeline-open').hidden && (location.hash === '#timeline' || (!focusedIntent&&matchMedia('(min-width: 1000px) and (min-height: 700px)').matches))) timeline.open(false);
   const ticket = resetTimelineData();
-  void loadAssets(ticket);
+  const assetsLoading=loadAssets(ticket);
+  if(firstVisit&&intent==='#plan'&&!requestedShot&&canPlan())$('plan-shots').click();
+  else if(exact&&['#prepare','#first-frame'].includes(intent)){
+    const key=state.selectedKey;
+    void assetsLoading.then(()=>{
+      if(ticket!==timelineDataEpoch||key!==state.selectedKey||document.querySelector('dialog[open]')||timelineOpen()||formDirty()||(phoneMedia.matches&&document.body.dataset.view!=='detail'))return;
+      if(canBind(currentShot()))startBinding(currentShot(),{openGeneration:intent==='#first-frame'});
+      else announce('当前镜头不可绑定画面，请核对镜头锁定或草稿状态。',true);
+    });
+  }else if(exact&&['#generation','#review'].includes(intent)){
+    const panel=intent==='#review'?$('shot-review').querySelector('details.sb-review'):$('shot-generation');
+    if(panel&&!panel.hidden)revealShotPanel(panel);
+  }
   void loadTimeline(ticket);
   if (LIVE_AI || AI_DEMO) void initAi();
 }
@@ -1396,13 +1439,13 @@ $('plan-shots').onclick=()=>{
     }catch(e){handleCommandError(e);throw e;}
   }});
 };
-function startBinding(shot){
+function startBinding(shot,{openGeneration=false}={}){
   if(!canBind(shot))return;
   const revision=state.session.revision,key=state.selectedKey;
   const fresh=()=>canBind(currentShot())&&state.selectedKey===key&&state.session.revision===revision;
   const generationReady=()=>fresh()&&canExportNow()&&state.disk.doc?.shots.some(s=>s.id===shot.id&&s.draftAdded&&!s.locked&&!s.adoptedCandidate);
   const generationReason=()=>!fresh()?'当前镜头已变化，请重新打开。':'先保存当前草稿，再核对首帧生成。';
-  openSourceBinding({shot,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
+  openSourceBinding({shot,initialGeneration:openGeneration,assets:()=>[...state.assets.values()].filter(isShotSource),canEdit:fresh,
     firstFrame:{projectId:PROJECT_ID,revision:state.disk.revision,savedShot:state.disk.doc?.shots.find(s=>s.id===shot.id)??shot,
       api,canGenerate:generationReady,reason:generationReason,reloadAssets:()=>loadAssets(timelineDataEpoch)},
     onClose:()=>requestAnimationFrame(()=>{if(state.selectedKey===key&&!document.querySelector('dialog[open]'))$('bind-source')?.focus({preventScroll:true});}),
@@ -1501,7 +1544,10 @@ function shotBadges(shot) {
   const hint = sourceHint(shot);
   if (hint) badges.push([shot.draftAdded?'warn':'danger', '#i-alert', hint]);
   if (shot.adoptedCandidate) badges.push(['ok','#i-check', '已采用']);
-  if (!candidateIdsFor(shot).length && !(shot.draftAdded&&!shot.source)) badges.push(['neutral', '#i-image-off', '无候选']);
+  if (!candidateIdsFor(shot).length && !(shot.draftAdded&&!shot.source)){
+    if(shot.draftAdded&&shot.source&&!hint&&state.assetsReady&&assetOf(shot))badges.push(['ok','#i-check','画面已绑定']);
+    else badges.push(['neutral', '#i-image-off', '无候选']);
+  }
   if (shot.locked) badges.push(['info', '#i-lock', '已锁定']);
   if (isModified(shot)) badges.push(['ok', '#i-check', '已修改']);
   return badges;
@@ -1709,10 +1755,19 @@ function reviewContext(){
 }
 function refreshProductionPanels(){
   if(MODE!=='real'||!state.session)return;
-  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,fetchImpl:workspaceFetch,compactButton:$('compact-progress'),onOpen:openProgress,onSelectShot:shotId=>{
+  readiness??=createStoryboardReadiness({root:$('production-readiness'),projectId:PROJECT_ID,fetchImpl:workspaceFetch,compactButton:$('compact-progress'),onOpen:openProgress,onEdit:()=>{if(!timelineOpen())$('timeline-open').click();},onSelectShot:async (shotId,nextState)=>{
     if(progressDialog.open)progressDialog.close();
     const index=state.session.doc.shots.findIndex(s=>s.id===shotId);
-    if(index>=0)return selectShot(rowKeyOf(state.session.doc.shots[index],index));
+    if(index<0)return;
+    const key=rowKeyOf(state.session.doc.shots[index],index);
+    await selectShot(key);
+    if(state.selectedKey!==key)return;
+    if(nextState==='prepare'&&canBind(currentShot()))startBinding(currentShot());
+    else if(['generate','pending','reconcile','review'].includes(nextState)){
+      if(timelineOpen())timeline.close();
+      const panel=nextState==='review'?$('shot-review').querySelector('details.sb-review'):$('shot-generation');
+      if(panel&&!panel.hidden)revealShotPanel(panel);
+    }
   }});
   if(state.disk.revision===null||!(state.disk.doc?.shots??state.originalDoc?.shots??[]).length)readiness.clear();
   else void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()||state.saving});
@@ -1722,17 +1777,22 @@ function refreshProductionPanels(){
   review.update(reviewContext());
 }
 
+function generationContext(){
+  const shot=currentShot();
+  return shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked,
+    canPrepare:canBind(shot)&&!shot.source&&!shot.adoptedCandidate,
+    canSave:!readOnlyNow()&&!state.saving&&!state.lastConflict&&(needPersist()||formDirty()||state.disk.revision===0)}:null;
+}
 function updateShotGeneration(){
   if(MODE!=='real')return;
-  generation??=createShotGeneration($('shot-generation'),{projectId:PROJECT_ID,api,getContext:()=>{
-    const shot=currentShot();return shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null;
-  },onCandidate:candidate=>{
+  generation??=createShotGeneration($('shot-generation'),{projectId:PROJECT_ID,api,getContext:generationContext,onPrepare:()=>{if(generationContext()?.canPrepare)startBinding(currentShot());},
+    onSave:()=>{if(generationContext()?.canSave)$('save').click();},onCandidate:candidate=>{
     state.candidates=[...state.candidates.filter(c=>c.id!==candidate.id),candidate];
     void loadAssets(timelineDataEpoch);renderList();if(currentShot())renderVersions(currentShot());
     if(review)void review.refresh();
     if(readiness)void readiness.refresh({revision:state.disk.revision,dirty:needPersist()||formDirty()},{force:true});
   }});
-  const shot=currentShot();generation.update(shot?{shotId:shot.id,revision:state.disk.revision,canWrite:canExportNow()&&!shot.locked}:null);
+  generation.update(generationContext());
 }
 function updateFormState() {
   const stale = state.session.revision !== state.formRevision;

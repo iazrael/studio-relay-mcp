@@ -9,7 +9,7 @@ const matches=(shot,key)=>groups[key]?.states.includes(shot.state);
 const renderNames={none:'未生成',current:'当前版本',historical:'历史记录',in_progress:'进行中',unknown:'待核对'};
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!=null)node.textContent=text;return node;};
 
-export function createStoryboardReadiness({root,projectId,onSelectShot,compactButton,onOpen=()=>{},fetchImpl=fetch}){
+export function createStoryboardReadiness({root,projectId,onSelectShot,compactButton,onOpen=()=>{},onEdit=null,fetchImpl=fetch}){
   let disposed=false,token=0,model=null,selected=null,last={revision:null,dirty:false},inflight=null;
   const endpoint='/api/projects/'+encodeURIComponent(projectId)+'/readiness';
   const refreshButton=el('button','readiness-refresh','↻');
@@ -22,10 +22,12 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,compactBu
     const state=order.find(k=>model?.shots?.some(s=>s.state===k));
     const matching=model?.shots?.filter(s=>s.state===state)??[];
     const target=matching[0];
-    const text=message||model?.conflict?'进度待核对':state?names[state]+' '+matching.length:model?'已采用 '+(model.counts.adopted??0):'制作进度';
+    const canEdit=!message&&!last.dirty&&!model?.conflict&&!!model?.shots?.length&&!state&&model?.render?.state==='ready'&&!!onEdit;
+    const text=message||model?.conflict?'进度待核对':state?names[state]+' '+matching.length:canEdit?'进入剪辑':model?'已采用 '+(model.counts.adopted??0):'制作进度';
     compactButton.textContent=text;
     compactButton.dataset.critical=String(state==='reconcile'||state==='unknown'||!!model?.conflict);
-    compactButton.onclick=()=>!message&&!last.dirty&&!model?.conflict&&target?.shotId?onSelectShot(target.shotId):onOpen();
+    compactButton.classList.toggle('btn--primary',canEdit);
+    compactButton.onclick=()=>canEdit?onEdit():!message&&!last.dirty&&!model?.conflict&&target?.shotId?onSelectShot(target.shotId,target.state):onOpen();
   }
   function show(message=null){
     if(disposed)return;
@@ -62,7 +64,7 @@ export function createStoryboardReadiness({root,projectId,onSelectShot,compactBu
         button.type='button';
         const note=shot.issues?.[0]?.label; if(note)button.append(el('span','readiness-shot-status',shot.state==='review'?note:names[shot.state]));
         if(note)button.title=note;
-        button.addEventListener('click',()=>onSelectShot(shot.shotId));
+        button.addEventListener('click',()=>onSelectShot(shot.shotId,shot.state));
         list.append(button);
       }
       root.append(list);
