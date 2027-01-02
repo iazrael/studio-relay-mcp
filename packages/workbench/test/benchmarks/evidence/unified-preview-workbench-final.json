@@ -1,0 +1,68 @@
+{
+  "commit": "6ceccc31afeb38f298f4dd8b81f7e3c95cd69754",
+  "duration": 36,
+  "rows": [
+    {
+      "label": "cold",
+      "status": 202,
+      "initial": "running",
+      "postMs": 79,
+      "readyMs": 1633,
+      "completeReadMs": 1639,
+      "bytes": 2614624,
+      "duration": 36,
+      "stages": [
+        {
+          "stage": "running",
+          "ms": 79
+        },
+        {
+          "stage": "rendering",
+          "ms": 113
+        }
+      ]
+    },
+    {
+      "label": "warm",
+      "status": 200,
+      "initial": "ready",
+      "postMs": 87,
+      "readyMs": 87,
+      "completeReadMs": 93,
+      "bytes": 2614624,
+      "duration": 36,
+      "stages": []
+    },
+    {
+      "label": "mute change",
+      "status": 202,
+      "initial": "running",
+      "postMs": 80,
+      "readyMs": 1422,
+      "completeReadMs": 1427,
+      "bytes": 2563503,
+      "duration": 36,
+      "stages": [
+        {
+          "stage": "running",
+          "ms": 80
+        },
+        {
+          "stage": "rendering",
+          "ms": 112
+        }
+      ]
+    },
+    {
+      "label": "warm original",
+      "status": 200,
+      "initial": "ready",
+      "postMs": 73,
+      "readyMs": 73,
+      "completeReadMs": 77,
+      "bytes": 2614624,
+      "duration": 36,
+      "stages": []
+    }
+  ]
+}
