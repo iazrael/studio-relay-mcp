@@ -5,8 +5,16 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {projectWrite} from './playback-test-fixture.mjs';
+import {PNG} from 'pngjs';
+import {execFileSync} from 'node:child_process';
 
-const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64');
+const solid = (r,g,b) => {
+  const image = new PNG({width:64,height:64});
+  for(let i=0;i<image.data.length;i+=4)image.data.set([r,g,b,255],i);
+  return PNG.sync.write(image);
+};
+const PNG_A=solid(240,16,16), PNG_C=solid(16,16,240);
 
 // 8000Hz 8bit 单声道静音 WAV，时长恰好 = seconds 秒（与 workbench-timeline-ui 同款手工封装）。
 function wav(seconds) {
@@ -27,40 +35,10 @@ function wav(seconds) {
   return audio;
 }
 
-// 视频素材不用外部文件：用浏览器 canvas + MediaRecorder 现场录一段 3 秒 webm。
-async function makeWebm(browser) {
-  const page = await browser.newPage();
-  try {
-    return await page.evaluate(async () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 64;
-      canvas.height = 64;
-      document.body.append(canvas);
-      const ctx = canvas.getContext('2d');
-      const recorder = new MediaRecorder(canvas.captureStream(12), {mimeType: 'video/webm'});
-      const chunks = [];
-      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      const stopped = new Promise(resolve => { recorder.onstop = resolve; });
-      recorder.start(100);
-      const begin = performance.now();
-      while (performance.now() - begin < 3000) {
-        ctx.fillStyle = `hsl(${Math.floor((performance.now() - begin) / 8) % 360} 80% 55%)`;
-        ctx.fillRect(0, 0, 64, 64);
-        await new Promise(requestAnimationFrame);
-      }
-      recorder.stop();
-      await stopped;
-      canvas.remove();
-      const bytes = new Uint8Array(await new Blob(chunks, {type: 'video/webm'}).arrayBuffer());
-      let binary = '';
-      for (const byte of bytes) binary += String.fromCharCode(byte);
-      return btoa(binary);
-    });
-  } finally {
-    await page.close();
-  }
+// Native fixture has a real finite duration and decodable video frames.
+function writeWebm(file) {
+  execFileSync(process.env.FFMPEG??'ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=64x64:rate=24:duration=3','-an','-c:v','libvpx-vp9','-pix_fmt','yuv420p',file]);
 }
-
 async function showTimeline(page) {
   if (await page.locator('#timeline').isHidden()) await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();
@@ -79,7 +57,7 @@ async function waitForHead(page, min, max, within, label = '播放头') {
       if (!match) return false;
       const head = Number(match[1]) * 60 + Number(match[2]) + Number(match[3]) / 10;
       return head >= lo && head < hi;
-    }, [min, max], {timeout: Math.round(within * 1000) + 6000, polling: 120});
+    }, [min, max], {timeout: Math.round(within * 1000) + 20000, polling: 120});
   } catch {
     throw new Error(`${label}未在 ${within} 秒内进入 [${min}, ${max})，当前时间码解析为 ${await headOf(page)}`);
   }
@@ -97,37 +75,25 @@ async function waitForHeadApprox(page, target, tolerance, timeoutMs) {
 const previewLabel = page => page.evaluate(() => document.querySelector('.timeline-preview-label')?.textContent ?? '');
 const previewText = page => page.evaluate(() => document.querySelector('.timeline-preview')?.textContent ?? '');
 
-// 受管媒体状态：连播音视频 必须挂在文档内且 src 含素材编号（/media/<id>）才能被核对。
-const mediaStates = (page, keys) => page.evaluate(ids => {
-  const found = {};
-  for (const media of document.querySelectorAll('.timeline-preview audio,.timeline-preview video')) {
-    const id = ids.find(key => typeof media.src === 'string' && media.src.includes(key));
-    if (!id) continue;
-    (found[id] ??= []).push({paused: media.paused, muted: media.muted, time: media.currentTime});
-  }
-  return found;
-}, keys);
-
-async function expectPlaying(page, key, label) {
-  try {
-    await page.waitForFunction(([id]) => {
-      const list = [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].filter(m => typeof m.src === 'string' && m.src.includes(id));
-      return list.length > 0 && list.some(m => !m.paused);
-    }, [key], {timeout: 3000, polling: 150});
-  } catch {
-    throw new Error(`${label}：找不到正在播放的受管媒体（src 含 ${key}）。连播音视频 须挂在文档内并真实发声。`);
-  }
-}
-
-async function expectPaused(page, key, label) {
-  try {
-    await page.waitForFunction(([id]) => {
-      const list = [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].filter(m => typeof m.src === 'string' && m.src.includes(id));
-      return list.length === 0 || list.every(m => m.paused);
-    }, [key], {timeout: 2500, polling: 150});
-  } catch {
-    throw new Error(`${label}：媒体应停止发声（src 含 ${key}）。`);
-  }
+// Continuous playback is one native player. Check actual media clock and
+// decoded frames; paused scrub may use a separate still-picture preview.
+const clockState = page => page.locator('.timeline-preview video').evaluate(v=>({paused:v.paused,muted:v.muted,time:v.currentTime}));
+const expectPlaying = async page => {
+  await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video');return v&&v.videoWidth>0&&!v.paused;});
+  assert.equal(await page.locator('.timeline-preview video').count(),1);
+  assert.equal(await page.locator('.timeline-preview audio').count(),0);
+};
+const expectPaused = page=>page.waitForFunction(()=>[...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].every(v=>v.paused));
+async function expectColor(page,color){
+  await page.waitForFunction(color=>{
+    const v=document.querySelector('.timeline-preview video,.timeline-preview img');
+    if(!v||!(v.videoWidth||v.naturalWidth)||v.seeking)return false;
+    try{const c=document.createElement('canvas');c.width=c.height=1;
+      const ctx=c.getContext('2d');const w=v.videoWidth||v.naturalWidth,h=v.videoHeight||v.naturalHeight;ctx.drawImage(v,w/2,h/2,1,1,0,0,1,1);
+      const [r,g,b]=ctx.getImageData(0,0,1,1).data;
+      return color==='red'?r>60&&r>g*2&&r>b*2:color==='blue'?b>60&&b>g*2&&b>r*2:r+g+b<30;
+    }catch{return false;}
+  },color,{timeout:5000});
 }
 
 // 按钮回到「播放」（非暂停、非重播）即视为已暂停。
@@ -193,8 +159,8 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   };
   await writeFile(join(dir, 'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir, 'project.json'), JSON.stringify(project));
-  await writeFile(join(dir, 'assets', 'a.png'), PNG_1PX);
-  await writeFile(join(dir, 'assets', 'c.png'), PNG_1PX);
+  await writeFile(join(dir, 'assets', 'a.png'), PNG_A);
+  await writeFile(join(dir, 'assets', 'c.png'), PNG_C);
   await writeFile(join(dir, 'assets', 'voice.wav'), wav(15));
   await writeFile(join(dir, 'assets', 'bgm.wav'), wav(12));
 
@@ -211,14 +177,14 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   const origin = `http://127.0.0.1:${wb.server.address().port}`;
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  await writeFile(join(dir, 'assets', 'b.webm'), Buffer.from(await makeWebm(browser), 'base64'));
+  writeWebm(join(dir, 'assets', 'b.webm'));
   const fileNames = ['draft.json', 'project.json', 'assets/a.png', 'assets/b.webm', 'assets/c.png', 'assets/voice.wav', 'assets/bgm.wav'];
   const snapshots = new Map();
   for (const name of fileNames) snapshots.set(name, await readFile(join(dir, name)));
 
   // 素材编号 = 「期数/制作/assets/文件」的 base64url，媒体 URL = /media/<编号>。
   const assetId = name => Buffer.from(`${issue}/制作/assets/${name}`, 'utf8').toString('base64url');
-  const [imgA, vidB, imgC, voiceId, bgmId] = ['a.png', 'b.webm', 'c.png', 'voice.wav', 'bgm.wav'].map(assetId);
+
 
   const context = await browser.newContext({viewport: {width: 1440, height: 900}});
   // 模拟「浏览器拒绝播放」：可开关联动 HTMLMediaElement.play 拒约，验证 onBlocked 停表与重试。
@@ -232,7 +198,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   const page = await context.newPage();
   const writes = [];
   page.on('request', req => {
-    if (!['GET', 'HEAD'].includes(req.method())) writes.push(req.method());
+    if (projectWrite(req)) writes.push(req.method());
     if (!req.url().startsWith(origin)) writes.push('外部请求');
   });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
@@ -264,11 +230,11 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.match(await previewLabel(page), /正在播放/, '播放中预览应注明正在播放');
   assert.match(await previewLabel(page), /s2/, '第 4 秒应切到 s2');
   assert.match(await previewLabel(page), /4–8/, '预览应注明实际区间');
-  await expectPlaying(page, vidB, 's2 视频');
-  assert.ok((await mediaStates(page, [vidB]))[vidB].some(m => m.muted), '连播视频应静音');
+  await expectPlaying(page);
+  assert.equal((await clockState(page)).muted,false,'连续流带混合音轨');
+  const continuousSrc=await page.locator('.timeline-preview video').getAttribute('src');
   assert.ok((await page.locator('.timeline-preview-caption', {hasText: '跨镜字幕'}).count()) >= 1, '第 4 秒后跨镜字幕应继续显示');
-  await expectPlaying(page, voiceId, '4–8 秒的配音');
-  await expectPlaying(page, bgmId, '4–8 秒的配乐');
+  await expectPlaying(page);
   await editIsS1();
   assert.equal(await page.locator('#discard[open]').count(), 0, '连播跨镜不得弹放弃确认');
   assert.ok(await page.locator('#media').isHidden(), '连播时 :has(.timeline-preview) 应隐藏原 #media');
@@ -276,16 +242,11 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
 
   await waitForHead(page, 7.2, 8, 2.5, '连播应跨过第 7 秒');
   const trace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
-  const measured=trace.events.filter(e=>e.type==='timeline.sample'&&e.pictureState==='video');
-  assert.ok(measured.some(e=>e.video?.frames>0&&e.video.muted&&e.audio.some(a=>a.role==='voice'&&a.actual.current>0)), '报告区分画面静音与独立配音实际走时');
-  assert.ok(measured.some(e=>e.video.clientAssetTag && e.audio[0].actual.clientAssetTag!==e.video.clientAssetTag));
+  const measured=trace.events.filter(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4');
+  assert.ok(measured.some(e=>e.video?.frames>0&&e.video.current>0&&e.mix.voice&&e.mix.bgm),'连续流实际呈帧及混音选项都有记录');
   assert.ok(trace.counts['play.accepted']>0);
-  assert.ok(measured.some(e=>e.video.expectedPlaying&&Number.isFinite(e.video.driftSeconds)
-    &&Math.abs(e.video.current-e.video.expectedTime-e.video.driftSeconds)<=.002),
-    '视频目标时间与实际时间给出有符号漂移');
-  assert.ok(measured.some(e=>e.audio.some(a=>a.role==='voice'&&a.actual.expectedPlaying&&Number.isFinite(a.actual.driftSeconds))),
-    '独立声音轨给出基于源时间的漂移快照');
-  assert.ok(measured.every(e=>e.video.frameDelta===null||e.video.frameDelta>=0));
+  assert.ok(measured.some(e=>e.video?.expectedPlaying&&Number.isFinite(e.video.driftSeconds)&&Math.abs(e.video.driftSeconds)<.1));
+  assert.ok(measured.filter(e=>e.video).every(e=>e.video.frameDelta===null||e.video.frameDelta>=0));
 
   const captions = await page.locator('.timeline-preview-caption').allTextContents();
   assert.ok(captions.every(text => !text.includes('跨镜字幕')), '第 7 秒后字幕应消失');
@@ -293,13 +254,12 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await waitForHead(page, 8.2, 9.5, 2.5, '连播应跨过第 8 秒');
   assert.match(await previewLabel(page), /s3/, '第 8 秒应切到 s3 图片');
   assert.match(await previewLabel(page), /8–10/, '预览应注明 s3 区间');
-  assert.ok((await page.locator('.timeline-preview img').first().getAttribute('src')).includes(imgC), '第 8 秒应显示 s3 图片');
-  await expectPlaying(page, bgmId, '8–10 秒画面内配乐应继续');
-  await expectPlaying(page, voiceId, '第 8 秒后的配音');
-
+  await expectColor(page,'blue');
+  assert.equal(await page.locator('.timeline-preview video').getAttribute('src'),continuousSrc,'跨镜不换视频或独立音频');
+  await expectPlaying(page);
   await waitForHead(page, 10.2, 11.5, 2.5, '连播应跨过第 10 秒');
-  await expectPlaying(page, voiceId, '第 10 秒后应只剩配音');
-  await expectPaused(page, bgmId, '第 10 秒画面结束后配乐应停止');
+  await expectPlaying(page);
+  await expectColor(page,'black');
   assert.ok(await page.getByText('画面已结束，配音继续').first().isVisible(), '配音超出画面应有提示，不得误标正在播放');
 
   await waitForHead(page, 14.9, 15.01, 5.5, '连播应走到第 15 秒');
@@ -307,11 +267,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.equal(await headOf(page), 15);
   await page.waitForFunction(() => [...document.querySelectorAll('.timeline-preview audio,.timeline-preview video')].every(m => m.paused), null, {timeout: 3000});
   const recorded=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
-  assert.ok(recorded.events.some(e=>e.type==='timeline.sample'&&e.pictureState==='postroll'&&e.video===null),
-    '画面结束后的音轨独走不推断视频卡顿');
-  assert.ok(recorded.events.filter(e=>e.type==='timeline.sample'&&e.pictureState==='hold')
-    .every(e=>e.video.expectedPlaying===false&&e.video.driftSeconds===null),
-    '定格不是应走帧，不能作为真实漂移');
+  assert.ok(recorded.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&e.head>=10&&e.video?.frames>0),'黑场配音尾段仍为连续流，不能被误诊为丢帧');
   const ended = await headOf(page);
   await page.waitForTimeout(600);
   assert.equal(await headOf(page), ended, '片尾必须停住，不得循环或续走');
@@ -334,21 +290,18 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await page.locator('.timeline-play').click();
   await waitPaused(page);
   const t1 = await headOf(page);
-  const before = await mediaStates(page, [voiceId, bgmId, vidB]);
+  const before = await clockState(page);
   await page.waitForTimeout(1000);
   assert.equal(await headOf(page), t1, '暂停一秒后时间码不得变化');
-  assert.deepEqual(await mediaStates(page, [voiceId, bgmId, vidB]), before, '暂停一秒后媒体位置不得漂移');
-  await expectPaused(page, voiceId, '暂停应停止配音');
-  await expectPaused(page, bgmId, '暂停应停止配乐');
-  await expectPaused(page, vidB, '暂停应保留帧并停止视频');
-  const videoTime = before[vidB]?.[0]?.time;
-  assert.ok(videoTime > 0.55 && videoTime < 1.7, `暂停时应停在 s2 段内约 1 秒处，实际 ${videoTime}`);
+  assert.deepEqual(await clockState(page), before, '暂停一秒后媒体位置不得漂移');
+  await expectPaused(page);
+  assert.ok(Math.abs(before.time-t1)<.2,'暂停时原生视频时钟与时间轴位置一致');
   await page.locator('.timeline-play').click();
   await waitForHead(page, t1 + 0.35, t1 + 1.7, 2.5, '续播应从暂停处继续');
   const h3 = await headOf(page);
   assert.ok(h3 >= t1 + 0.35, '续播不得跳回片头');
-  const resumedVideo = (await mediaStates(page, [vidB]))[vidB][0];
-  assert.ok(Math.abs(resumedVideo.time - (h3 - 4)) <= 0.7, '视频应按段内偏移续播');
+  const resumedVideo = await clockState(page);
+  assert.ok(Math.abs(resumedVideo.time - h3) <= 0.2, '视频应按时间轴绝对位置续播');
   await page.locator('.timeline-play').click();
   await waitPaused(page);
 
@@ -356,7 +309,8 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await page.locator('.sb-transport').getByRole('button', {name: '下一镜'}).click();
   await waitForHeadApprox(page, 8, 0.05, 2000);
   assert.match(await previewLabel(page), /s3/);
-  assert.match(await previewLabel(page), /已暂停/, '下一镜应定位并暂停');
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview-label')?.textContent.includes('已暂停'));
+  await expectPaused(page);
   await editIsS1();
   await page.locator('.sb-transport').getByRole('button', {name: '上一镜'}).click();
   await waitForHeadApprox(page, 4, 0.05, 2000);
@@ -386,7 +340,7 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await dragRuler(page, 5.5, 5.0); // 表单已干净：跨镜定位不弹确认
   await waitForHeadApprox(page, 5, 0.1, 2000);
   assert.match(await previewLabel(page), /s1/, '草稿第 5 秒应仍是 s1');
-  assert.ok((await page.locator('.timeline-preview img').first().getAttribute('src')).includes(imgA), '草稿第 5 秒应显示 s1 图片');
+  await expectColor(page,'red');
   await dragRuler(page, 5.5, 6.5);
   await waitForHeadApprox(page, 6.5, 0.1, 2000);
   assert.match(await previewLabel(page), /s2/, '草稿第 6 秒应进入 s2');
@@ -399,18 +353,18 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await waitForHeadApprox(page, 9, 0.1, 2000);
   await page.waitForTimeout(600);
   assert.match(await previewLabel(page), /s3/, '快速换镜后新画面不得被旧画面覆盖');
-  assert.ok((await page.locator('.timeline-preview img').first().getAttribute('src')).includes(imgC), '快速换镜后应显示目标镜画面');
+  await expectColor(page,'blue');
 
   // ── 7 · 浏览器拒绝播放：onBlocked 停表并提示，重试后恢复 ──
   await dragRuler(page, 9.2, 1.0);
   await waitForHeadApprox(page, 1, 0.1, 2000);
   await page.evaluate(() => { window.__blockPlay = true; });
   await page.locator('.timeline-play').click();
-  await page.getByText('播放受阻').first().waitFor({timeout: 5000});
+  await page.getByText('播放受阻',{exact:false}).first().waitFor({timeout: 15000});
   const frozen = await headOf(page);
   await page.waitForTimeout(800);
   assert.equal(await headOf(page), frozen, '播放受阻后必须停表');
-  await expectPaused(page, voiceId, '播放受阻后声音应停止');
+  await expectPaused(page);
   await page.evaluate(() => { window.__blockPlay = false; });
   await page.getByRole('button', {name:'重试', exact:true}).click();
   await waitForHead(page, frozen + 0.3, frozen + 1.8, 3, '重试后应恢复播放');
@@ -429,18 +383,14 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await page.locator('.timeline-play').click();
   const h8 = await headOf(page);
   await waitForHead(page, h8 + 0.4, h8 + 1.6, 3, '快速切换后时钟应单一且前进');
-  const states8 = await mediaStates(page, [voiceId, bgmId]);
-  assert.ok((states8[voiceId] ?? []).filter(m => !m.paused).length <= 1, '配音不得叠音');
-  assert.ok((states8[bgmId] ?? []).filter(m => !m.paused).length <= 1, '配乐不得叠音');
+  await expectPlaying(page);
   const t8 = await headOf(page);
   await page.locator('.timeline-close').click();
   await page.locator('#timeline').waitFor({state: 'hidden'});
   assert.equal(await page.locator('.timeline-preview').count(), 0, '收起后应撤掉连播预览');
   assert.ok(await page.locator('#media').isVisible(), '收起后应恢复原单镜预览');
   await page.waitForTimeout(500);
-  for (const list of Object.values(await mediaStates(page, [voiceId, bgmId, vidB]))) {
-    assert.ok(list.every(m => m.paused), '收起后不得继续发声');
-  }
+  await expectPaused(page);
   await page.locator('#timeline-open').click();
   await page.locator('.timeline-clock b').waitFor();
   assert.ok(Math.abs(await headOf(page) - t8) < 0.25, '同工程再次展开应保留点击收起时的位置');
@@ -506,8 +456,8 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
   const project = {shots: [{id: 's1', start: 0, end: 2}, {id: 's2', start: 2, end: 4}, {id: 's3', start: 5, end: 7}]};
   await writeFile(join(dir, 'draft.json'), JSON.stringify(draft));
   await writeFile(join(dir, 'project.json'), JSON.stringify(project));
-  await writeFile(join(dir, 'assets', 'a.png'), PNG_1PX);
-  await writeFile(join(dir, 'assets', 'c.png'), PNG_1PX);
+  await writeFile(join(dir, 'assets', 'a.png'), PNG_A);
+  await writeFile(join(dir, 'assets', 'c.png'), PNG_C);
 
   const previous = process.env.STUDIO_WORKBENCH_WRITE;
   process.env.STUDIO_WORKBENCH_WRITE = '1';
@@ -524,7 +474,7 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
   t.after(() => browser.close());
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
   const writes = [];
-  page.on('request', req => { if (!['GET', 'HEAD'].includes(req.method())) writes.push(req.method()); });
+  page.on('request', req => { if (projectWrite(req)) writes.push(req.method()); });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`);
   await page.locator('#shot-list button').first().waitFor();
@@ -538,14 +488,15 @@ test('时间轴连播容错：缺视频仍走到下一镜，空档提示「此�
 
   await waitForHead(page, 2.05, 3.5, 3, '应走到缺件镜 s2');
   assert.match(await previewLabel(page), /s2/, '第 2 秒应仍按镜号标注 s2');
-  assert.match(await previewText(page), /缺少素材/, '缺素材应显示「s2 缺少素材」类提示');
+  assert.match(await previewText(page), /部分画面缺失|缺少素材/, '明确提示缺素材');
+  await expectColor(page,'black');
 
   await waitForHead(page, 4.05, 4.8, 3, '应走到空档区间');
   assert.match(await previewText(page), /此处无画面/, '无片段区间应显示「此处无画面」');
 
   await waitForHead(page, 5.05, 6.2, 3, '应从空档恢复进入 s3');
   assert.match(await previewLabel(page), /s3/, '空档后应自动恢复 s3');
-  assert.ok((await page.locator('.timeline-preview img').first().getAttribute('src')).includes(imgC), 's3 应显示图片画面');
+  await expectColor(page,'blue');
 
   await waitForHead(page, 6.9, 7.01, 3, '应走到片尾 7 秒');
   await page.waitForFunction(() => (document.querySelector('.timeline-play')?.textContent ?? '').includes('重播'), null, {timeout: 3000});
@@ -570,9 +521,8 @@ test('对齐草稿占位不遮盖同一工作区已登记的实际工程镜头�
   ],voiceover:'assets/voice.wav'};
   for(const [k,v] of Object.entries({draft,project}))await writeFile(join(dir,k+'.json'),JSON.stringify(v));
   const browser=await chromium.launch();t.after(()=>browser.close());
-  const video=Buffer.from(await makeWebm(browser),'base64');
-  await writeFile(join(dir,'assets/ep11-take.webm'),video);
-  await writeFile(join(dir,'assets/slate.png'),PNG_1PX);
+  writeWebm(join(dir,'assets/ep11-take.webm'));
+  await writeFile(join(dir,'assets/slate.png'),PNG_A);
   await writeFile(join(dir,'assets/voice.wav'),wav(6));
   const wb=createWorkbench({workspacesRoot:root,singleRootFixture:false,port:0});await wb.start();t.after(()=>wb.close());
   const origin='http://127.0.0.1:'+wb.server.address().port,qs='?workspace=science';
@@ -600,12 +550,14 @@ test('对齐草稿占位不遮盖同一工作区已登记的实际工程镜头�
   unblock();
   await page.waitForFunction(()=>Boolean(document.querySelector('.timeline-preview img')?.naturalWidth));
   await page.locator('.timeline-play').click();
-  await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>0 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
+  await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview video'); return v && v.currentTime>2.1 && v.videoWidth>0 && !v.paused;},null,{timeout:10000});
   assert.match(await previewLabel(page),/V02/);
   assert.doesNotMatch(await previewText(page),/缺少素材|无法解码/);
   assert.equal(await page.locator('.timeline-preview video').evaluate(v=>new URL(v.currentSrc).searchParams.get('workspace')),id);
   const key=Buffer.from(issue+'/制作/assets/voice.wav').toString('base64url');
-  await expectPlaying(page,key,'同工作区旁白');
+  await expectPlaying(page);
+  const trace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  assert.ok(trace.events.some(e=>e.type==='timeline.sample'&&e.backend==='unified-mp4'&&e.mix.voice),'同工作区旁白纳入连续流混音');
   await page.route(assetRead,route=>route.fulfill({status:503,json:{error:'素材目录暂不可用'}}));
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('.timeline-preview-note')?.textContent.includes('素材列表读取失败'));

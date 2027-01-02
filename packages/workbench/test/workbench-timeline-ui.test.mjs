@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {projectWrite} from './playback-test-fixture.mjs';
 
 test('真实工作台只读时间轴：跨镜、切换保护、手机返回', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-test-'));
@@ -32,7 +33,7 @@ test('真实工作台只读时间轴：跨镜、切换保护、手机返回', as
   const browser = await chromium.launch(); t.after(() => browser.close());
   const page = await browser.newPage({viewport:{width:1440,height:900}});
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
-  const writes = []; page.on('request', req => { if (!['GET','HEAD'].includes(req.method())) writes.push(req.method()); if (!req.url().startsWith(origin)) writes.push('外部请求'); });
+  const writes = []; page.on('request', req => { if (projectWrite(req)) writes.push(req.method()); if (!req.url().startsWith(origin)) writes.push('外部请求'); });
   await page.goto(`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`);
   await page.locator('#shot-list button').first().waitFor();
   await showTimeline(page);

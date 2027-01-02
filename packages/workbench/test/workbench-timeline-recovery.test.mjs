@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import {createWorkbench} from './workbench-fixture.mjs';
+import {projectWrite} from './playback-test-fixture.mjs';
 
 async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'timeline-recovery-'));
@@ -36,7 +37,7 @@ async function fixture(t, {voice = true, overlap = false, mobile = false} = {}) 
   const origin = `http://127.0.0.1:${wb.server.address().port}`;
   browser = await chromium.launch();
   const page = await browser.newPage({viewport:mobile ? {width:390,height:844} : {width:1440,height:900}}); page.setDefaultTimeout(4000);
-  const writes = []; page.on('request', req => { if (!['GET','HEAD'].includes(req.method())) writes.push(req.method()); });
+  const writes = []; page.on('request', req => { if (projectWrite(req)) writes.push(req.method()); });
   await page.route('**/*', route => route.request().url().startsWith(origin) ? route.continue() : route.abort());
   return {page, server: wb.server, dir, draft, project, writes, url:`${origin}/storyboard.html?project=${encodeURIComponent(issue)}`};
 }
@@ -318,64 +319,66 @@ test('连播验收：音频元数据晚到不打断拖尺，过期回调不替�
   await page.locator('.timeline-voice .timeline-clip').waitFor();
 });
 
-test('连播验收：音轨只剩当前帧时停表，数据恢复后续播', async t => {
+test('连播验收：连续媒体尚无可播数据时停表，实际 HTTP 响应恢复后续播', async t => {
   const {page,url}=await fixture(t);
+  let ready, release;
+  const captured=new Promise(r=>ready=r), gate=new Promise(r=>release=r);
+  t.after(release);
+  await page.route(u=>/\/timeline-preview\/[a-f0-9]{64}\/media$/.test(u.pathname),async route=>{
+    ready();await gate;await route.continue();
+  },{times:1});
   await open(page,url);
   await page.locator('.timeline-voice .timeline-clip').waitFor();
   await page.click('.timeline-play');
-  await page.waitForFunction(()=>document.querySelector('.timeline-preview audio')?.currentTime>0.1);
-  await page.evaluate(()=>{
-    Object.defineProperty(document.querySelector('.timeline-preview audio'),'readyState',{configurable:true,value:HTMLMediaElement.HAVE_CURRENT_DATA});
-  });
-  await page.locator('.timeline-preview--loading .timeline-preview-note',{hasText:'加载中…'}).waitFor({timeout:1200});
+  await captured;
+  await page.locator('.timeline-preview--loading').waitFor();
   const ruler=page.locator('.timeline-ruler');
   const head=await ruler.getAttribute('aria-valuenow');
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(500);
   assert.equal(await ruler.getAttribute('aria-valuenow'),head);
-  await page.evaluate(()=>delete document.querySelector('.timeline-preview audio').readyState);
-  await page.waitForFunction(h=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>h+0.1,Number(head));
+  release();
+  await page.waitForFunction(h=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>h+0.1,Number(head),{timeout:10000});
+  assert.equal(await page.locator('.timeline-preview video').count(),1);
 });
 
-test('播放诊断：手机实际下载 JSON，独立音轨响应晚到和失败都有证据，无路径或后台反馈上传', async t=>{
-  const {page, url, writes}=await fixture(t,{mobile:true});
+test('播放诊断：手机实际下载 JSON，混合视频响应晚到和错误都有证据，无路径或后台反馈上传', async t=>{
+  const {page,url,writes}=await fixture(t,{mobile:true});
   await page.setViewportSize({width:393,height:852});
   await open(page,url);await showTimeline(page);
   await page.locator('.timeline-voice .timeline-clip').waitFor();
   await page.locator('.timeline-bgm .timeline-clip').waitFor();
   let diagnosticReads=0;
   page.on('request',r=>{if(r.url().includes('/api/playback-diagnostics?'))diagnosticReads++;});
-  // Metadata arrived normally. Real HTTP Range reads for playback now have
-  // network delay for one track and a transport error for the other.
-  await page.route('**/media/**',async route=>{
-    const id=new URL(route.request().url()).pathname.split('/').at(-1);
-    if(Buffer.from(id,'base64url').toString().includes('voice.wav')){
-      await new Promise(r=>setTimeout(r,650));return route.continue();
-    }
-    return route.fulfill({status:404,body:''});
+  const media=u=>/\/timeline-preview\/[a-f0-9]{64}\/media$/.test(u.pathname);
+  await page.route(media,async route=>{
+    await new Promise(r=>setTimeout(r,650));return route.continue();
   });
   await page.locator('.timeline-play').click();
-  await page.waitForFunction(()=>document.querySelector('.timeline-preview audio')?.currentTime>.25);
-  await page.locator('.timeline-play').click();
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.currentTime>.25,null,{timeout:30000});
   const settings=page.locator('.timeline-settings');
   await settings.locator('.timeline-settings-toggle').click();
+  // Force next actual mixed media request to fail via monitor mute (new proxy).
+  await page.unroute(media);
+  await page.route(media,route=>route.fulfill({status:503,body:''}));
+  await page.getByRole('button',{name:'静音配乐轨',exact:true}).click();
+  await page.getByRole('button',{name:'重试',exact:true}).waitFor({timeout:30000});
   const report=settings.locator('.playback-report');await report.locator('summary').click();
   await report.getByLabel('问题现象（可选）').selectOption('audio_late');
   const summary=report.locator('.playback-summary');
   assert.ok(await summary.isVisible());
   const bounds=await summary.boundingBox();assert.ok(bounds.x>=0&&bounds.x+bounds.width<=393);
-  assert.match(await summary.innerText(),/起播耗时[\s\S]*累计缓冲[\s\S]*视频丢帧/);
+  assert.match(await summary.innerText(),/起播耗时[\s\S]*累计等待[\s\S]*视频丢帧/);
   assert.match(await summary.innerText(),/诊断编号\s+[0-9a-f]{8}/);
   if(process.env.PREVIEW_REPORT_SCREENSHOT)await page.screenshot({path:process.env.PREVIEW_REPORT_SCREENSHOT});
-
   assert.equal(diagnosticReads,0,'正常播放和打开面板不发诊断请求');
   const dl=page.waitForEvent('download');await report.getByRole('button',{name:'下载诊断'}).click();
   const data=JSON.parse(await readFile(await (await dl).path(),'utf8'));
   assert.equal(diagnosticReads,1);
   assert.match(data.pb,/^[a-f0-9]{32}$/);
   assert.equal(data.symptom.type,'audio_late');
-  assert.ok(data.events.some(e=>e.type==='timeline.wait.begin'&&e.audio));
+  assert.ok(data.events.some(e=>e.type==='timeline.wait.begin'));
   assert.ok(data.events.some(e=>e.type==='timeline.wait.end'&&e.durationMs>=500));
-  assert.ok(data.incidents.some(e=>e.type==='media.error'&&e.role==='bgm'));
+  assert.ok(data.events.some(e=>e.type==='preview.error')||data.incidents.some(e=>e.type==='media.error'));
   assert.ok(data.events.length<=data.ringCapacity);
   assert.doesNotMatch(JSON.stringify(data),/voice\.wav|music\.wav|第12期|旧字幕|\/media\/|workspace=/);
   assert.deepEqual(writes,[]);

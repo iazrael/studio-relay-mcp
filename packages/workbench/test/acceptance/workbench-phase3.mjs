@@ -218,12 +218,22 @@ try{
  await step('Browser preview really plays overlapping authored audio and shows caption, stops on pause',async()=>{
    await enterTimeline();await page.locator('.timeline-picture .timeline-clip').first().click();
    await page.locator('.timeline-play').click();
-   // Wait for overlap at 2.4–2.5s (four active media elements).
-   await page.waitForFunction(()=>[...document.querySelectorAll('audio[data-clip-id]')].filter(a=>!a.paused&&a.readyState>=2&&a.currentTime>0).length>=4,undefined,{timeout:15_000});
-   report.preview=await page.locator('audio[data-clip-id]').evaluateAll(nodes=>nodes.map(a=>({clip:a.dataset.clipId,playing:!a.paused,time:a.currentTime,gain:a.volume})));
+   const video=page.locator('.timeline-preview--continuous video');
+   await page.waitForFunction(()=>{const v=document.querySelector('.timeline-preview--continuous video');return v?.currentTime>=2.4&&!v.paused&&v.readyState>=2;},undefined,{timeout:30000});
+   const clock=await video.evaluate(v=>({time:v.currentTime,playing:!v.paused,src:v.currentSrc}));
    assert.ok(await page.locator('.timeline-preview-caption').isVisible());
    await snap('preview-overlap');await page.locator('.timeline-play').click();
-   await page.waitForFunction(()=>[...document.querySelectorAll('audio[data-clip-id]')].every(a=>a.paused));
+   await page.waitForFunction(()=>document.querySelector('.timeline-preview--continuous video')?.paused);
+   assert.equal(await page.locator('.timeline-preview audio').count(),0);
+   const res=await page.request.get(clock.src);assert.equal(res.status(),200);
+   const path=join(scratch,'monitor.mp4');writeFileSync(path,await res.body());
+   const full=tones(path,2.65),before=tones(path,.1);
+   for(const [frequency,gain] of [[440,-6],[660,-18],[880,-9],[1320,-9]]){
+     const expected=.1*Math.SQRT1_2*10**(gain/20);
+     assert.ok(Math.abs(20*Math.log10(full[frequency]/expected))<1.5,'monitor overlap/gain '+frequency);
+   }
+   assert.ok(full[110]<.003&&before[660]<full[660]*.5,'monitor honors trim and fade');
+   report.preview={time:clock.time,playing:clock.playing,pcm:full};
  });
  await step('Actual preview 720p and standard 1080p exports keep frame count, cue pixels, separate frequencies and fades',async()=>{
    const quick=await ui(api+'/export',()=>page.getByRole('button',{name:'成片校样',exact:true}).click());const pv=await fileFromReceipt(quick.body,'preview.mp4');report.previewFilm=verifyAuthoredMedia(pv.path,'preview');
