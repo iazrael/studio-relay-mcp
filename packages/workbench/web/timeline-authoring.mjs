@@ -1,3 +1,4 @@
+import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
 import {workspaceUrl, workspaceFetch, isMediaUrl, uid, modalCloseButton} from './browser.mjs';
 // Draft-only, project-relative track editor. Media and narration are explicit
 // operations; opening a sheet, scrubbing and undoing never create a job.
@@ -83,7 +84,7 @@ function options(form,label,list,value){
   const wrap=n('label',label);const e=n('select');for(const [v,t] of list){const option=n('option',t);option.value=v;e.append(option);}if(value!==undefined)e.value=value;wrap.append(e);form.append(wrap);return e;
 }
 const checked=(form,label,initial)=>{const wrap=n('label',undefined,'timeline-check');const c=n('input');c.type='checkbox';c.checked=initial;wrap.append(c,document.createTextNode(label));form.append(wrap);return c;};
-function stopAudio(e){e.pause();e.removeAttribute('src');e.load();}
+function stopAudio(e){e.pause();unwatch(e);e.removeAttribute('src');e.load();}
 const titleFor=(kind,id)=>(id?'编辑':'添加')+roleNames[kind];
 
 export function openTrackSheet(opts){
@@ -137,15 +138,16 @@ export function openTrackSheet(opts){
     if(replacement&&auth.replaceLegacy?.includes(kind))body.append(action('恢复原稿'+roleNames[kind]+'轨',()=>guarded(async()=>{await update({...auth,replaceLegacy:auth.replaceLegacy.filter(k=>k!==kind)});exit();})));
     const player=n('audio');player.controls=true;player.preload='none';player.setAttribute('aria-label','素材试听');
     const wave=n('canvas',undefined,'timeline-sheet-wave');wave.width=480;wave.height=44;wave.setAttribute('aria-label','选区音频波形');
-    const waveNote=n('small','','timeline-wave-note');body.append(wave,waveNote,player,params,advanced);wave.hidden=true;player.hidden=true;
+    const feedback=reportControls();feedback.hidden=true;
+    const waveNote=n('small','','timeline-wave-note');body.append(wave,waveNote,player,feedback,params,advanced);wave.hidden=true;player.hidden=true;
     let generation=0,duration=0,envelope=null;
     const draw=()=>paintWave(wave,envelope,lo.valueAsNumber||0,hi.valueAsNumber||duration);
     lo.addEventListener('input',draw);hi.addEventListener('input',draw);
     const choices=(chosen)=>{audio.replaceChildren();const first=n('option','选择已导入的录音');first.value='';audio.append(first);for(const a of assets()){const o=n('option',a.name);o.value=a.id;audio.append(o);}audio.value=chosen??'';};
     async function pick(keep=false){
       const seq=++generation;duration=0;envelope=null;report('');apply.disabled=true;params.hidden=true;advanced.hidden=true;draw();wave.hidden=true;waveNote.textContent='';delete wave.dataset.waveAsset;
-      const a=assets().find(a=>a.id===audio.value);stopAudio(player);player.hidden=!a;if(!a)return;
-      player.src=workspaceUrl(a.url);report('正在读取音频时长…');
+      const a=assets().find(a=>a.id===audio.value);stopAudio(player);player.hidden=feedback.hidden=!a;if(!a)return;
+      player.src=watch(player,workspaceUrl(a.url),kind,'audition');report('正在读取音频时长…');
       try{
         const d=await mediaDuration(a,trap.signal);if(seq!==generation||!dialog.open)return;duration=d;
         if(!keep){lo.value='0';hi.value=String(Math.floor(Math.min(duration,model.pictureEnd>start.valueAsNumber?model.pictureEnd-start.valueAsNumber:duration)*1000)/1000);fi.value='0';fo.value='0';}

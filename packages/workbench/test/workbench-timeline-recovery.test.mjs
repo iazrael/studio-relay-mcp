@@ -100,7 +100,8 @@ test('重读后空时间轴将播放头归零', async t => {
   await page.getByRole('slider',{name:'播放头'}).focus(); await page.keyboard.press('End');
   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'),'15');
   await page.locator('.timeline-close').click();
-  draft.shots = []; draft.captions = []; delete project.voiceover; delete project.bgm;
+  // project.json is now the primary storyboard baseline; clear both sources.
+  draft.shots = []; draft.captions = []; project.shots = []; delete project.voiceover; delete project.bgm;
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click(); await page.locator('#reread').waitFor({state:'visible'});
   await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await showTimeline(page);
@@ -115,7 +116,7 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
   let release; const gate = new Promise(resolve => { release = resolve; }); t.after(() => release());
   let captured = 0; let ready; const both = new Promise(resolve => { ready = resolve; });
   let completed = 0, finish; const finished = new Promise(resolve => { finish = resolve; });
-  for (const path of ['timeline','assets']) await page.route(`**/api/projects/*/${path}`, async route => {
+  for (const path of ['timeline','assets']) await page.route(url=>url.pathname.startsWith('/api/projects/')&&url.pathname.endsWith('/'+path), async route => {
     if (captured < 2 && !route.request().headers()['x-timeline-test']) {
       const response = await route.fetch(); captured++; if (captured === 2) ready();
       await gate; await route.fulfill({response}); completed++; if (completed === 2) finish();
@@ -128,7 +129,7 @@ test('迟到的投影和素材响应不覆盖重读结果', async t => {
   await page.locator('#reread').waitFor({state:'visible'}); await page.locator('#reread').click(); await page.locator('#discard-confirm').click();
   await showTimeline(page); await page.locator('.timeline-captions .timeline-clip').getByText('重读字幕',{exact:true}).waitFor();
   release(); await finished;
-  await page.waitForFunction(() => ['timeline','assets'].every(suffix => performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('/' + suffix)).length >= 2));
+  await page.waitForFunction(() => ['timeline','assets'].every(suffix => performance.getEntriesByType('resource').filter(entry => new URL(entry.name).pathname.endsWith('/' + suffix)).length >= 2));
   assert.equal(await page.locator('.timeline-captions .timeline-clip').textContent(),'重读字幕');
   assert.equal(await page.locator('.timeline-voice .timeline-clip').count(),0);
   assert.equal(await page.locator('.timeline-bgm .timeline-clip').count(),0);
@@ -333,6 +334,65 @@ test('连播验收：音轨只剩当前帧时停表，数据恢复后续播', as
   assert.equal(await ruler.getAttribute('aria-valuenow'),head);
   await page.evaluate(()=>delete document.querySelector('.timeline-preview audio').readyState);
   await page.waitForFunction(h=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>h+0.1,Number(head));
+});
+
+test('播放诊断：手机实际下载 JSON，独立音轨响应晚到和失败都有证据，无路径或后台反馈上传', async t=>{
+  const {page, url, writes}=await fixture(t,{mobile:true});
+  await page.setViewportSize({width:393,height:852});
+  await open(page,url);await showTimeline(page);
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.locator('.timeline-bgm .timeline-clip').waitFor();
+  let diagnosticReads=0;
+  page.on('request',r=>{if(r.url().includes('/api/playback-diagnostics?'))diagnosticReads++;});
+  // Metadata arrived normally. Real HTTP Range reads for playback now have
+  // network delay for one track and a transport error for the other.
+  await page.route('**/media/**',async route=>{
+    const id=new URL(route.request().url()).pathname.split('/').at(-1);
+    if(Buffer.from(id,'base64url').toString().includes('voice.wav')){
+      await new Promise(r=>setTimeout(r,650));return route.continue();
+    }
+    return route.fulfill({status:404,body:''});
+  });
+  await page.locator('.timeline-play').click();
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview audio')?.currentTime>.25);
+  await page.locator('.timeline-play').click();
+  const settings=page.locator('.timeline-settings');
+  await settings.locator('.timeline-settings-toggle').click();
+  const report=settings.locator('.playback-report');await report.locator('summary').click();
+  await report.getByLabel('问题现象（可选）').selectOption('audio_late');
+  assert.equal(diagnosticReads,0,'正常播放和打开面板不发诊断请求');
+  const dl=page.waitForEvent('download');await report.getByRole('button',{name:'下载诊断'}).click();
+  const data=JSON.parse(await readFile(await (await dl).path(),'utf8'));
+  assert.equal(diagnosticReads,1);
+  assert.match(data.pb,/^[a-f0-9]{32}$/);
+  assert.equal(data.symptom.type,'audio_late');
+  assert.ok(data.events.some(e=>e.type==='timeline.wait.begin'&&e.audio));
+  assert.ok(data.events.some(e=>e.type==='timeline.wait.end'&&e.durationMs>=500));
+  assert.ok(data.incidents.some(e=>e.type==='media.error'&&e.role==='bgm'));
+  assert.ok(data.events.length<=data.ringCapacity);
+  assert.doesNotMatch(JSON.stringify(data),/voice\.wav|music\.wav|第12期|旧字幕|\/media\/|workspace=/);
+  assert.deepEqual(writes,[]);
+});
+
+test('播放诊断：独立预览的旧媒体释放不会覆盖新一次播放',async t=>{
+  const {page,url}=await fixture(t);await open(page,url);await showTimeline(page);
+  const result=await page.evaluate(async()=>{
+    const d=await import('/playback-diagnostics.mjs');
+    const pathBytes=[...new TextEncoder().encode('第12期-测试/制作/assets/voice.wav')]
+      .map(n=>String.fromCharCode(n)).join('');
+    const encoded='/media/'+btoa(pathBytes).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+    const audio=()=>{const a=document.createElement('audio');a.muted=true;document.body.append(a);a.src=d.watch(a,encoded,'voice','asset');return a;};
+    const first=audio();await first.play();
+    const paused=new Promise(r=>first.addEventListener('pause',r,{once:true}));first.pause();await paused;
+    const second=audio();await second.play();d.unwatch(first);first.remove();
+    const trace=d.snapshot();
+    second.pause();d.unwatch(second);second.remove();
+    return trace.attempts.filter(a=>a.surface==='asset');
+  });
+  assert.equal(result.length,2);
+  assert.equal(result[0].outcome,'paused');
+  assert.equal(result[1].outcome,null);
+  assert.equal(result[1].mediaOutcomes,undefined);
 });
 
 test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨道名同步', async t => {

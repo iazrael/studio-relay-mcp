@@ -1,4 +1,5 @@
-import {workspaceUrl, previewUrl, thumbUrl, releaseMedia, displaySeconds as shortTime, modalCloseButton} from './browser.mjs';
+import * as diag from './playback-diagnostics.mjs';
+import {workspaceUrl, previewUrl, thumbUrl, displaySeconds as shortTime, modalCloseButton} from './browser.mjs';
 import {buildTimeline,validateTimelineEdits,CUE_COLORS} from './timeline-model.mjs';
 import {makeTimelineEditor,attachTrimHandles,openRenderJobs} from './timeline-editor.mjs';
 import {openTrackSheet,attachTrackDrag,trackWave,assetKey} from './timeline-authoring.mjs';
@@ -44,7 +45,13 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
 
   // ── 时钟与播放控件 ──────────────────────────────────────
   const currentHead = () => playing && !player.waiting() ? anchorHead + (performance.now() - anchorTime) / 1000 : head;
+  let lastReadiness;
+  function readiness(m) {
+    return assetStatus!=='ready'?'assets_'+assetStatus:!(m?.end>0)?'empty':m?.unbound?.length?'unbound':'ready';
+  }
   function paintButton() {
+    const reason=readiness(view),unbound=view?.unbound?.length??0,key=reason+':'+unbound;
+    if(lastReadiness!==key){lastReadiness=key;diag.note('timeline.readiness',{reason,unbound});}
     if (!refs?.playBtn) return;
     const end = view ? view.end : 0;
     refs.playBtn.disabled = assetStatus !== 'ready' || end <= 0 || Boolean(view?.unbound?.length);
@@ -79,12 +86,14 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     player.sync({model: view || model(), assets, assetStatus, head, playing, mode, mute});
   }
   const setMuted = (key, value) => {
+    diag.note('track.mute',{role:key,muted:value,head});
     mute[key] = value;
     player.setMuted(key, value); // 立即作用到正在发声的音轨，不等下一帧
     render();
   };
   function tick(now) {
     if (!playing) return;
+    diag.tickFrame(now);
     if (player.waiting()) {
       anchorHead = head;
       anchorTime = now;
@@ -92,6 +101,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     const t = anchorHead + Math.max(0, now - anchorTime) / 1000;
     if (!view || t >= view.end) {
       head = view ? view.end : head;
+      diag.note('timeline.ended',{head});
       playing = false;
       paintButton();
     } else head = t;
@@ -101,9 +111,12 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   }
   function play() {
     const m = view || model();
-    if (assetStatus !== 'ready' || m.end <= 0 || m.unbound?.length) return;
+    if (assetStatus !== 'ready' || m.end <= 0 || m.unbound?.length) {diag.note('intent.play.denied',{reason:readiness(m),head});return;}
     if (blocked) { blocked = ''; render(); }
     if (head >= m.end - 1e-9) head = 0; // 终点再按一次从零重播
+    diag.attempt('timeline',head);diag.resetFrames();
+    diag.note('timeline.tracks',{voice:m.voice.length,bgm:m.bgm.length,sfx:m.sfx?.length??0,pictures:m.picture.length,
+      mode,voiceMetadata:audioStatus.voice?'unavailable':'ready',bgmMetadata:audioStatus.bgm?'unavailable':'ready'});
     player.startAudio(m);
     anchorHead = head;
     anchorTime = performance.now();
@@ -116,7 +129,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     raf = requestAnimationFrame(tick);
   }
   function pause() {
-    if (playing) { head = Math.min(currentHead(), view ? view.end : head); playing = false; }
+    if (playing) { diag.note('intent.pause',{head});head = Math.min(currentHead(), view ? view.end : head); playing = false; }
     cancelAnimationFrame(raf);
     paintButton();
     paintHead();
@@ -150,6 +163,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   async function seek(value, keyboard = false, key = null) {
     pause();
     const m = model(), next = Math.max(0, Math.min(m.end, value));
+    diag.note('intent.seek',{from:head,to:next});
     const shot = key === null ? m.picture.find(s => s.start <= next && next < s.end) : m.picture.find(s => s.key === key);
     if (!shot || shot.key === selected || await select(shot.key)) head = next;
     render();
@@ -370,7 +384,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     settingsButton.replaceChildren(glyph('settings'),node('span','','缩放与监听'));
     settingsPanel.id='timeline-settings-panel';
     settings.dataset.open=String(settingsOpen);
-    settingsPanel.append(muteBox,zoom);
+    settingsPanel.append(muteBox,zoom,diag.reportControls());
     settings.append(settingsButton,settingsPanel);
     if(compactTimeline.matches&&navSlot){
       navSlot.hidden=false;
@@ -604,13 +618,14 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       if (resume && (key === 'voice' ? voice : bgm).length) continue;
       const path = projection[field]; if (!path) continue;
       const asset = assets.get(`制作/${path}`);
-      if (!asset || asset.kind !== 'audio') { if (assetStatus === 'ready') audioStatus[key] = '指定媒体缺失或尚未收录'; continue; }
+      if (!asset || asset.kind !== 'audio') { if (assetStatus === 'ready'){ audioStatus[key] = '指定媒体缺失或尚未收录';diag.note('metadata.unindexed',{role:key}); } continue; }
       audioStatus[key] = '时长未知';
       const audio = document.createElement('audio');
       pendingAudio.add(audio);
       audio.preload = 'metadata';
       audio.onloadedmetadata = () => {
         if (ticket !== generation || !pendingAudio.delete(audio)) return;
+        diag.note('metadata.loaded',{role:key,duration:Number.isFinite(audio.duration)?audio.duration:null});
         if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
         const end = key === 'bgm' && projection.bgmEnd ? Math.min(audio.duration, projection.bgmEnd) : audio.duration;
         const item = {start:0,end,mediaDuration:audio.duration,url:asset.url,text:asset.name + (key === 'bgm' && !projection.bgmEnd ? ' · 播放范围未知（文件时长）' : '')};
@@ -620,10 +635,10 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
       };
       audio.onerror = () => {
         if (ticket !== generation || !pendingAudio.delete(audio)) return;
-        audioStatus[key] = '媒体无法解码，时长未知';
+        diag.note('metadata.error',{role:key,code:audio.error?.code??null});audioStatus[key] = '媒体无法解码，时长未知';
         render();
       };
-      audio.src = workspaceUrl(asset.url);
+      audio.src = diag.mediaUrl(workspaceUrl(asset.url));
     }
     render();
   }
@@ -631,7 +646,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
   root.addEventListener('keydown', e => {
     if(e.key==='Escape'&&settingsOpen&&e.target.closest?.('.timeline-settings,.timeline-editor')){setSettingsOpen(false,true);return;}
     if (e.key !== ' ' && e.key !== 'Spacebar') return;
-    if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a')) return;
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, button, a, summary')) return;
     e.preventDefault();
     togglePlay();
   });
@@ -694,7 +709,7 @@ function createPlayer({onBlocked} = {}) {
   let blocked = false, blockedMsg = '', decodeBroken = false, stalled = false, stallTimer = 0;
   let cur = {seg:null, beyond:false, mode:'original'}; // 最近一帧画面态：供 block 异步落地后立即重绘
   const sound=new Map(),muted={voice:false,bgm:false,sfx:false};
-  let audioContext=null;
+  let audioContext=null,stallAt=null,expectedPicture='none',expectedVideoTime=null,lastSegment=null;
   // A separate slot per authored id is essential: two effects (or two voice
   // clips) may overlap and may even reference the very same source file.
   const activeSound=(m,head)=>['voice','bgm','sfx'].flatMap(role=>(m[role]??[]).filter(s=>s.start<=head&&head<s.end).map(item=>({role,item,id:item.id?'clip:'+item.id:'legacy:'+role})));
@@ -702,7 +717,10 @@ function createPlayer({onBlocked} = {}) {
   function startAudio(m){
     if(![...m.voice,...m.bgm,...(m.sfx??[])].some(c=>c.id))return;
     const Ctx=window.AudioContext??window.webkitAudioContext;
-    if(Ctx){audioContext??=new Ctx();audioContext.resume().catch(()=>block('音频输出未获许可，请点击重试'));}
+    if(Ctx){
+      if(!audioContext){audioContext=new Ctx();diag.watchAudioContext(audioContext);}
+      diag.observePromise(null,audioContext.resume(),'audio.resume').catch(()=>block('音频输出未获许可，请点击重试'));
+    }else diag.note('audio.context.unavailable');
   }
   const labelText = (mode, seg, beyond, running) => {
     const modeText = mode === 'draft' ? '草稿预排' : '原稿';
@@ -778,14 +796,13 @@ function createPlayer({onBlocked} = {}) {
       view.root.classList.add('timeline-preview--error');
     });
     node.hidden = true;
-    node.src = previewUrl(url);
+    node.src = kind==='video'?diag.watch(node,previewUrl(url),'picture','timeline'):diag.mediaUrl(previewUrl(url));
     return node;
   }
 
   // 释放：停播并断开 src，避免收起后仍在缓冲或出声（旧回调也不得恢复播放）。
   function release(node) {
-    releaseMedia(node);
-    node.remove();
+    diag.releaseObservedMedia(node);node.remove();
   }
   function dropMedia() { if (media) { release(media.el); media = null; } }
   function dropPrepared() { if (prepared) { release(prepared.el); prepared = null; } }
@@ -794,15 +811,17 @@ function createPlayer({onBlocked} = {}) {
     for (const slot of sound.values()) if (slot?.el && !slot.el.paused) slot.el.pause();
   }
 
-  function stallStart() {
+  function stallStart(picture,soundPending) {
     if (blocked) return;
+    if(!stalled){stallAt=performance.now();diag.note('timeline.wait.begin',{head:lastHead,picture:Boolean(picture),audio:Boolean(soundPending)});}
     stalled = true;
     if (!stallTimer) stallTimer = setTimeout(() => {
       stallTimer = 0;
       if (!blocked && lastPlaying) block('缓冲较慢，已暂停走时，点击重试');
     }, STALL_MS);
   }
-  function stallEnd() {
+  function stallEnd(reason='ready') {
+    if(stalled){diag.note('timeline.wait.end',{reason,durationMs:Math.round(performance.now()-stallAt)});stallAt=null;}
     stalled = false;
     if (stallTimer) { clearTimeout(stallTimer); stallTimer = 0; }
   }
@@ -813,7 +832,8 @@ function createPlayer({onBlocked} = {}) {
     if (blocked) return;
     blocked = true;
     blockedMsg = message;
-    stallEnd();
+    diag.note('timeline.blocked',{reason:message.startsWith('缓冲')?'buffer_timeout':message.startsWith('音频')?'audio_permission':'play_failed',head:lastHead});
+    stallEnd('blocked');
     pauseAll();
     if (view) {
       const label = labelText(cur.mode, cur.seg, cur.beyond, false);
@@ -874,23 +894,24 @@ function createPlayer({onBlocked} = {}) {
     const rate=authored && Number.isFinite(sourceSpan) ? sourceSpan/Math.max(.2,(seg.duration??(seg.end-seg.start))-(seg.hold_end??0)) : 1;
     const limit = Math.min((seg.localOut??(seg.end-seg.start)),sourceSpan/rate);
     if(Number.isFinite(rate)&&rate>=.25&&rate<=4 && Math.abs(node.playbackRate-rate)>.001)node.playbackRate=rate;
+    expectedPicture=offset>=limit?'hold':'video';
     if (offset >= limit) {
       if (!node.paused) node.pause();
-      const hold = Math.max(0, baseIn+limit*rate - 0.05);
-      if (Math.abs(node.currentTime - hold) > 0.05) node.currentTime = hold;
+      const hold = Math.max(0, baseIn+limit*rate - 0.05);expectedVideoTime=hold;
+      if (Math.abs(node.currentTime - hold) > 0.05){diag.seekRequest(node,hold,'hold');node.currentTime=hold;}
       return;
     }
-    const target = Math.max(0, baseIn + offset*rate);
+    const target = Math.max(0, baseIn + offset*rate);expectedVideoTime=target;
     if (!playing) {
       if (!node.paused) node.pause();
-      if (Math.abs(node.currentTime - target) > 0.05) node.currentTime = target;
+      if (Math.abs(node.currentTime - target) > 0.05){diag.seekRequest(node,target,'position');node.currentTime=target;}
       return;
     }
     if (node.paused && node.readyState >= 2) {
       const ticket = gen;
-      node.play().catch(err => { if (ticket === gen && media?.el === node && lastPlaying && err?.name !== 'AbortError') block('播放受阻，点击重试'); });
+      diag.observePromise(node,node.play()).catch(err => { if (ticket === gen && media?.el === node && lastPlaying && err?.name !== 'AbortError') block('播放受阻，点击重试'); });
     }
-    if (Math.abs(node.currentTime - target) > DRIFT) node.currentTime = target;
+    if (Math.abs(node.currentTime - target) > DRIFT){diag.seekRequest(node,target,'drift');node.currentTime=target;}
   }
 
   // 配音/配乐按各自区间播放；同 src 复用一个 audio 元素，只在起播、定位或漂移时校时。
@@ -915,7 +936,7 @@ function createPlayer({onBlocked} = {}) {
           slot.source=audioContext.createMediaElementSource(node);slot.gain=audioContext.createGain();slot.source.connect(slot.gain);slot.gain.connect(audioContext.destination);
         }
         node.addEventListener('error',()=>{if(sound.get(id)===slot)slot.broken=true;});
-        view.root.append(node);node.src=workspaceUrl(item.url);
+        view.root.append(node);node.src=diag.watch(node,workspaceUrl(item.url),role,'timeline');
       }
       if(slot.broken||stalled){if(!slot.el.paused)slot.el.pause();continue;}
       const t=head-item.start, duration=item.end-item.start, node=slot.el;
@@ -926,9 +947,9 @@ function createPlayer({onBlocked} = {}) {
       }
       if(node.readyState<1)continue;
       const target=(item.sourceIn??0)+t;
-      if(slot.fresh||Math.abs(node.currentTime-target)>DRIFT){node.currentTime=target;slot.fresh=false;}
+      if(slot.fresh||Math.abs(node.currentTime-target)>DRIFT){diag.seekRequest(node,target,slot.fresh?'initial':'drift');node.currentTime=target;slot.fresh=false;}
       if(node.paused&&node.readyState>=2){
-        node.play().catch(err=>{if(sound.get(id)===slot&&lastPlaying&&err?.name!=='AbortError')block('播放受阻，点击重试');});
+        diag.observePromise(node,node.play()).catch(err=>{if(sound.get(id)===slot&&lastPlaying&&err?.name!=='AbortError')block('播放受阻，点击重试');});
       }
     }
   }
@@ -949,8 +970,8 @@ function createPlayer({onBlocked} = {}) {
   }
 
   function reset() {
-    gen++;
-    stallEnd();
+    gen++;lastSegment=null;
+    stallEnd('reset');
     pauseAll();
     for(const [id,s] of sound)dropSlot(id,s);
     if(audioContext){void audioContext.close().catch(()=>{});audioContext=null;}
@@ -1006,11 +1027,23 @@ function createPlayer({onBlocked} = {}) {
     const pendingSound=active.some(({id,item})=>{
       const s=sound.get(id);return item.url&&!s?.broken&&(s?.url!==item.url||(!s.el.ended&&s.el.readyState<HTMLMediaElement.HAVE_FUTURE_DATA));
     });
-    if (playing && (pendingPicture || pendingSound)) stallStart();
-    else stallEnd();
+    if (playing && (pendingPicture || pendingSound)) stallStart(pendingPicture,pendingSound);
+    else stallEnd(playing?'ready':'paused');
+    if(lastSegment!==segIndex){diag.note('timeline.segment',{shot:segIndex+1,start:seg?.start??null,end:seg?.end??null,head,mode});lastSegment=segIndex;}
+    expectedPicture=media?.kind==='video'?'loading':media?.kind??'none';expectedVideoTime=null;
     applyPosition(head, playing && !stalled);
     updateAudio(model, head, playing,active);
     if (ticket !== gen) return;
+    if(playing)diag.timelineSample(()=>({
+      head,shot:segIndex+1,mode,assetStatus,pictureState:decodeBroken?'decode_error':missingSeg?'missing':beyond?'postroll':expectedPicture,
+      waiting:stalled,pendingAudio:pendingSound,pendingPicture:Boolean(pendingPicture),maxFrameGapMs:diag.frameGap(),
+      video:media?.kind==='video'?diag.mediaSample(media.el,expectedVideoTime,Boolean(!beyond&&!blocked&&!stalled&&!decodeBroken&&expectedPicture==='video')):null,context:audioContext?.state??null,
+      activeSlots:active.length,audio:active.slice(0,diag.SAMPLE_LIMIT).map(({id,role,item})=>{
+        const s=sound.get(id),target=(item.sourceIn??0)+head-item.start;
+        return {role,bound:Boolean(item.url),graph:s?.gain?'gain':'native',gain:s?.gain?.gain.value??null,
+          target,actual:s?diag.mediaSample(s.el,target,Boolean(!blocked&&!stalled&&!s.broken)):null};
+      })
+    }));
     const activeCaptions = model.captions.filter(c => c.start <= head && head < c.end);
     const captionText=activeCaptions.map(c=>c.text).join('；');
     const parts = [];

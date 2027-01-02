@@ -1,4 +1,5 @@
-import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, thumbUrl, releaseMedia, displaySeconds} from './browser.mjs';
+import {watch, unwatch, reportControls, indexUrl, observePromise, releaseObservedMedia as releaseMedia} from './playback-diagnostics.mjs';
+import {workspaceUrl, workspaceFetch, uid, lightPreview, previewUrl, thumbUrl, displaySeconds} from './browser.mjs';
 import {openPlanning,openSourceBinding} from './storyboard-planning.mjs';
 import {createStoryboardReadiness} from './storyboard-readiness.mjs';
 import {createShotReview} from './storyboard-review.mjs';
@@ -232,7 +233,7 @@ new MutationObserver(() => {
   syncToggleLabel(open);
   if (open) {
     releaseMedia($('media'));
-    $('media').textContent = '';
+    if (currentShot()) $('media').textContent = '';
     releaseMedia($('version-grid'));
   } else {
     restoreTimelineEntry();
@@ -609,7 +610,7 @@ async function initAi() {
 // 素材映射只影响预览与缩略图，失败不阻塞编辑：来源路径始终如实展示在元信息里。
 async function loadAssets(ticket) {
   try {
-    const body = await api(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`);
+    const body = await api(indexUrl(`/api/projects/${encodeURIComponent(PROJECT_ID)}/assets`));
     if (ticket !== timelineDataEpoch) return;
     state.assets = new Map((Array.isArray(body.assets) ? body.assets : []).map(asset => [asset.path, asset]));
     state.assetsReady = true;
@@ -1197,6 +1198,7 @@ function renderVersions(shot) {
     const origin=state.candidates.find(entry=>entry.shotId===shot.id&&entry.id===c.id)?.generationRevision;
     if(origin)card.append(el('small',null,origin===state.disk.revision?`生成于版本 ${origin}`:`历史候选 · 原版本 ${origin}`));
     const media=el('div','sb-version__media');card.append(media);
+
     const btn=el('button','btn',current?'正在使用':c.id?'采用此版本':'恢复原稿');btn.type='button';
     btn.dataset.glyph=current?'check':c.id?'check':'undo';btn.disabled=current||state.saving||readOnlyNow()||shot.locked||Boolean(c.id&&!asset);
     btn.onclick=()=>editDraft({type:'adopt',shotId:shot.id,candidate:c.id?{id:c.id,source:c.source}:null},'版本选择已带入草稿，保存后生效；不会改写原媒体。');
@@ -1217,9 +1219,10 @@ function renderVersions(shot) {
           for(const other of host.querySelectorAll('.sb-version__media')) if(other!==media) other._resetThumb?.();
           releaseMedia(media);media.replaceChildren();
           const video=el('video');video.controls=true;video.playsInline=true;video.preload='auto';
-          video.onerror=()=>{media.textContent='媒体无法解码';btn.disabled=!!c.id;};
-          video.src=previewUrl(asset.url);media.append(video);
-          video.play().catch(()=>{});
+          video.src=watch(video,previewUrl(asset.url),'video','candidate');
+          video.onerror=()=>{unwatch(video);media.textContent='媒体无法解码';btn.disabled=!!c.id;};
+          media.append(video);
+          observePromise(video,video.play()).catch(()=>{});
         };
         media.append(img,play);
       };
@@ -1314,6 +1317,8 @@ function renderEmptyDetail() {
   $('detail-title').textContent = '（无分镜）';
   editorTitle.textContent = '编辑镜头';
   const media = $('media');
+  releaseMedia(media);
+  releaseMedia($('version-grid'));
   media.className = 'sb-media sb-media--missing';
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '当期没有可编辑的分镜镜头'));
   $('meta').replaceChildren();
@@ -1501,6 +1506,7 @@ const badge = ([kind, iconHref, text]) => {
 function mediaDecodeFail(media) {
   if (media.classList.contains('sb-media--missing')) return;
   media.classList.add('sb-media--missing');
+  media.querySelectorAll('video, audio').forEach(unwatch);
   media.replaceChildren(icon('#i-image-off'), el('span', undefined, '媒体无法解码：文件可能损坏或格式不受支持。'));
 }
 
@@ -1528,7 +1534,7 @@ function renderMediaReal(shot, media) {
   }
   if (asset.kind === 'video') {
     const video = document.createElement('video');
-    video.src = previewUrl(asset.url);
+    video.src = watch(video, previewUrl(asset.url), 'video', 'shot');
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
@@ -1540,7 +1546,7 @@ function renderMediaReal(shot, media) {
   const glyph = el('div', 'sb-media__glyph');
   glyph.append(icon('#i-audio'), el('span', undefined, asset.name));
   const audio = document.createElement('audio');
-  audio.src = workspaceUrl(asset.url);
+  audio.src = watch(audio, workspaceUrl(asset.url), 'audio', 'shot');
   audio.controls = true;
   audio.preload = 'metadata';
   audio.addEventListener('error', () => mediaDecodeFail(media));
@@ -1604,6 +1610,7 @@ function renderMeta(shot) {
     ? textNode(ids.join('、'))
     : badge(['neutral', '#i-image-off', '无候选']));
   addMeta('字幕', textNode(shot.captionTexts.length ? shot.captionTexts.join('；') : '—'));
+  if (MODE === 'real') addMeta('反馈', reportControls());
 }
 
 function renderRefs() {

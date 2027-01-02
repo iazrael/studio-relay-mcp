@@ -1011,3 +1011,11 @@ html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,
 .workspace-defaults summary{min-height:44px;align-content:center;cursor:pointer;color:var(--text-2);font-size:13px}
 .workspace-defaults[open] label{margin-bottom:8px}
 .workspace-defaults select{min-height:44px;font:inherit}
+
+/* Diagnostics stay in the existing inspector/detail, not the transport row. */
+.playback-report { font-size:.8125rem; color:var(--text-2); max-width:100%; }
+.playback-report summary { cursor:pointer; padding:6px 2px; }
+.playback-report select { max-width:100%; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line-strong); border-radius:6px; padding:5px; }
+.playback-report button,.playback-report select { margin:2px 4px 2px 0; }
+.playback-report [role=status] { display:block; }
+@media(max-width:767px) { .playback-report { flex-basis:100%; } .playback-report summary { min-height:44px; align-content:center; } .playback-report button,.playback-report select { min-height:44px; min-width:44px; } }

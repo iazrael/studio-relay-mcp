@@ -103,19 +103,28 @@ export function createPreviewCache(options = {}) {
     }
   }
 
-  async function get(file, mime, mode, key) {
-    if (!ready.has(key) && persistentDir && !directory) await ensureDir();
+  async function get(file, mime, mode, key, trace) {
+    if (!ready.has(key) && persistentDir && !directory) {
+      trace?.('preview-cache-init-start');
+      await ensureDir();
+      trace?.('preview-cache-init-ready');
+    }
     if (ready.has(key)) {
+      trace?.('preview-cache',{state:'hit'});
       const entry = ready.get(key);
       // Touch LRU order.
       ready.delete(key);
       ready.set(key, entry);
       return entry;
     }
-    if (pending.has(key)) return pending.get(key);
-    if (pending.size >= MAX_PENDING) throw new Error('预览队列已满');
+    if (pending.has(key)) {trace?.('preview-cache',{state:'coalesced'});return pending.get(key);}
+    if (pending.size >= MAX_PENDING) {trace?.('preview-cache',{state:'full'});throw new Error('预览队列已满');}
+    trace?.('preview-cache',{state:'miss',pending:pending.size});
     const i = next++ % lanes.length;
-    const job = lanes[i].then(() => generate(file,mime,mode,key));
+    const job = lanes[i].then(async () => {
+      trace?.('preview-generation-start');
+      const entry=await generate(file,mime,mode,key);trace?.('preview-generation-ready');return entry;
+    });
     pending.set(key, job);
     const done = () => pending.delete(key);
     lanes[i] = job.then(done,done);

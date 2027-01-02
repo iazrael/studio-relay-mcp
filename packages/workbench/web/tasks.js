@@ -1,3 +1,4 @@
+import {watch, unwatch, reportControls} from './playback-diagnostics.mjs';
 import {workspaceUrl,workspaceFetch,previewUrl} from './browser.mjs';
 /* 制作工作台 · 任务中心（第二批）
    数据契约见 docs/实施/制作工作台.md 第二批：GET /api/tasks、GET /api/tasks/:id、GET /api/slots，
@@ -352,7 +353,7 @@ async function loadDetail(id, { silent = false } = {}) {
     state.detailError = err.message;
     state.detailStatus = 'error';
   }
-  renderDetail();
+  renderDetail({ keepMedia: silent });
 }
 
 /* ── 元信息条：来源与时效 ─────────────────────────────── */
@@ -840,12 +841,48 @@ actionDialog.addEventListener('click', (e) => { if (e.target === actionDialog) s
 
 const MEDIA_ROLE_LABEL = { result: '产物', reference: '参考图' };
 
-function buildDetailMedia(media) {
-  const wrap = el('div', 'detail__section');
-  wrap.append(el('h3', 'detail__heading', '产物与参考图'));
-  const list = el('ul', 'media-list');
-  for (const item of media) list.append(buildMediaItem(item));
-  wrap.append(list);
+// Keep the live media nodes attached during background detail updates. Moving an
+// audio/video element to another scroll container would itself stop playback.
+const mediaKeys = new WeakMap();
+function stopMedia(root) {
+  root.querySelectorAll('video, audio').forEach(media => {
+    media.pause();
+    unwatch(media);
+  });
+}
+function buildDetailMedia(media, previous) {
+  const wrap = previous ?? el('div', 'detail__section detail__media');
+  const list = previous?.querySelector('.media-list') ?? el('ul', 'media-list');
+  if (!previous) wrap.append(el('h3', 'detail__heading', '产物与参考图'), list);
+  const old = [...list.children], unused = new Set(old);
+  const wanted = media.map(item => {
+    const key = JSON.stringify(item);
+    const existing = old.find(row => unused.has(row) && mediaKeys.get(row) === key && !row.querySelector('.media-item__error'));
+    if (existing) { unused.delete(existing); return existing; }
+    const row = buildMediaItem(item);
+    mediaKeys.set(row, key);
+    return row;
+  });
+  for (const row of unused) { stopMedia(row); row.remove(); }
+  // If one unchanged item was playing, move the surrounding rows rather than
+  // the live player even when another media item was added or reordered.
+  const anchor = wanted.find(row => row.isConnected && [...row.querySelectorAll('video, audio')].some(media => !media.paused));
+  const placeBefore = (rows, end) => {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.parentNode !== list || row.nextSibling !== end) list.insertBefore(row, end);
+      end = row;
+    }
+  };
+  if (anchor) {
+    const at = wanted.indexOf(anchor);
+    placeBefore(wanted.slice(at + 1), null);
+    placeBefore(wanted.slice(0, at), anchor);
+  } else placeBefore(wanted, null);
+  const report = wrap.querySelector('.playback-report');
+  if (media.some(item => item.kind === 'video' || item.kind === 'audio')) {
+    if (!report) wrap.append(reportControls());
+  } else report?.remove();
   return wrap;
 }
 
@@ -876,14 +913,14 @@ function buildMediaItem(item) {
     body.append(zoom);
   } else if (item.kind === 'video') {
     const video = el('video');
-    video.src = source;
+    video.src = watch(video, source, 'video', 'task');
     video.controls = true;
     video.preload = 'metadata';
     video.playsInline = true;
     body.append(video);
   } else if (item.kind === 'audio') {
     const audio = el('audio');
-    audio.src = workspaceUrl(item.url);
+    audio.src = watch(audio, workspaceUrl(item.url), 'audio', 'task');
     audio.controls = true;
     body.append(audio);
   } else {
@@ -910,6 +947,7 @@ function watchMediaError(body, item) {
   media.addEventListener('error', () => {
     const box = el('p', 'media-item__error');
     box.append(icon('alert'), el('span', null, '媒体无法预览，文件可能已移动或损坏。'));
+    unwatch(media);
     body.replaceChildren(box);
   });
 }
@@ -925,14 +963,21 @@ function openMediaLightbox(item) {
 mediaLightbox.addEventListener('click', (e) => { if (e.target === mediaLightbox) mediaLightbox.close(); });
 $('#media-lightbox-close').addEventListener('click', () => mediaLightbox.close());
 
-function renderDetail() {
+function renderDetail({ keepMedia = false } = {}) {
   const pane = $('#detail');
   const paneHadFocus = pane.contains(document.activeElement);
   const same = pane.dataset.owner === state.selectedId;
   const diagnosticsOpen = same && pane.querySelector('.job-diagnostics')?.open;
   const restoreSummary = same && document.activeElement?.matches('.job-diagnostics > summary');
+  const previousMedia = keepMedia && same && state.detailStatus === 'ready' && Array.isArray(state.detail?.media) && state.detail.media.length
+    ? pane.querySelector('.detail__media') : null;
+  const previousBar = previousMedia && pane.querySelector('.detail__bar');
+  const mediaAnchor = previousMedia && document.createComment('media');
   pane.dataset.owner = state.selectedId || '';
-  pane.replaceChildren();
+  if (!previousMedia) {
+    stopMedia(pane);
+    pane.replaceChildren();
+  }
 
   const bar = el('div', 'detail__bar');
   const close = el('button', 'btn btn--ghost btn--icon ui-press detail__close compact-action');
@@ -942,7 +987,8 @@ function renderDetail() {
   close.addEventListener('click', () => closeDetail());
   const title = el('p', 'detail__bar-title', state.selectedId ? `详情 · ${state.selectedId}` : '任务详情');
   bar.append(close, title);
-  pane.append(bar);
+  if (previousBar) previousBar.replaceWith(bar);
+  else pane.append(bar);
 
   const scroll = el('div', 'detail__scroll');
   if (state.detailStatus === 'loading') {
@@ -982,7 +1028,10 @@ function renderDetail() {
     diagnostics.open = Boolean(diagnosticsOpen);
     diagnostics.append(el('summary', null, '技术详情'), meta);
 
-    if (Array.isArray(task.media) && task.media.length) scroll.append(buildDetailMedia(task.media));
+    if (Array.isArray(task.media) && task.media.length) {
+      const section = buildDetailMedia(task.media, previousMedia);
+      scroll.append(mediaAnchor ?? section);
+    }
     else if (task.recovery === 'done') scroll.append(el('p', 'detail-media-note', '此任务已完成，没有可直接预览的本机媒体。'));
 
     if (task.slots?.length) diagnostics.append(buildDetailSlots(task.slots));
@@ -1009,7 +1058,15 @@ function renderDetail() {
     }
     scroll.append(diagnostics);
   }
-  pane.append(scroll);
+  if (previousMedia) {
+    // Replace the status and controls on either side, never the containing
+    // scroll or media section itself. Existing player focus also remains valid.
+    while (previousMedia.previousSibling) previousMedia.previousSibling.remove();
+    while (previousMedia.nextSibling) previousMedia.nextSibling.remove();
+    while (scroll.firstChild !== mediaAnchor) previousMedia.before(scroll.firstChild);
+    mediaAnchor.remove();
+    previousMedia.after(...scroll.childNodes);
+  } else pane.append(scroll);
   // 重建会丢焦点：浮层开着、或焦点本来就在详情里（如操作后被重建），放回关闭按钮
   if (!pane.contains(document.activeElement) && (paneHadFocus || document.body.dataset.detail === 'open')) {
     (restoreSummary ? pane.querySelector('.job-diagnostics > summary') : $('.detail__close'))?.focus();
@@ -1043,8 +1100,9 @@ function openDetail(opener) {
   $('#scrim').hidden = false;
   $('.detail__close')?.focus();
 }
-function closeDetail({ immediate = false, skipFocus = false } = {}) {
+function closeDetail({ immediate = false, skipFocus = false, pauseMedia = true } = {}) {
   if (document.body.dataset.detail !== 'open') return;
+  if (pauseMedia) $('#detail').querySelectorAll('video, audio').forEach(media => media.pause());
   const finish = () => {
     document.body.dataset.detail = 'closed';
     syncDetailIsolation();
@@ -1157,7 +1215,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 function handleBreakpointChange() {
-  if (mqDesktop.matches) closeDetail({ immediate: true });
+  if (mqDesktop.matches) closeDetail({ immediate: true, pauseMedia: false });
   syncDetailIsolation();
   placeSegmentedIndicator(false);
 }

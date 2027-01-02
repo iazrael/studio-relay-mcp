@@ -1,3 +1,4 @@
+import {watch, unwatch, mediaUrl, reportControls, attempt, observePromise, seekRequest} from './playback-diagnostics.mjs';
 import {workspaceUrl, lightPreview, previewUrl} from './browser.mjs';
 // Independent review panel. No mutation of draft, adoption, or render.
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -52,7 +53,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     function pause(){playing=false;cancelAnimationFrame(raf);players.forEach(({video})=>video.pause());play.textContent='播放';play.dataset.glyph='play';}
     function seek(t){
       time=Math.max(0,Math.min(t,Number(slider.max)||0));slider.value=String(time);elapsed.textContent=displayTime(time);
-      for(const {video,m} of players){if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.03)video.currentTime=m.sourceIn+time;}
+      for(const {video,m} of players){if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.03){seekRequest(video,m.sourceIn+time,'review-scrub');video.currentTime=m.sourceIn+time;}}
     }
     const makeCard=(side,id)=>{
       const m=pick(id),card=el('div',undefined,'sb-review__card'),heading=el('label',side+' · '),select=el('select');
@@ -63,7 +64,9 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       heading.append(select);card.append(heading);
       const media=el('div',undefined,'sb-review__media');
       if(Number.isFinite(m.width)&&Number.isFinite(m.height)&&m.width>0&&m.height>0)media.style.setProperty('--review-aspect',m.width+' / '+m.height);
-      const n=el(m.kind==='image'?'img':'video');n.src=previewUrl(m.url);
+      const n=el(m.kind==='image'?'img':'video');
+      const source=previewUrl(m.url);
+      n.src=m.kind==='video'?watch(n,source,side==='A'?'muted-review-a':'muted-review-b','review',{manualAttempt:true}):source;
       if(m.kind==='video'){
         n.playsInline=true;n.muted=true;n.preload='metadata';players.push({video:n,m,side});
         n.onloadedmetadata=()=>seek(time);
@@ -96,7 +99,8 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
         original=!original;
         cards.querySelectorAll('.sb-review__media img,.sb-review__media video').forEach((node,i)=>{
           const source=sides[i].m.url;
-          node.src=workspaceUrl(original?source:previewUrl(source));
+          const url=workspaceUrl(original?source:previewUrl(source));
+          node.src=node.tagName==='VIDEO'?mediaUrl(url):url;
         });
         play.disabled=!players.length;
         quality.textContent=original?'切回轻量预览':'查看原画';
@@ -109,7 +113,7 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       if(!playing)return;
       time=Math.min(Number(slider.max),startTime+(now-startWall)/1000);
       elapsed.textContent=displayTime(time);slider.value=String(time);
-      for(const {video,m} of playingPlayers())if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.15)video.currentTime=m.sourceIn+time;
+      for(const {video,m} of playingPlayers())if(video.readyState&&Math.abs(video.currentTime-(m.sourceIn+time))>.15){seekRequest(video,m.sourceIn+time,'review-sync');video.currentTime=m.sourceIn+time;}
       if(time>=Number(slider.max)){pause();seek(time);return;}
       raf=requestAnimationFrame(tick);
     }
@@ -119,7 +123,8 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
       if(playing){pause();return;}
       if(time>=Number(slider.max))seek(0);
       seek(time);playing=true;play.textContent='暂停';play.dataset.glyph='pause';
-      try{await Promise.all(playingPlayers().map(({video})=>video.play()));}
+      attempt('review',time);
+      try{await Promise.all(playingPlayers().map(({video})=>observePromise(video,video.play())));}
       catch{pause();return;}
       if(!playing)return;
       startWall=performance.now();startTime=time;raf=requestAnimationFrame(tick);
@@ -182,7 +187,8 @@ export function createShotReview(host,{projectId,api,getContext,onChanged=()=>{}
     // form. Required changes still focus the note before writing a review.
     actions.append(approved,changes);form.append(targetLabel,actions,note,markLabel,message);content.append(form);
     appendHistory();
-    cleanup=()=>{pause();mobile.removeEventListener('change',resize);for(const {video} of players){video.removeAttribute('src');video.load();}};
+    if(players.length)content.append(reportControls());
+    cleanup=()=>{pause();mobile.removeEventListener('change',resize);for(const {video} of players){unwatch(video);video.removeAttribute('src');video.load();}};
     repaint();
   }
   async function refresh(){

@@ -35,7 +35,7 @@ test('共享工作台：所有业务入口必须登录，两个独立会话均�
   // Every current business route family crosses the same server-side gate,
   // including actions which would otherwise be accepted with write enabled.
   const ep='/api/projects/'+encodeURIComponent(project),job='/api/tasks/test-job',render=ep+'/renders/00000000-0000-4000-8000-000000000001';
-  const reads=['/api/workspaces','/api/projects',ep+'/assets',ep+'/storyboard-draft',ep+'/timeline',ep+'/readiness',ep+'/reviews',ep+'/narrations',
+  const reads=['/api/playback-diagnostics?pb='+'a'.repeat(32),'/api/workspaces','/api/projects',ep+'/assets',ep+'/storyboard-draft',ep+'/timeline',ep+'/readiness',ep+'/reviews',ep+'/narrations',
     ep+'/shots/shot-1/first-frame',ep+'/shots/shot-1/generation',ep+'/renders',render,job,'/api/tasks','/api/slots','/api/events',
     '/api/ai/shot','/api/ai/capabilities','/api/ai/suggestions/test','/api/ai/suggestions/test/events','/api/ai/demo-shot',
     '/media/'+media,'/media/'+media+'?preview=proxy','/app.js','/workspace-entry.mjs','/tools/workbench-storyboard.mjs'];
@@ -63,6 +63,10 @@ test('共享工作台：所有业务入口必须登录，两个独立会话均�
     const r=await req('/media/'+media+'?workspace=science',{headers:{cookie:c,range:'bytes=2-4'}});
     assert.equal(r.status,206);assert.equal(await r.text(),'234');assert.equal(r.headers.get('cache-control'),'no-store');
   }
+  const pb='5'.repeat(32), query='?workspace=science&pb='+pb, report='/api/playback-diagnostics'+query;
+  await (await req('/media/'+media+query,{headers:{cookie}})).arrayBuffer();
+  assert.equal((await (await req(report,{headers:{cookie}})).json()).found,true);
+  assert.equal((await (await req(report,{headers:{cookie:other}})).json()).found,false,'even a known trace id is isolated by login session');
   const forged=await req('/api/workspaces',{headers:{cookie:'studio_workbench_session='+'a'.repeat(64)}});assert.equal(forged.status,401);
   assert.equal((await req('/auth/logout',{method:'POST',headers:{cookie,origin:'http://untrusted.example'}})).status,403);
   const stream=await req('/api/events?workspace=science',{headers:{cookie}});assert.equal(stream.status,200);

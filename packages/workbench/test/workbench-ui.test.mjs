@@ -4,7 +4,7 @@
 // 服务用 tools/workbench.mjs 的 createWorkbench 临时起，素材在临时目录，不碰真实 projects/。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -324,4 +324,31 @@ test('手机轻量预览用图片缩略图，代理失败仍可切回原画并�
   await page.getByRole('button',{name:'放大查看'}).waitFor();
   await page.getByRole('button',{name:'切回轻量预览'}).click();
   await page.locator('.media-error').waitFor();
+});
+
+test('从手机素材预览导出音频诊断：关联同一次媒体请求，不包含文件名，不主动上传', async t => {
+  const page = await openPage();
+  t.after(() => page.close());
+  const requests = [];
+  page.on('request', req => requests.push({ method:req.method(), url:new URL(req.url()) }));
+  await page.getByRole('button', { name:'voice.wav' }).click();
+  const audio = page.locator('#preview audio');
+  const tagged = new URL(await audio.getAttribute('src'), origin);
+  assert.match(tagged.searchParams.get('pb'), /^[0-9a-f]{32}$/);
+  assert.match(tagged.searchParams.get('pa'), /^[0-9a-f]{12}$/);
+  assert.equal(await page.locator('#stage [src*="pb="]').count(), 0, '缩略图读取不记为播放');
+  await audio.evaluate(el => el.play());
+  await page.waitForFunction(() => document.querySelector('#preview audio').currentTime > .05);
+  await page.locator('#preview .playback-report summary').click();
+  assert.equal(requests.some(req => req.url.pathname === '/api/playback-diagnostics'), false);
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', {name:'下载诊断'}).click();
+  const file = await downloading;
+  const raw = await readFile(await file.path(), 'utf8'), report = JSON.parse(raw);
+  assert.equal(report.pb, tagged.searchParams.get('pb'));
+  assert.ok(report.events.some(e => e.type === 'media.playing' && e.surface === 'asset' && e.role === 'audio'));
+  assert.ok(report.server.events.some(e => e.type === 'request' && e.clientAssetTag === tagged.searchParams.get('pa')));
+  assert.ok(report.server.events.some(e => e.type === 'request' && e.resource === 'asset-index'), '真实素材清单 GET 和播放请求共享同一诊断号');
+  assert.ok(!raw.includes('voice.wav') && !raw.includes(ISSUE_A) && !raw.includes(tagged.pathname));
+  assert.deepEqual(requests.filter(req => req.url.pathname === '/api/playback-diagnostics').map(req => req.method), ['GET']);
 });

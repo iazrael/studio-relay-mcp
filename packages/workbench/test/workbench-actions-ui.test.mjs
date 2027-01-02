@@ -24,11 +24,13 @@ const PNG_1PX = Buffer.from(
 );
 
 const STATIC_FILES = new Map([
+  ['/playback-diagnostics.mjs','playback-diagnostics.mjs'],
   ['/workspace-entry.mjs','workspace-entry.mjs'], ['/browser.mjs','browser.mjs'],
   ['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css'],
   ['/tasks.html', 'tasks.html'], ['/tasks.js', 'tasks.js'], ['/tasks.css', 'tasks.css'],
 ]);
 const STATIC_TYPES = {
+  'playback-diagnostics.mjs':'text/javascript; charset=utf-8',
   'workspace-entry.mjs':'text/javascript; charset=utf-8', 'browser.mjs':'text/javascript; charset=utf-8',
   'index.html': 'text/html; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
@@ -741,4 +743,49 @@ test('核对指纹变化：提示重新核对并使旧指纹失效，不自动�
   assert.equal(counts.posts.length,3);
   assert.equal(counts.posts[2].body.fingerprint,undefined);
   await page.click('#action-dialog-cancel');
+});
+
+test('正在试听时收到 SSE：保留同一产物播放器；换产物重置；关闭详情立即暂停', async () => {
+  mock.reset(); seedBase();
+  const asset = { id:'m-audio', name:'probe.wav', kind:'audio', url:'/media/voice', role:'result' };
+  state.detail['a-complete'].media = [asset];
+  // Loopback fixture: real PCM decoding and playback with no provider access.
+  const samples = 16000 * 10, wav = Buffer.alloc(44 + samples, 128);
+  wav.write('RIFF'); wav.writeUInt32LE(samples + 36, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(samples, 40);
+  const fulfill = route => route.fulfill({contentType:'audio/wav', body:wav});
+  await page.route('**/media/voice*', fulfill);
+  const viewport = page.viewportSize();
+  try {
+    await page.setViewportSize({width:393,height:852});
+    await gotoTasks();
+    await page.click('.task-row[data-id="a-complete"]');
+    await page.locator('#detail audio').evaluate(async el => { window.currentAudio = el; await el.play(); });
+    await page.waitForFunction(() => window.currentAudio.currentTime > .05);
+    const initialTime = await page.locator('#detail audio').evaluate(el=>el.currentTime);
+    state.detail['a-complete'].result = {marker:'updated by SSE'};
+    // New unrelated reference must not break the existing audio transport.
+    state.detail['a-complete'].media = [{id:'img',kind:'image',url:'/media/img-ok',name:'img.png'},asset];
+    mock.pushInvalidate();
+    await page.waitForFunction(()=>!!document.querySelector('#detail .media-item__zoom'));
+    assert.equal(await page.evaluate(()=>window.currentAudio===document.querySelector('#detail audio')),true);
+    assert.ok(await page.evaluate(()=>window.currentAudio.isConnected&&!window.currentAudio.paused));
+    assert.ok(await page.evaluate(time=>window.currentAudio.currentTime>=time, initialTime));
+    assert.match(await page.textContent('#detail'), /updated by SSE/);
+
+    state.detail['a-complete'].media = [{...asset,id:'replacement',url:'/media/voice-replacement'}];
+    mock.pushInvalidate();
+    await page.waitForFunction(()=>document.querySelector('#detail audio')?.getAttribute('src').startsWith('/media/voice-replacement?'));
+    assert.equal(await page.evaluate(()=>window.currentAudio.isConnected),false);
+    assert.equal(await page.evaluate(()=>window.currentAudio.paused),true);
+    assert.deepEqual(await page.locator('#detail audio').evaluate(el=>({time:el.currentTime,paused:el.paused})),{time:0,paused:true});
+    await page.locator('#detail audio').evaluate(el=>el.play());
+    await page.locator('#detail .detail__close').click();
+    assert.equal(await page.locator('#detail audio').evaluate(el=>el.paused),true);
+  } finally {
+    await page.unroute('**/media/voice*', fulfill);
+    await page.setViewportSize(viewport);
+  }
 });

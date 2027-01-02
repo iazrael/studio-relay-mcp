@@ -91,7 +91,7 @@ export function createWorkbenchAuth(raw){
       drop(token(req));
       const id=randomBytes(32).toString('hex');
       const timer=setTimeout(()=>drop(id),lifetime);timer.unref();
-      sessions.set(id,{expires:now+lifetime,timer,streams:new Set()});
+      sessions.set(id,{playbackOwner:randomBytes(12).toString('hex'),expires:now+lifetime,timer,streams:new Set()});
       setCookie(res,id,lifetime/1000);return redirect(res,next);
     }
     if(pathname==='/auth/logout'){
@@ -104,6 +104,7 @@ export function createWorkbenchAuth(raw){
       res.writeHead(401,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
       return res.end(JSON.stringify({error:'请先登录或重新登录。',code:'LOGIN_REQUIRED'}));
     }
+    res.playbackOwner=session.playbackOwner; // Ephemeral partition key; not a credential or exported identity.
     return false;
   }};
 }

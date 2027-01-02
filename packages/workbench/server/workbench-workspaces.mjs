@@ -49,8 +49,8 @@ export function createWorkspaceRegistry({workspacesRoot}){
   return {
     async available(){return [...(await discover()).byId.values()].filter(w=>w.available);},
     async list(writable){const {byId,collection}=await discover();return {workspaces:[...byId.values()].map(publicInfo).sort((a,b)=>a.id.localeCompare(b.id)),writable,canCreate:writable&&!!collection};},
-    async get(id){if(!validWorkspaceId(id))fail(400,'请先选择工作区。');const {byId,rejected}=await discover();
-      if(rejected.has(id))fail(409,'多个目录声明相同工作区编号。');const entry=byId.get(id);if(!entry)fail(404,'工作区不存在或尚未登记。');if(!entry.available)fail(503,'工作区未连接，请检查挂载和配置。');return entry;},
+    async get(id,{allowOffline=false}={}){if(!validWorkspaceId(id))fail(400,'请先选择工作区。');const {byId,rejected}=await discover();
+      if(rejected.has(id))fail(409,'多个目录声明相同工作区编号。');const entry=byId.get(id);if(!entry)fail(404,'工作区不存在或尚未登记。');if(!entry.available&&!allowOffline)fail(503,'工作区未连接，请检查挂载和配置。');return entry;},
     async create(data){
       if(!obj(data)||Object.keys(data).some(k=>!['id','name','defaults'].includes(k)))fail(400,'创建工作区只接受编号、名称和默认设置。');
       const m=validateWorkspace({schemaVersion:1,...data}),{byId,collection,rejected}=await discover();

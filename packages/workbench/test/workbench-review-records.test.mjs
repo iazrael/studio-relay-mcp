@@ -90,6 +90,17 @@ ui('mobile Chromium compares real clips at one time and records review without a
   assert.ok(Math.abs(await b.evaluate(v=>v.currentTime)-.8)<.05);
   assert.match(await page.locator('.sb-review__target').textContent(),/^B ·/);assert.equal(await page.locator('select[aria-label=审片对象]').count(),0);
   assert.equal(await page.locator('.sb-review__pair').getAttribute('data-review-side'),'B');
+  // Only the visible side plays on phone; A/B is intentionally muted. One click
+  // is one diagnostic attempt (desktop can start two elements in the same run).
+  await page.getByRole('button',{name:'播放',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-side=B] video').currentTime > .85);
+  await page.getByRole('button',{name:'暂停',exact:true}).click();
+  const report = await page.evaluate(async ()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  assert.equal(report.events.filter(e=>e.type==='intent.play'&&e.surface==='review').length,1);
+  assert.ok(report.events.some(e=>e.type==='media.playing'&&e.role==='muted-review-b'&&e.muted));
+  assert.ok(!report.events.some(e=>e.type==='media.playing'&&e.role==='muted-review-a'));
+  await slider.evaluate(n=>{n.value='.8';n.dispatchEvent(new Event('input'));});
+
   await page.evaluate(()=>window.scrollTo(0,0));
   const monitor=await b.boundingBox(),controls=await page.locator('.sb-review__controls').boundingBox();
   assert.ok(monitor.height<=844*.42+1,JSON.stringify(monitor));
