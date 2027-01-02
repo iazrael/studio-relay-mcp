@@ -6,9 +6,13 @@ const wait=7000;
 const readyWait=30000;
 const panelWait=15000;
 const agent='button[aria-label="Flow Agent"]';
-const editor='.ProseMirror[aria-label="What do you want to create?"]';
+const legacyEditor='.ProseMirror[aria-label="What do you want to create?"]';
+const slashGoalEditor='.ProseMirror[aria-label*="for direct prompting"]';
+const directVideoEditor='.ProseMirror[aria-label="Describe the video"]';
+const directImageEditor='.ProseMirror[aria-label="Describe the image"], .ProseMirror[aria-label^="Describe the "]';
+const anyPromptEditor=[legacyEditor,directVideoEditor,directImageEditor,slashGoalEditor].join(', ');
 const header='button[aria-label="Settings trigger"]';
-const panel='.cdk-overlay-pane:has(button[role="radio"] .toggle-text:text-is("Video"))';
+const panel='.cdk-overlay-pane:has(button[role="radio"] .toggle-text:text-is("Video")), .cdk-overlay-pane:has(button[aria-label="Select model family"])';
 const card='flow-grid-tile-container:has(flow-video-tile)';
 const download='button[aria-label="Download media"]';
 const timeline='flow-scene-timeline';
@@ -124,12 +128,53 @@ async function checkBlocker(page) {
   if(await vis(page,blocker).filter({hasText:/Rights to use|Permission denied|Sign in|Verify|Generation failed/i}).count())
     throw new Error('Flow 显示验证、使用权确认、权限或生成错误，请在网页核对。');
 }
-async function ordinaryEditor(page,r) {
+async function dismissFlowWalkthrough(page) {
+  const skip=vis(page,'flow-agent-centric-walkthrough button, button').filter({hasText:/^Skip$/});
+  if(await skip.count()===1) {
+    await skip.first().evaluate(b=>b.click()).catch(()=>{});
+    await sleep(300);
+  }
+}
+
+async function ordinaryEditor(page,r,command=null) {
   await assertProject(page,r);
-  const toggle=await one(page,agent,readyWait,'Flow Agent 按钮');
-  if (await toggle.getAttribute('aria-pressed')==='true') await click(toggle,'Flow Agent 开关');
-  const prompt=await one(page,editor,readyWait,'提示词输入框');
-  if (await toggle.getAttribute('aria-pressed')!=='false') throw new Error('Flow Agent 未关闭。');
+  await vis(page,`${agent}, ${anyPromptEditor}`).first().waitFor({timeout:readyWait}).catch(()=>{});
+  await dismissFlowWalkthrough(page);
+  if(await vis(page,agent).count()) {
+    const toggle=await one(page,agent,readyWait,'Flow Agent 按钮');
+    if (await toggle.getAttribute('aria-pressed')==='true') await click(toggle,'Flow Agent 开关');
+    const prompt=await one(page,legacyEditor,readyWait,'提示词输入框');
+    if (await toggle.getAttribute('aria-pressed')!=='false') throw new Error('Flow Agent 未关闭。');
+    return prompt;
+  }
+  const targetCmd=command ?? '/video';
+  const expectedDirect=targetCmd==='/image'?'.ProseMirror[aria-label^="Describe the "]':directVideoEditor;
+  const needSwitch=async()=>{
+    if(!await vis(page,expectedDirect).count()) return true;
+    if(targetCmd==='/animate') return await vis(page,'button[aria-label="Swap first and last frames"]').count()===0;
+    if(targetCmd==='/video') return await vis(page,'button[aria-label="Swap first and last frames"]').count()>0;
+    return false;
+  };
+  if(await needSwitch()) {
+    const rmCmd=vis(page,'button[aria-label="Remove command"]');
+    if(await rmCmd.count()===1) {
+      if(text(await bodyText(vis(page,anyPromptEditor).first()))) throw new Error('Flow 已有草稿，未覆盖。');
+      if(await vis(page,'button[aria-label="Image ingredient"] img, button[aria-label="Ingredient"] img').count())
+        throw new Error('Flow 编辑器已有草稿或参考素材。');
+      await click(rmCmd.first(),'移除当前斜杠命令');
+      await until(async()=>await vis(page,slashGoalEditor).count()===1,{error:'Flow 未返回命令选择框。'});
+    }
+    const goal=await one(page,slashGoalEditor,readyWait,'提示词输入框');
+    if(text(await bodyText(goal))) throw new Error('Flow 已有草稿，未覆盖。');
+    await click(goal,'提示词输入框');
+    await page.keyboard.type('/');
+    const opt=vis(page,'[role="option"]').filter({hasText:new RegExp('\\'+targetCmd+'\\b','i')});
+    try { await opt.first().waitFor({timeout:wait}); }
+    catch (error) { throw new Error(`Flow 等待直接生成命令 ${targetCmd} 超时。`,{cause:error}); }
+    await click(opt.first(),`直接生成命令 ${targetCmd}`);
+  }
+  const prompt=await one(page,expectedDirect,readyWait,'提示词输入框');
+  await one(page,header,wait,'生成设置按钮');
   return prompt;
 }
 function checked(scope,value) {
@@ -145,9 +190,11 @@ async function choose(scope,value) {
 const modelText=async scope=>compact(await bodyText(await one(scope,'.model-select-trigger-content'))).replace(/\s+arrow_drop_down$/,'');
 async function currentSummary(settings) {
   const summary=compact(await bodyText(settings));
-  const fields=summary.match(/^Video · (\d+p) · (\d+)s crop_(9_16|16_9) x(\d)$/);
-  if(!fields) return null;
-  return {resolution:fields[1],seconds:Number(fields[2]),aspect:fields[3].replace('_',':'),outputs:Number(fields[4])};
+  const legacy=summary.match(/^Video · (\d+p) · (\d+)s crop_(9_16|16_9) x(\d)$/);
+  if(legacy) return {resolution:legacy[1],seconds:Number(legacy[2]),aspect:legacy[3].replace('_',':'),outputs:Number(legacy[4])};
+  const direct=summary.match(/^(?:.+?\s+)?(?:(\d+p)\s+)?crop_(9_16|16_9)\s+(\d+)s\s+x(\d)$/);
+  if(direct) return {resolution:direct[1]??null,seconds:Number(direct[3]),aspect:direct[2].replace('_',':'),outputs:Number(direct[4])};
+  return null;
 }
 async function generationSettings(page,args,apply) {
   const settings=await one(page,header);
@@ -155,9 +202,17 @@ async function generationSettings(page,args,apply) {
   await click(settings);
   await scope.waitFor({timeout:wait});
   try{
-    const required=['Video',(args.start_frame || args.end_frame)?'Frames':'Ingredients',args.aspect_ratio,'x1'];
+    const hasVideoRadio=await vis(scope,'button[role="radio"] .toggle-text').filter({hasText:/^Video$/i}).count()>0;
+    const submode=(args.start_frame || args.end_frame)?'Frames':'Ingredients';
+    const hasSubmodeRadio=hasVideoRadio && await vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+submode+'$','i')}).count()>0;
+    const required=[
+      ...(hasVideoRadio?['Video']:[]),
+      ...(hasSubmodeRadio?[submode]:[]),
+      args.aspect_ratio,
+      'x1',
+    ];
     if (apply) {
-      await choose(scope,required[0]);
+      if(hasVideoRadio) await choose(scope,'Video');
       const current=await modelText(scope);
       if(current!==args.model){
         await click(await one(scope,'button[aria-label="Select model family"]'));
@@ -167,31 +222,42 @@ async function generationSettings(page,args,apply) {
         await click(choice);
         await until(async()=>await modelText(scope)===args.model,{error:'Flow 未确认请求的模型。'});
       }
-      for(const value of required.slice(1)) await choose(scope,value);
+      for(const value of required.filter(v=>v!=='Video')) await choose(scope,value);
       if(args.resolution && await checked(scope,args.resolution).count()!==1) {
         const resolution=vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+args.resolution+'$','i')});
-        // Fixed-format models expose the resolution only in the summary.
+        // Fixed-format models expose the resolution only in the summary (or omit it when model-fixed at 720p).
         if(await resolution.count()) await choose(scope,args.resolution);
       }
-      const slider=vis(scope,'input[type="range"][aria-label="Length"]');
-      const summary=await currentSummary(settings);
-      if(summary && summary.seconds!==args.duration_seconds && await slider.count()===1) {
-        let observed=summary.seconds;
-        for(let i=0;i<15 && observed!==args.duration_seconds;i++){
-          const direction=Math.sign(args.duration_seconds-observed);
-          await slider.press(direction>0?'ArrowRight':'ArrowLeft',{timeout:wait});
-          const reading=await currentSummary(settings);
-          if(!reading || Math.sign(reading.seconds-observed)!==direction) throw new Error('Flow 时长控件不能到达请求的秒数。');
-          observed=reading.seconds;
+      const durRadioLabel=`${args.duration_seconds}s`;
+      const durRadio=vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+durRadioLabel+'$','i')});
+      if(await durRadio.count()===1) {
+        await choose(scope,durRadioLabel);
+      } else {
+        const slider=vis(scope,'input[type="range"][aria-label="Length"]');
+        const summary=await currentSummary(settings);
+        if(summary && summary.seconds!==args.duration_seconds && await slider.count()===1) {
+          let observed=summary.seconds;
+          for(let i=0;i<15 && observed!==args.duration_seconds;i++){
+            const direction=Math.sign(args.duration_seconds-observed);
+            await slider.press(direction>0?'ArrowRight':'ArrowLeft',{timeout:wait});
+            const reading=await currentSummary(settings);
+            if(!reading || Math.sign(reading.seconds-observed)!==direction) throw new Error('Flow 时长控件不能到达请求的秒数。');
+            observed=reading.seconds;
+          }
         }
       }
     }
     for(const value of required) if(await checked(scope,value).count()!==1) throw new Error('Flow 未确认选项：'+value+'。');
+    const durCheck=vis(scope,'button[role="radio"] .toggle-text').filter({hasText:new RegExp('^'+args.duration_seconds+'s$','i')});
+    if(await durCheck.count()===1 && await checked(scope,`${args.duration_seconds}s`).count()!==1)
+      throw new Error('Flow 未确认选项：'+args.duration_seconds+'s。');
     if(await modelText(scope)!==args.model) throw new Error('Flow 未确认请求的模型。');
     const summary=await currentSummary(settings);
+    const hasResRadios=await vis(scope,'button[role="radio"] .toggle-text').filter({hasText:/^\d+p$/i}).count()>0;
+    const effectiveRes=summary?.resolution ?? (!hasResRadios && args.resolution==='720p' ? '720p' : null);
     if(!summary || summary.seconds!==args.duration_seconds || summary.aspect!==args.aspect_ratio || summary.outputs!==1 ||
-      args.resolution && summary.resolution!==args.resolution) throw new Error('Flow 未确认画幅、生成秒数、分辨率或输出数量。');
-    return summary;
+      (args.resolution && effectiveRes!==args.resolution)) throw new Error('Flow 未确认画幅、生成秒数、分辨率或输出数量。');
+    return {...summary,resolution:effectiveRes ?? summary.resolution};
   }finally{
     if(await scope.isVisible()){
       await page.keyboard.press('Escape');
@@ -239,11 +305,13 @@ async function attachFrame(page,file,signal,slot='Start',expectedBefore=0) {
         throw new Error(`Flow ${label}搜索结果已变化，未上传。`);
       await search.fill('',{timeout:wait});
     }
-    const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(button(picker,'Upload media'),`上传${label}按钮`,panelWait)]);
+    const uploadBtn=picker.getByRole('button',{name:/Upload media/i});
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser',{timeout:panelWait}),click(uploadBtn,`上传${label}按钮`,panelWait)]);
     await chooser.setFiles(file,{timeout:panelWait});
     const appearBy=Date.now()+60000;
     await until(async()=>{
       await checkBlocker(page);
+      if(!await picker.isVisible() && await vis(page,chip).count()===expectedBefore+1) return true;
       const pending=await uploading.count();
       const count=await option.count();
       if(pending>1 || count>1) throw new Error('Flow 本轮上传出现多个同名选项。');
@@ -252,11 +320,21 @@ async function attachFrame(page,file,signal,slot='Start',expectedBefore=0) {
       return count===1;
     },{timeoutMs:240000,signal,error:`Flow ${label}上传超过 4 分钟仍未完成，请在网页核对上传状态，未提交生成。`});
   }
-  if(await option.getAttribute('aria-selected',{timeout:wait})!=='true') await click(option,`上传的${label}选项`,panelWait);
-  await until(async()=>await option.getAttribute('aria-selected',{timeout:wait})==='true',{error:`Flow 未选中上传的${label}。`});
-  await click(button(picker,'Add to prompt'),'添加到提示词按钮',panelWait);
-  try { await picker.waitFor({state:'hidden',timeout:panelWait}); }
-  catch (error) { throw new Error(`Flow ${label}选择弹窗未关闭。`,{cause:error}); }
+  if(await picker.isVisible()) {
+    const alreadySel=(await option.count()===1) && await option.evaluate(el=>el.getAttribute('aria-selected')==='true').catch(()=>false);
+    const addBtn=picker.getByRole('button',{name:'Add to prompt',exact:true});
+    if(!alreadySel || !await addBtn.isVisible()) {
+      await click(option,`上传的${label}选项`,panelWait);
+    }
+    await until(async()=>!await picker.isVisible() ||
+      (await option.count()===1 && await option.getAttribute('aria-selected',{timeout:wait}).catch(()=>null)==='true'),
+      {error:`Flow 未选中上传的${label}。`});
+    if(await picker.isVisible() && await addBtn.isVisible()) {
+      await click(addBtn,'添加到提示词按钮',panelWait);
+    }
+    try { await picker.waitFor({state:'hidden',timeout:panelWait}); }
+    catch (error) { throw new Error(`Flow ${label}选择弹窗未关闭。`,{cause:error}); }
+  }
   const expectedAfter=expectedBefore+1;
   await until(async()=>{
     await checkBlocker(page);
@@ -329,8 +407,26 @@ const trackedPrompt=(args,proof)=>proof.tag ? args.prompt.trim()+' [reference '+
 
 export async function inspectNative(page,r,tool,input) {
   await checkNative(page,r,'flow_video');
-  if(tool==='flow_preflight') return {settings:await currentSummary(await one(page,header)),
-    draft:Boolean(text(await bodyText(await one(page,editor)))),agent_enabled:await (await one(page,agent)).getAttribute('aria-pressed')==='true'};
+  if(tool==='flow_preflight') {
+    await assertProject(page,r);
+    await vis(page,`${agent}, ${anyPromptEditor}`).first().waitFor({timeout:readyWait});
+    await dismissFlowWalkthrough(page);
+    if(await vis(page,agent).count()) {
+      return {
+        settings:await currentSummary(await one(page,header)),
+        draft:Boolean(text(await bodyText(await one(page,legacyEditor)))),
+        agent_enabled:await (await one(page,agent)).getAttribute('aria-pressed')==='true',
+      };
+    }
+    const ed=await one(page,anyPromptEditor,readyWait,'提示词输入框');
+    const inSlashAgent=await vis(page,slashGoalEditor).count()===1;
+    const settingsVis=await vis(page,header).count()===1;
+    return {
+      settings:settingsVis ? await currentSummary(vis(page,header).first()) : null,
+      draft:Boolean(text(await bodyText(ed))),
+      agent_enabled:inSlashAgent,
+    };
+  }
   const rows=await gallery(page);
   if(tool==='flow_list_assets') return {assets:rows.map(row=>({
     thumbnail_key:row.image?fingerprint(row.image):null,pending:pendingCard(row),
@@ -395,7 +491,8 @@ export async function runNativeVideo({page,r,args,plan,signal,markSubmitted,afte
   const tag=args.track_result?randomUUID():undefined;
   const sent=trackedPrompt(args,{tag});
   stage('prepare');
-  const prompt=await ordinaryEditor(page,r);
+  const videoCmd=(frame || endFrame)?'/animate':'/video';
+  const prompt=await ordinaryEditor(page,r,videoCmd);
   if(text(await bodyText(prompt))) throw new Error('Flow 已有草稿，未覆盖。');
   await generationSettings(page,args,true);
   let attachedFrames=0;
@@ -532,7 +629,7 @@ export async function runNativeImage(context) {
   const {page,r,args,plan,markSubmitted,protect,stage,signal,recovery}=context;
   if(recovery) return downloadImage(context,recovery.image_id);
   stage('prepare');
-  const prompt=await ordinaryEditor(page,r);
+  const prompt=await ordinaryEditor(page,r,'/image');
   const chips=vis(page,'button[aria-label="Ingredient"] img, button[aria-label="Image ingredient"] img');
   if(text(await bodyText(prompt)) || await chips.count()) throw new Error('Flow 编辑器已有草稿或参考素材。');
   await imageSettings(page,args,plan,true);
