@@ -33,15 +33,22 @@ function destination(id, preserveLink=false) {
   return url.href;
 }
 
-function picker(data,initial=false) {
-  const dialog=node('dialog',null,'workspace-dialog');
-  const heading=node('h2','切换工作区');
-  dialog.setAttribute('aria-labelledby','workspace-picker-title');heading.id='workspace-picker-title';
-  const bar=node('header');bar.append(heading,modalCloseButton('关闭工作区选择',()=>dialog.close()));
-  const list=node('div',null,'workspace-list');dialog.append(bar,list);
+const lastWorkspaceKey='workbench:last-workspace';
+function rememberWorkspace(id){try{localStorage.setItem(lastWorkspaceKey,id);}catch{}}
+function rememberedWorkspace(){try{return localStorage.getItem(lastWorkspaceKey);}catch{return null;}}
+
+function picker(data,initial=false,container=null) {
+  const dialog=container??node('dialog',null,'workspace-dialog');
+  if(!container){
+    const heading=node('h2','切换工作区');
+    dialog.setAttribute('aria-labelledby','workspace-picker-title');heading.id='workspace-picker-title';
+    const bar=node('header');bar.append(heading,modalCloseButton('关闭工作区选择',()=>dialog.close()));
+    dialog.append(bar);
+  }
+  const list=node('div',null,'workspace-list');dialog.append(list);
   for(const row of data.workspaces){
     const selected=row.id===workspaceId&&row.available;
-    const b=button('',()=>{if(selected){dialog.close();return;}
+    const b=button('',()=>{rememberWorkspace(row.id);if(selected){dialog.close();return;}
       location.assign(destination(row.id,initial));},'workspace-choice');
     b.disabled=!row.available;
     b.append(node('span',row.name||row.id),node('small',!row.available?'离线':selected?'✓':'›'));
@@ -73,11 +80,12 @@ function picker(data,initial=false) {
     form.append(error,submit);
     form.onsubmit=async e=>{e.preventDefault();if(submit.disabled)return;submit.disabled=true;error.textContent='';
       try{const r=await registry('POST',{id:id.value.trim(),name:name.value.trim(),defaults:{style:style.value,exportPreset:preset.value}});
-        location.assign(destination(r.workspace.id));}
+        rememberWorkspace(r.workspace.id);location.assign(destination(r.workspace.id));}
       catch(err){error.textContent=err.message;submit.disabled=false;}
     };
     dialog.append(create,form);
   }
+  if(container)return;
   const exit=logout();if(exit)dialog.append(exit);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);dialog.showModal();
@@ -87,7 +95,7 @@ function gate(title,message,data=null) {
   const section=node('main',null,'workspace-gate');const card=node('section');
   const heading=node('h1',title),status=node('p',message);status.setAttribute('role','status');
   card.append(heading,status);
-  if(data){const b=button(data.workspaces.length?'选择工作区':'管理工作区',()=>picker(data,!workspaceId),'btn btn--primary');card.append(b);}
+  if(data)picker(data,!workspaceId,card);
   card.append(button('重新读取',()=>location.reload(),'btn btn--ghost'));
   const exit=logout();if(exit)card.append(exit);
   section.append(card);document.body.append(section);
@@ -98,8 +106,12 @@ async function boot(){
     let data;
     try{data=await registry();}catch{gate('工作区暂不可用','无法读取本机工作区列表。');return;}
     const current=data.workspaces.find(w=>w.id===workspaceId);
-    if(!workspaceId && data.workspaces.length===1 && data.workspaces[0].available){
-      location.replace(destination(data.workspaces[0].id,true));return;
+    // First arrival always shows the available workspace list, even if there
+    // is only one. A plain homepage can recall a choice made in this browser.
+    // Unscoped deep links must not guess which workspace owns a project.
+    if(!workspaceId&&page==='app'&&!location.search&&!location.hash){
+      const remembered=data.workspaces.find(w=>w.id===rememberedWorkspace()&&w.available);
+      if(remembered){location.replace(destination(remembered.id,true));return;}
     }
     if(!current?.available){
       gate(workspaceId?'工作区不可用':'选择工作区',workspaceId?'请连接原磁盘并确认工作区已登记。':

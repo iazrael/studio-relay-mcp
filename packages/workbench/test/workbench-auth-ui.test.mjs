@@ -27,12 +27,15 @@ test('iPhone 15 Pro 与桌面：真实登录、深链接、共用工作区、独
     await page.getByLabel('密码').fill(password);
     await page.getByRole('button',{name:'登录',exact:true}).click();
   };
-  await a.goto(base+'/?workspace=science');
+  await a.goto(base+'/');
   assert.equal(new URL(a.url()).pathname,'/auth/login');
   assert.equal(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await fill(a,'alice','wrong');
   await a.getByRole('alert').waitFor();assert.equal(await a.getByRole('alert').textContent(),'账号或密码不正确。');
   await fill(a,'alice','test-password-A');
+  await a.getByRole('heading',{name:'选择工作区',exact:true}).waitFor();
+  assert.equal(new URL(a.url()).searchParams.get('workspace'),null);
+  await a.getByRole('button',{name:'科普 ›'}).click();
   await a.getByRole('button',{name:project,exact:true}).waitFor();
   assert.equal(new URL(a.url()).searchParams.get('workspace'),'science');
   await b.goto(base+'/?workspace=science');

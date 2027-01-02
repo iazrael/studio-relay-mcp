@@ -974,6 +974,7 @@ html:has(.workspace-gate):not([data-workspace-ready]) body>:not(.workspace-gate,
 .workspace-gate h1,.workspace-dialog h2{margin:0;font-size:18px}
 .workspace-gate p,.workspace-list p,.workspace-form p{color:var(--text-2);font-size:14px}
 .workspace-gate button{margin:4px 6px 0 0}
+.workspace-gate .workspace-choice{margin:0}
 .workspace-dialog{width:min(368px,calc(100vw - 24px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto}
 .workspace-dialog::backdrop{background:#14263d69}
 .workspace-dialog header,.workspace-choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
