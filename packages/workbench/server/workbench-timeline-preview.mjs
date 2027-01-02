@@ -71,11 +71,12 @@ async function prepare(root,project,input,signal){
   // Resolve overlap by existing first matching shot priority, then insert black gap
   // and postroll frames. Timeline edit source offsets stay on the parent clock.
   const points=[...new Set([0,frames,...model.picture.flatMap(s=>[boundary(s.start),boundary(s.end)])])].sort((a,b)=>a-b);
+  const tail=model.picture.reduce((a,b)=>a.end>b.end?a:b);
   const segments=[];
   for(let i=0;i+1<points.length;i++){
     const start=points[i],end=points[i+1];if(end<=start)continue;
     const seg=model.picture.find(s=>boundary(s.start)<=start&&start<boundary(s.end))??
-      (start>=boundary(model.pictureEnd)?model.picture.at(-1):undefined);
+      (start>=boundary(model.pictureEnd)?tail:undefined);
     const previous=segments.at(-1);
     if(previous&&previous.seg===seg){previous.end=end;continue;}
     segments.push({start,end,seg});

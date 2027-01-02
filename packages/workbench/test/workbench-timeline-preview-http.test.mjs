@@ -100,6 +100,15 @@ test('continuous playback HTTP: original/dirty, duration, pixel cuts and audio, 
    for(let i=0;i<40&&['queued','running'].includes(result.status);i++){await sleep(25);result=await (await fetch(timingOrigin+route+'/'+result.id+suffix())).json();}
    assert.equal(result.status,'failed');assert.equal(result.error.code,'PREVIEW_TIMEOUT');
  }finally{await timingApp.close();}
+ // Original sources can be ordered differently than their start times.
+ // The postroll needs the latest ending image, not the last array member.
+ const reversed=JSON.parse(original);reversed.shots.reverse();
+ await writeFile(join(base,'project.json'),JSON.stringify(reversed));await writeFile(join(base,'draft.json'),JSON.stringify(reversed));
+ const reordered=await (await req(path+'/storyboard-draft?workspace=alpha',{headers})).json();
+ const reverseJob=await ready((await start({...input,sources:reordered.sources})).value);
+ await writeFile(file,Buffer.from(await(await req(reverseJob.mediaUrl,{headers})).arrayBuffer()));
+ assert.ok(frame(3.5)[2]>180,'tail holds through narration even when last array member ends earlier');
+ await writeFile(join(base,'project.json'),original);await writeFile(join(base,'draft.json'),original);
  await writeFile(join(assets,'red.mp4'),'broken-video-fixture');
  const bad=await start();assert.equal(bad.status,202);assert.notEqual(bad.value.id,j.id);
  let failed=bad.value;for(let i=0;i<80&&['queued','running'].includes(failed.status);i++){
