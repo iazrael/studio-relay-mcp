@@ -37,9 +37,9 @@ const FILES = {
   '/storyboard-readiness.css': 'web/storyboard-readiness.css',
   '/storyboard-review.mjs': 'web/storyboard-review.mjs',
   '/storyboard-review.css': 'web/storyboard-review.css',
-  '/tools/workbench-storyboard.mjs': 'server/workbench-storyboard.mjs',
-  '/web/timeline-model.mjs': 'web/timeline-model.mjs',
-  '/tools/workbench-storyboard-edit.mjs': 'server/workbench-storyboard-edit.mjs',
+  '/tools/workbench-storyboard.mjs': 'shared/workbench-storyboard.mjs',
+  '/web/timeline-model.mjs': 'shared/timeline-model.mjs',
+  '/tools/workbench-storyboard-edit.mjs': 'shared/workbench-storyboard-edit.mjs',
 };
 
 function startWhitelistServer() {

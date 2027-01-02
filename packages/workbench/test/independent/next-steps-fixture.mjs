@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {mkdirSync, mkdtempSync, realpathSync, copyFileSync, rmSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
+import {pathToFileURL,fileURLToPath} from 'node:url';
 import {createWorkbench} from '../workbench-fixture.mjs';
 import {mockMcp,config} from '../mcp-fixture.mjs';
 import {inputMedia} from '../acceptance/phase2-fixture.mjs';
 
-export async function startNextStepsFixture({port=0}={}){
+export async function startNextStepsFixture({port=0,spa=false}={}){
   process.env.STUDIO_WORKBENCH_WRITE='1';
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'studio-next-step-fixture-')));
   const projects=join(dir,'projects'),studio=join(dir,'fake-mcp');
@@ -18,7 +18,7 @@ export async function startNextStepsFixture({port=0}={}){
   const queue={studio:{root:studio},config,rows,paused:new Map(),
     submit(kind,args){submissions.push({kind,args});assert.ok(!rows.has(args.request_id));
       rows.set(args.request_id,{id:args.request_id,kind,args:JSON.stringify(args),state:'queued',result:'{}',created:new Date().toISOString()});}};
-  const server=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port,mcp:mockMcp(()=>queue)});
+  const server=createWorkbench({projectsRoot:projects,host:'127.0.0.1',port,mcp:mockMcp(()=>queue),...(spa?{legacyFixtureStatic:false,staticDir:fileURLToPath(new URL('../../frontend/dist',import.meta.url))}:{})});
   let origin;
   const request=async(path,body,method=body===undefined?'GET':'POST')=>{
     const res=await fetch(origin+path,{method,headers:{origin,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
@@ -46,7 +46,7 @@ export async function startNextStepsFixture({port=0}={}){
   }catch(err){await close();throw err;}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const fixture=await startNextStepsFixture({port:Number(process.env.WORKBENCH_REVIEW_PORT||0)});
+  const fixture=await startNextStepsFixture({port:Number(process.env.WORKBENCH_REVIEW_PORT||0),spa:process.env.WORKBENCH_SPA==='1'});
   console.log(JSON.stringify({url:fixture.origin,projectNames:[fixture.empty,fixture.partial,fixture.complete],media:fixture.media}));
   for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{await fixture.close();process.exit(0);});
 }
