@@ -120,8 +120,9 @@ test('作者轨是草稿绝对时间；独立素材 ID、字幕整轨替换、�
 integrationTest('真实保存与解码：字幕切点/样式、同源多轨增益和渐变、撤换审计、资产边界', {timeout:90000,skip:!hasKit&&'requires native VideoKit'},async t=>{
   const {createWorkbench}=await import('../server/workbench.mjs');
   const {offlineMcp}=await import('./mcp-fixture.mjs');
-  const root=await mkdtemp(join(tmpdir(),'wb-authored-')),id='第1期-多轨',base=join(root,id,'制作');
-  t.after(()=>rm(root,{recursive:true,force:true}));
+  const collection=await mkdtemp(join(tmpdir(),'wb-authored-')),root=join(collection,'science'),id='第1期-多轨',base=join(root,id,'制作');
+  t.after(()=>rm(collection,{recursive:true,force:true}));
+  await mkdir(root);
   await writeFile(join(root,'workspace.json'),JSON.stringify({schemaVersion:1,id:'science',name:'科普'}));
   await writeFile(join(root,'AGENTS.md'),'# 制作工作区\n');
   await mkdir(join(base,'assets'),{recursive:true});
@@ -133,7 +134,7 @@ integrationTest('真实保存与解码：字幕切点/样式、同源多轨增�
   execFileSync(ff,['-v','error','-f','lavfi','-i','sine=f=500:r=48000:d=1','-f','lavfi','-i','sine=f=1000:r=48000:d=1','-filter_complex','[0:a][1:a]concat=n=2:v=0:a=1',tone]);
   const prev=process.env.STUDIO_WORKBENCH_WRITE;
   let app;
-  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({projectsRoot:root,port:0,mcp:offlineMcp});}
+  try{process.env.STUDIO_WORKBENCH_WRITE='1';app=createWorkbench({workspacesRoot:collection,port:0,mcp:offlineMcp});}
   finally{if(prev===undefined)delete process.env.STUDIO_WORKBENCH_WRITE;else process.env.STUDIO_WORKBENCH_WRITE=prev;}
   await app.start();t.after(()=>app.close());
   const origin='http://127.0.0.1:'+app.server.address().port,api=origin+'/api/projects/'+encodeURIComponent(id);
