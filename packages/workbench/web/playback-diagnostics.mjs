@@ -260,13 +260,14 @@ function diagnosticSummary(s) {
     ['累计等待（含准备）',run?durationLabel(run.freezeMs+pending):'—'],
     ['等待次数',run?String(run.freezes+Number(pending>0)):'—'],
     ['视频丢帧',frame?.frames!=null&&frame?.dropped!=null?frame.dropped+' / '+frame.frames:'—'],
-    ['播放头',clock(shot?.head)],
+    ['采样播放头',clock(shot?.head)],
     ['画面实际 / 期望',clock(frame?.current)+' / '+clock(frame?.expectedTime)],
-    ['配音实际 / 期望',clock(track?.current)+' / '+clock(track?.expectedTime)],
+    ['配音实际 / 期望',backend?.backend==='unified-mp4'?'单流，不单测':clock(track?.current)+' / '+clock(track?.expectedTime)],
     ['最近异常',label],
     ['版本',s.build??'未提供'],
     ['日志格式','v'+s.schema],
-    ['本轮切镜',run?String(events.filter(e=>e.type==='timeline.segment'&&e.shot>0).length):'—'],
+    ['本轮切镜',run?String(Math.max(0,events.filter(e=>e.type==='timeline.segment'&&e.shot>0).length-1)):'—'],
+    ['距末次采样',shot?durationLabel(performance.now()-origin-shot.ms):'—'],
     ['诊断编号',s.pb?.slice(0,8)??'—'],
   ];
 }

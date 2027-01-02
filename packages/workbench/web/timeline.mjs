@@ -123,7 +123,7 @@ export function createTimeline(root, {select,onEdit,onExport,onRenderJobs,projec
     raf = requestAnimationFrame(tick);
   }
   function pause() {
-    if (playing) { diag.note('intent.pause',{head});head = Math.min(currentHead(), view ? view.end : head); playing = false; }
+    if (playing) {head = Math.min(currentHead(), view ? view.end : head);diag.note('intent.pause',{head}); playing = false; }
     cancelAnimationFrame(raf);
     paintButton();
     paintHead();
