@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,truncate} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -61,7 +61,7 @@ test('continuous playback HTTP: original/dirty, duration, pixel cuts and audio, 
  assert.equal(+probe.streams.find(s=>s.codec_type==='audio').duration,4);
  assert.deepEqual(probe.streams.map(s=>s.codec_name),['h264','aac']);
  const frame=t=>execFileSync(ff,['-v','error','-ss',String(t),'-i',file,'-vf','scale=1:1','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1']);
- assert.ok(frame(.5)[0]>180);assert.ok(frame(1.2).every(v=>v<20));assert.ok(frame(2)[2]>180);assert.ok(frame(3.5).every(v=>v<20));
+ assert.ok(frame(.5)[0]>180);assert.ok(frame(1.2).every(v=>v<20));assert.ok(frame(2)[2]>180);assert.ok(frame(3.5)[2]>180);
  const band=(freq,t,d)=>{const p=spawnSync(ff,['-v','info','-ss',String(t),'-t',String(d),'-i',file,'-af','bandpass=f='+freq+':width_type=h:w=80,volumedetect','-f','null','-'],{encoding:'utf8'});return +/mean_volume:\s*(-?[\d.]+) dB/.exec(p.stderr)[1];};
  assert.ok(band(440,3.1,.5)>-30,'postroll narration audible');assert.ok(band(880,.2,.5)>-30,'BGM audible');
  const range=await req(j.mediaUrl,{headers:{...headers,Range:'bytes=0-31'}});assert.equal(range.status,206);assert.deepEqual(Buffer.from(await range.arrayBuffer()),data.subarray(0,32));
@@ -78,9 +78,39 @@ test('continuous playback HTTP: original/dirty, duration, pixel cuts and audio, 
  assert.ok(frame(.3)[0]>180&&frame(.8)[2]>180);assert.ok(band(440,.2,.5)<-45&&band(440,3.2,.5)>-39);
  const invalid=structuredClone(dirty);invalid.doc.shots[0].source='/private/secret.mp4';
  assert.equal((await start(invalid)).status,422);
- const c=await start({...input,mute:{...input.mute,bgm:true}});assert.equal(c.status,202);
+ const cancelInput={...input,mute:{...input.mute,bgm:true}};
+ const c=await start(cancelInput);assert.equal(c.status,202);
+ const shared=await start(cancelInput,p2);assert.equal(shared.value.id,c.value.id);
  assert.equal((await req(route+'/'+c.value.id+suffix(),{method:'DELETE',headers})).status,200);
  assert.equal((await req(route+'/'+c.value.id+suffix(),{headers})).status,404);
+ await ready(shared.value,p2); // first subscriber's cancellation must not abort a shared render
+ const prior=await start({...input,mute:{...input.mute,sfx:true}});assert.equal(prior.value.id,j.id,'unheard empty sfx cannot invalidate a ready proxy');
+ // Exercise real queue timeout through the same authenticated API; even a
+ // process not yet started must terminate as timeout rather than success.
+ const saved=process.env.STUDIO_WORKBENCH_USERS;delete process.env.STUDIO_WORKBENCH_USERS;
+ const timingApp=createWorkbench({workspacesRoot:root,port:0,mcp:offlineMcp,timelinePreviewTimeoutMs:1});
+ if(saved!==undefined)process.env.STUDIO_WORKBENCH_USERS=saved;
+ try{
+   await timingApp.start();const timingOrigin='http://127.0.0.1:'+timingApp.server.address().port;
+   const timingHeaders={origin:timingOrigin,'content-type':'application/json'};
+   const page=await(await fetch(timingOrigin+'/storyboard.html')).text();
+   assert.match(page,/<meta name="workbench-build" content="[a-z0-9.-]+">/);
+   const timed=await fetch(timingOrigin+route+suffix(),{method:'POST',headers:timingHeaders,body:JSON.stringify(input)});
+   assert.equal(timed.status,202);let result=await timed.json();
+   for(let i=0;i<40&&['queued','running'].includes(result.status);i++){await sleep(25);result=await (await fetch(timingOrigin+route+'/'+result.id+suffix())).json();}
+   assert.equal(result.status,'failed');assert.equal(result.error.code,'PREVIEW_TIMEOUT');
+ }finally{await timingApp.close();}
+ await writeFile(join(assets,'red.mp4'),'broken-video-fixture');
+ const bad=await start();assert.equal(bad.status,202);assert.notEqual(bad.value.id,j.id);
+ let failed=bad.value;for(let i=0;i<80&&['queued','running'].includes(failed.status);i++){
+   await sleep(50);failed=await (await req(route+'/'+failed.id+suffix(),{headers})).json();
+ }
+ assert.equal(failed.status,'ready');assert.ok(failed.warnings.includes('decode-picture'));
+ await writeFile(file,Buffer.from(await(await req(failed.mediaUrl,{headers})).arrayBuffer()));
+ assert.ok(frame(.5).every(v=>v<20)&&frame(2)[2]>180&&band(440,3.1,.5)>-30);
+ assert.ok(!JSON.stringify(failed).includes('red.mp4'));
+ await truncate(join(assets,'red.mp4'),2*1024*1024*1024+1);
+ const large=await start();assert.equal(large.status,422);assert.equal(large.value.error.code,'PREVIEW_LIMIT');
  assert.equal(await readFile(join(base,'project.json'),'utf8'),original);
  assert.deepEqual((await readdir(base)).sort(),['assets','draft.json','project.json']);
 });

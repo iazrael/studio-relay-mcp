@@ -636,6 +636,7 @@ async function handleTimelinePreview(req,res,ctx,segments,url,trace){
         (input.mode==='original'&&input.doc!==undefined))
         return bad(400,'PREVIEW_INVALID','预览参数无效。');
       const job=await manager.start(scope,owner,root,projectId,input,trace);
+      if(res.destroyed){manager.cancel(scope,owner,job.id);return;}
       trace?.('timeline-preview',{status:job.status,stage:job.stage});
       return sendJson(res,job.status==='ready'?200:202,publicJob(job));
     }
@@ -665,7 +666,7 @@ async function handleTimelinePreview(req,res,ctx,segments,url,trace){
     if(res.headersSent){res.destroy();return;}
     const error=previewError(err);
     trace?.('timeline-preview-error',{code:error.code});
-    const status={PREVIEW_INVALID:422,PREVIEW_CONFLICT:409,PREVIEW_BUSY:429,PREVIEW_UNAVAILABLE:503}[error.code]??500;
+    const status={PREVIEW_INVALID:422,PREVIEW_LIMIT:422,PREVIEW_CONFLICT:409,PREVIEW_BUSY:429,PREVIEW_UNAVAILABLE:503}[error.code]??500;
     return sendJson(res,status,{error});
   }
 }
@@ -808,7 +809,7 @@ async function handleProjectWrite(req,res,ctx,segments,url){
   }
 }
 
-async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth) {
+async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, registry, auth, buildLabel) {
   let name = STATIC_FILES.get(rawPathname);
   let base = webDir;
   if (!name) {
@@ -820,6 +821,10 @@ async function serveStatic(res, webDir, rawPathname, isHead, liveAI, remote, reg
   try { data = await readFile(join(base, name)); }
   catch {
     return sendError(res, 404, '页面文件缺失，请确认 web/ 目录完整。');
+  }
+  if(name.endsWith('.html')){
+    data=Buffer.from(data.toString().replace('<head>','<head><meta name="workbench-build" content="'+buildLabel+'">'));
+    if(!res.hasHeader('Cache-Control'))res.setHeader('Cache-Control','no-cache');
   }
   if(auth&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workbench-auth" content="enabled">'));
   if(registry&&name.endsWith('.html'))data=Buffer.from(data.toString().replace('<head>', '<head><meta name="workspace-registry" content="v1">'));
@@ -1064,7 +1069,7 @@ async function handle(req, res, ctx) {
   }
   if (!STATIC_FILES.has(pathname) && !STATIC_MODULES.has(pathname)) return sendError(res, 404, '未知路径。');
   if (req.method !== 'GET' && !isHead) return methodError(res, 'GET, HEAD');
-  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth);
+  return serveStatic(res, ctx.webDir, pathname, isHead, ctx.liveAI||ctx.cloudCLI, remote, ctx.registry, ctx.auth, ctx.playback.buildLabel);
 }
 
 export function createWorkbench(options = {}) {
@@ -1100,7 +1105,7 @@ export function createWorkbench(options = {}) {
   const server = createServer(onRequest);
   const lan = options.lanAddress ? createServer(onRequest) : null;
   const ctx = {root,webDir,writeEnabled,cloudCLI:options.cloudCLI,mcp:options.mcp??createMcpClient(),
-    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),timelinePreviews:createTimelinePreviews(),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
+    auth:createWorkbenchAuth(process.env.STUDIO_WORKBENCH_USERS),playback:createPlaybackTraces(),timelinePreviews:createTimelinePreviews({renderTimeoutMs:options.timelinePreviewTimeoutMs}),requests:new Set(),eventStreams:new Set(),closing:false,lanAddress:options.lanAddress};
   const contexts=new Map();
   function scoped(entry){
     const {root,manifest}=entry;
