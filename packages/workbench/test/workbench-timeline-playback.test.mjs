@@ -274,6 +274,11 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   assert.ok(await page.locator('.timeline-edit').isVisible(), '播放镜≠编辑镜时应提供「编辑此镜」');
 
   await waitForHead(page, 7.2, 8, 2.5, '连播应跨过第 7 秒');
+  const trace=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  const measured=trace.events.filter(e=>e.type==='timeline.sample'&&e.pictureState==='video');
+  assert.ok(measured.some(e=>e.video?.frames>0&&e.video.muted&&e.audio.some(a=>a.role==='voice'&&a.actual.current>0)), '报告区分画面静音与独立配音实际走时');
+  assert.ok(measured.some(e=>e.video.clientAssetTag && e.audio[0].actual.clientAssetTag!==e.video.clientAssetTag));
+  assert.ok(trace.counts['play.accepted']>0);
   const captions = await page.locator('.timeline-preview-caption').allTextContents();
   assert.ok(captions.every(text => !text.includes('跨镜字幕')), '第 7 秒后字幕应消失');
 
@@ -397,6 +402,10 @@ test('时间轴连播：图片接视频接图片、暂停续播、拖动、重�
   await waitForHead(page, frozen + 0.3, frozen + 1.8, 3, '重试后应恢复播放');
   await page.locator('.timeline-play').click();
   await waitPaused(page);
+
+  const denied=await page.evaluate(async()=>(await import('/playback-diagnostics.mjs')).snapshot());
+  assert.ok(denied.incidents.some(e=>e.type==='play.rejected'&&e.error==='NotAllowedError'));
+  assert.ok(denied.incidents.some(e=>e.type==='timeline.blocked'&&e.reason==='play_failed'));
 
   // ── 8 · 快速播放、暂停、收起、再开：单时钟、无叠音、原单镜视频可单独播放 ──
   await page.locator('.timeline-play').click();

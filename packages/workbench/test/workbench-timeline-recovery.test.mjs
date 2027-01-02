@@ -335,6 +335,44 @@ test('连播验收：音轨只剩当前帧时停表，数据恢复后续播', as
   await page.waitForFunction(h=>Number(document.querySelector('.timeline-ruler').ariaValueNow)>h+0.1,Number(head));
 });
 
+test('播放诊断：手机实际下载 JSON，独立音轨响应晚到和失败都有证据，无路径或后台反馈上传', async t=>{
+  const {page, url, writes}=await fixture(t,{mobile:true});
+  await page.setViewportSize({width:393,height:852});
+  await open(page,url);await showTimeline(page);
+  await page.locator('.timeline-voice .timeline-clip').waitFor();
+  await page.locator('.timeline-bgm .timeline-clip').waitFor();
+  let diagnosticReads=0;
+  page.on('request',r=>{if(r.url().includes('/api/playback-diagnostics?'))diagnosticReads++;});
+  // Metadata arrived normally. Real HTTP Range reads for playback now have
+  // network delay for one track and a transport error for the other.
+  await page.route('**/media/**',async route=>{
+    const id=new URL(route.request().url()).pathname.split('/').at(-1);
+    if(Buffer.from(id,'base64url').toString().includes('voice.wav')){
+      await new Promise(r=>setTimeout(r,650));return route.continue();
+    }
+    return route.fulfill({status:404,body:''});
+  });
+  await page.locator('.timeline-play').click();
+  await page.waitForFunction(()=>document.querySelector('.timeline-preview audio')?.currentTime>.25);
+  await page.locator('.timeline-play').click();
+  const settings=page.locator('.timeline-settings');
+  await settings.locator('.timeline-settings-toggle').click();
+  const report=settings.locator('.playback-report');await report.locator('summary').click();
+  await report.getByLabel('问题现象（可选）').selectOption('audio_late');
+  assert.equal(diagnosticReads,0,'正常播放和打开面板不发诊断请求');
+  const dl=page.waitForEvent('download');await report.getByRole('button',{name:'下载诊断'}).click();
+  const data=JSON.parse(await readFile(await (await dl).path(),'utf8'));
+  assert.equal(diagnosticReads,1);
+  assert.match(data.pb,/^[a-f0-9]{32}$/);
+  assert.equal(data.symptom.type,'audio_late');
+  assert.ok(data.events.some(e=>e.type==='timeline.wait.begin'&&e.audio));
+  assert.ok(data.events.some(e=>e.type==='timeline.wait.end'&&e.durationMs>=500));
+  assert.ok(data.incidents.some(e=>e.type==='media.error'&&e.role==='bgm'));
+  assert.ok(data.events.length<=data.ringCapacity);
+  assert.doesNotMatch(JSON.stringify(data),/voice\.wav|music\.wav|第12期|旧字幕|\/media\/|workspace=/);
+  assert.deepEqual(writes,[]);
+});
+
 test('连播验收：横屏保留画面和控制，滚动轨道时秒尺和轨道名同步', async t => {
   const {page,url}=await fixture(t);
   await page.setViewportSize({width:844,height:390});
