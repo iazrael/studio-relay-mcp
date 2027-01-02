@@ -120,3 +120,36 @@ browserTest('production SPA: dirty editor cancellation preserves input and route
   assert.equal(documents.length,1);
   assert.deepEqual(errors,[]);
 });
+
+browserTest('production SPA: busy navigation rejection does not remember a different workspace',async t=>{
+  const f=await startRecoveryFixture({staticDir});t.after(f.close);
+  const browser=await chromium.launch(process.env.TEST_CHROMIUM?{executablePath:process.env.TEST_CHROMIUM}:{});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(15000);
+  let release,entered;
+  const pending=new Promise(r=>{release=r}),intercepted=new Promise(r=>{entered=r});
+  await page.route('**/api/tasks/scene-07-not-sent/actions?*',async route=>{
+    entered();await pending;await route.continue();
+  });
+  t.after(()=>release());
+  await page.goto(f.url);
+  await page.locator('.task-row[data-id="scene-07-not-sent"]').click();
+  await page.waitForFunction(()=>localStorage.getItem('workbench:last-workspace')==='demo');
+  await page.locator('[data-action=resubmit]').click();
+  await page.locator('#action-dialog-confirm').click();
+  await intercepted;
+  const before=page.url();
+  await page.getByRole('button',{name:'切换工作区：创作演示'}).click();
+  await page.getByRole('button',{name:/独立工作区/}).click();
+  await page.locator('#workspace-picker').waitFor({state:'detached'});
+  assert.equal(page.url(),before);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('workbench:last-workspace')),'demo');
+  release();
+  await page.getByRole('link',{name:'查看新任务',exact:true}).first().waitFor();
+  await page.getByRole('button',{name:'切换工作区：创作演示'}).click();
+  await page.getByRole('button',{name:/独立工作区/}).click();
+  await page.waitForURL('**/tasks.html?workspace=other');
+  await page.waitForFunction(()=>localStorage.getItem('workbench:last-workspace')==='other');
+  assert.deepEqual(f.calls,[['scene-07-not-sent','resubmit']]);
+});
