@@ -958,7 +958,7 @@ async function handle(req, res, ctx) {
 export function createWorkbench(options = {}) {
   const explicitRoot = options.projectsRoot ?? process.env.STUDIO_WORKBENCH_PROJECTS_ROOT;
   const defaultCollection = join(REPO_ROOT,'workspace');
-  const collection = options.workspacesRoot ?? process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT ?? (explicitRoot?null:defaultCollection);
+  const collection = (options.workspacesRoot ?? process.env.STUDIO_WORKBENCH_WORKSPACES_ROOT) || (explicitRoot?null:defaultCollection);
   const workspacesRoot = collection?resolve(collection):null;
   const root = resolve(explicitRoot || workspacesRoot || defaultCollection);
   const webDir = resolve(options.staticDir ?? join(PACKAGE_ROOT, 'web'));
