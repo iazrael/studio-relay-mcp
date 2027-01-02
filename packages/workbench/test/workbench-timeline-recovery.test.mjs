@@ -100,7 +100,8 @@ test('重读后空时间轴将播放头归零', async t => {
   await page.getByRole('slider',{name:'播放头'}).focus(); await page.keyboard.press('End');
   assert.equal(await page.getByRole('slider',{name:'播放头'}).getAttribute('aria-valuenow'),'15');
   await page.locator('.timeline-close').click();
-  draft.shots = []; draft.captions = []; delete project.voiceover; delete project.bgm;
+  // project.json is now the primary storyboard baseline; clear both sources.
+  draft.shots = []; draft.captions = []; project.shots = []; delete project.voiceover; delete project.bgm;
   await writeFile(join(dir,'draft.json'),JSON.stringify(draft)); await writeFile(join(dir,'project.json'),JSON.stringify(project));
   await page.locator('#f-prompt').fill('冲突'); await page.locator('#save').click(); await page.locator('#reread').waitFor({state:'visible'});
   await page.locator('#reread').click(); await page.locator('#discard-confirm').click(); await showTimeline(page);
